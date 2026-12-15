@@ -1,0 +1,85 @@
+name: Fetch Upstream libmpv
+
+# 把上游（JzeroM/himi-syncwatch）MPV Kernels 已编译好的 Android libmpv jar
+# 下载到本仓库的 local_libmpv_android/ 目录并提交，供构建时通过
+# MEDIA_KIT_ANDROID_LIBMPV_DIR 复用，省掉几小时的本地内核编译。
+#
+# 需要一个 secret：UPSTREAM_TOKEN
+#   classic PAT 勾选 repo；或 fine-grained PAT 只给 JzeroM/himi-syncwatch 的
+#   Actions: Read 权限（跨仓库下载 artifact 必须带 token，本仓库自带
+#   GITHUB_TOKEN 无权访问上游）。
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: '上游 MPV Kernels 运行 ID（留空 = 自动取最近一次成功的）'
+        required: false
+        default: ''
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  fetch:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 查找上游最近一次成功的内核运行
+        id: latest
+        env:
+          GH_TOKEN: ${{ secrets.UPSTREAM_TOKEN }}
+        run: |
+          set -euo pipefail
+          RUN_ID="${{ inputs.run_id }}"
+          if [ -z "$RUN_ID" ]; then
+            RUN_ID=$(gh api \
+              "repos/JzeroM/himi-syncwatch/actions/workflows/mpv-kernels.yml/runs?status=completed&per_page=20" \
+              --jq '[.workflow_runs[] | select(.conclusion == "success")][0].id // empty')
+          fi
+          [ -n "$RUN_ID" ] || { echo "::error::未找到上游内核运行，请手动填 run_id"; exit 1; }
+          echo "run_id=$RUN_ID" >> "$GITHUB_OUTPUT"
+          echo "复用上游内核运行：$RUN_ID"
+
+      - name: 下载内核 jar 到 local_libmpv_android/
+        uses: actions/download-artifact@v4
+        with:
+          pattern: android-libmpv-*
+          path: local_libmpv_android
+          merge-multiple: true
+          run-id: ${{ steps.latest.outputs.run_id }}
+          repository: JzeroM/himi-syncwatch
+          github-token: ${{ secrets.UPSTREAM_TOKEN }}
+
+      - name: 校验 jar 完整性
+        run: |
+          set -euo pipefail
+          ls -lh local_libmpv_android
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            f="local_libmpv_android/full-${abi}.jar"
+            [ -f "$f" ] || { echo "::error::缺少 $f"; exit 1; }
+            unzip -l "$f" | grep -q "lib/${abi}/libmpv.so" \
+              || { echo "::error::$f 内不含 lib/${abi}/libmpv.so"; exit 1; }
+          done
+          # 699：自建内核才带 dovi_split（杜比视界 P7 增强层）。
+          unzip -p local_libmpv_android/full-arm64-v8a.jar lib/arm64-v8a/libmpv.so > /tmp/libmpv.so
+          if grep -aq 'dovi_split' /tmp/libmpv.so; then
+            echo "✅ 内核含 dovi_split（DV P7 增强层可用）"
+          else
+            echo "::warning::内核不含 dovi_split（DV P7 增强层不可用，可能取自旧内核）"
+          fi
+
+      - name: 提交到本仓库
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add local_libmpv_android
+          if git diff --cached --quiet; then
+            echo "内容无变化，跳过提交"
+          else
+            git commit -m "chore: 同步上游 libmpv 内核（run ${{ steps.latest.outputs.run_id }}）"
+            git push
+          fi
