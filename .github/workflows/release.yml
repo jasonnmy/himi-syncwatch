@@ -13,6 +13,7 @@ jobs:
   # 复用 main 上最近一次成功的 MPV Kernels 产物，避免每次发布都冷编译
   # FFmpeg/libmpv（Windows 单次可达 1 小时以上）。
   kernels:
+    if: false
     runs-on: ubuntu-latest
     permissions:
       actions: read
@@ -58,11 +59,12 @@ jobs:
       - run: dart analyze lib/
 
   build-android:
-    needs: [flutter-analyze, kernels]
+    needs: [flutter-analyze]
     # 固定 24.04：ubuntu-latest 自 2026-10-19 起开始迁移 Ubuntu 26，
     # 镜像预装内容与可用空间随之变化，会引入无法复现的构建抖动。
     runs-on: ubuntu-24.04
     env:
+      MEDIA_KIT_ANDROID_LIBMPV_DIR: ${{ github.workspace }}/local_libmpv_android
       # mdk-sdk v0.40.1 版本锁定（GitHub Release，SHA 校验防资产替换）。
       # v0.40.1（694 升级，原 v0.39.0）：AMediaCodec 异步输出消费重构
       # （HDR 丢帧「帧到渲染器被丢」线）、GL yuv sampler 修 AMediaCodec
@@ -107,16 +109,6 @@ jobs:
             exit 1
           fi
 
-      - name: Download self-built Android libmpv
-        uses: actions/download-artifact@v4
-        with:
-          pattern: android-libmpv-*
-          path: ${{ runner.temp }}/mpv-jars
-          merge-multiple: true
-          run-id: ${{ needs.kernels.outputs.run_id }}
-          github-token: ${{ github.token }}
-      - name: Point media_kit to self-built Android jars
-        run: echo "MEDIA_KIT_ANDROID_LIBMPV_DIR=$RUNNER_TEMP/mpv-jars" >> "$GITHUB_ENV"
       - uses: actions/setup-java@v4
         with:
           distribution: 'zulu'
