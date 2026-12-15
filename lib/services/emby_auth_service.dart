@@ -1,4 +1,5 @@
 import 'package:himi_syncwatch/models/emby_server_config.dart';
+import 'emby_client_name.dart';
 import 'emby_user_agent.dart';
 import 'dart:convert';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -46,8 +47,9 @@ class EmbyAuthService {
     return 'himi-${DateTime.now().millisecondsSinceEpoch}';
   }
 
-  String _authHeader(String serverId, String userId, String token) {
-    return 'Emby Client="HIMI", Device="Desktop", '
+  String _authHeader(String serverId, String userId, String token,
+      {String? clientName}) {
+    return 'Emby Client="${resolveEmbyClientName(clientName)}", Device="Desktop", '
         'DeviceId="$deviceId", Version="1.0.0", '
         'UserId="$userId", Token="$token", ServerId="$serverId"';
   }
@@ -71,6 +73,7 @@ class EmbyAuthService {
     bool autoFailover = true,
     bool strmDirectPlay = false,
     String? userAgent,
+    String? clientName,
     String serverType = ServerTypes.emby,
     String? password,
   }) async {
@@ -89,6 +92,7 @@ class EmbyAuthService {
       'autoFailover': autoFailover,
       'strmDirectPlay': strmDirectPlay,
       if (userAgent != null && userAgent.isNotEmpty) 'userAgent': userAgent,
+      if (clientName != null && clientName.isNotEmpty) 'clientName': clientName,
     };
     await _secureStorage.write(key: 'session_$serverId', value: jsonEncode(data));
   }
@@ -167,6 +171,7 @@ class EmbyAuthService {
     required String serverId,
     required String userId,
     String? userAgent,
+    String? clientName,
   }) async {
     final dio = Dio(BaseOptions(
       baseUrl: serverUrl,
@@ -174,7 +179,8 @@ class EmbyAuthService {
         // 699：中转网关 UA 白名单拦截根因（见 kEmbyUserAgent）。
         'User-Agent': resolveEmbyUserAgent(userAgent),
         'X-Emby-Token': accessToken,
-        'X-Emby-Authorization': _authHeader(serverId, userId, accessToken),
+        'X-Emby-Authorization':
+            _authHeader(serverId, userId, accessToken, clientName: clientName),
       },
     ));
 

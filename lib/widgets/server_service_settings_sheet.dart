@@ -99,6 +99,8 @@ class _ServiceSettingsSheetState extends ConsumerState<_ServiceSettingsSheet> {
               deviceId: _server.id,
               // 699：每服务器自定义 UA（网关 UA 白名单拦截场景）。
               userAgent: _server.userAgent,
+              // 中转按 Client 白名单拦截时，每服务器自定义 Client 名。
+              clientName: _server.clientName,
             );
         final user = authResult['User'] as Map?;
         final userId = user?['Id'] as String? ?? '';
@@ -133,6 +135,7 @@ class _ServiceSettingsSheetState extends ConsumerState<_ServiceSettingsSheet> {
             serverType: updated.serverType,
             password: updated.password,
             userAgent: updated.userAgent,
+            clientName: updated.clientName,
           );
       if (!mounted) return;
       ref.read(serverAvatarVersionProvider.notifier).bump(_server.id);

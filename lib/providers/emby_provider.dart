@@ -77,6 +77,8 @@ final embyServiceFactoryProvider =
         serverId: server.serverId,
         // 699：每服务器自定义 UA（空 = 默认 kEmbyUserAgent）。
         userAgent: server.userAgent,
+        // 中转按 Client 名白名单拦截时，每服务器自定义 Client 名（空 = 默认）。
+        clientName: server.clientName,
       );
     }
     return service;

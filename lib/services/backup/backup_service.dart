@@ -122,6 +122,7 @@ class BackupService {
         'autoFailover': session['autoFailover'] ?? true,
         'strmDirectPlay': session['strmDirectPlay'] ?? false,
         'userAgent': session['userAgent'],
+        'clientName': session['clientName'],
         // 710：类型与密码此前**未导出** → 还原时 saveSession 走默认
         // Emby 类型、飞牛密码丢失（真 bug）。类型默认 emby 兼容旧备份。
         'serverType': session['serverType'] ?? 'emby',
@@ -292,6 +293,7 @@ class BackupService {
         final autoFailover = (m['autoFailover'] as bool?) ?? true;
         final strmDirectPlay = (m['strmDirectPlay'] as bool?) ?? false;
         final userAgent = m['userAgent'] as String?;
+        final clientName = m['clientName'] as String?;
         await _auth.saveSession(
           id: id,
           serverId: serverId,
@@ -305,6 +307,7 @@ class BackupService {
           autoFailover: autoFailover,
           strmDirectPlay: strmDirectPlay,
           userAgent: userAgent,
+          clientName: clientName,
           // 710：类型/密码随备份还原（此前丢失 → 飞牛还原变 Emby）。
           serverType: (m['serverType'] as String?) ?? 'emby',
           password: m['password'] as String?,

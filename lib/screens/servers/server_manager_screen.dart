@@ -1551,6 +1551,8 @@ class _AddServerFormState extends ConsumerState<_AddServerForm> {
   final _remarkController = TextEditingController();
   // 699：自定义 User-Agent（可选；空 = 默认 kEmbyUserAgent）。
   late final TextEditingController _uaController;
+  // 自定义 Emby Client 名（可选；空 = 默认 kEmbyClientName）。
+  late final TextEditingController _clientNameController;
   // 695：密码可见性（小眼睛切换），默认打码。
   bool _obscurePassword = true;
   late bool _useHttps;
@@ -1569,6 +1571,8 @@ class _AddServerFormState extends ConsumerState<_AddServerForm> {
     _nameController = TextEditingController(text: server?.serverName ?? '');
     _usernameController = TextEditingController(text: server?.username ?? '');
     _uaController = TextEditingController(text: server?.userAgent ?? '');
+    _clientNameController =
+        TextEditingController(text: server?.clientName ?? '');
     if (server != null) {
       final parsed = parseServerUrl(server.serverUrl);
       _hostController =
@@ -1596,6 +1600,7 @@ class _AddServerFormState extends ConsumerState<_AddServerForm> {
     _pathController.dispose();
     _portController.dispose();
     _uaController.dispose();
+    _clientNameController.dispose();
     _usernameController.dispose();
     _passwordController.dispose();
     _remarkController.dispose();
@@ -1677,6 +1682,7 @@ class _AddServerFormState extends ConsumerState<_AddServerForm> {
                 password: _passwordController.text,
                 serverName: name.isEmpty ? null : name,
                 userAgent: _uaController.text.trim(),
+                clientName: _clientNameController.text.trim(),
                 onServerInfo: (srvName) {
                   if (mounted) setState(() => _serverName = srvName);
                 },
@@ -1738,6 +1744,7 @@ class _AddServerFormState extends ConsumerState<_AddServerForm> {
           password: password,
           deviceId: server.id,
           userAgent: _uaController.text.trim(),
+          clientName: _clientNameController.text.trim(),
         );
         final newServerId = authResult['ServerId'] ?? server.serverId;
         newConfig = server.copyWith(
@@ -1750,6 +1757,8 @@ class _AddServerFormState extends ConsumerState<_AddServerForm> {
           serverId: newServerId,
           userAgent: _uaController.text.trim(),
           clearUserAgent: _uaController.text.trim().isEmpty,
+          clientName: _clientNameController.text.trim(),
+          clearClientName: _clientNameController.text.trim().isEmpty,
         );
       }
       if (server.serverType != ServerTypes.fnos) {
@@ -1769,6 +1778,8 @@ class _AddServerFormState extends ConsumerState<_AddServerForm> {
         username: username,
         userAgent: _uaController.text.trim(),
         clearUserAgent: _uaController.text.trim().isEmpty,
+        clientName: _clientNameController.text.trim(),
+        clearClientName: _clientNameController.text.trim().isEmpty,
       );
     }
 
@@ -1793,6 +1804,7 @@ class _AddServerFormState extends ConsumerState<_AddServerForm> {
       autoFailover: newConfig.autoFailover,
       strmDirectPlay: newConfig.strmDirectPlay,
       userAgent: newConfig.userAgent,
+      clientName: newConfig.clientName,
       // 【700】编辑保留服务器类型与 fnOS 重登密码（换密码时覆盖）。
       serverType: newConfig.serverType,
       password: password.isNotEmpty
@@ -1939,6 +1951,14 @@ class _AddServerFormState extends ConsumerState<_AddServerForm> {
               controller: _uaController,
               fieldKey: const Key('serverUserAgentField'),
               hintText: '留空默认 HIMI/1.0 (mpv)；网关拦截时填放行的 UA',
+            ),
+            // 中转按 `X-Emby-Authorization` 的 Client 名做白名单拦截时，
+            // 可填其放行的客户端名（如 Hills / Emby for Android）自救。
+            _formField(
+              label: '自定义 Client（可选）',
+              controller: _clientNameController,
+              fieldKey: const Key('serverClientNameField'),
+              hintText: '留空默认 HIMI；中转按 Client 白名单拦截时填放行的客户端名',
             ),
             if (_error != null) ...[
               const SizedBox(height: 8),

@@ -70,6 +70,7 @@ class TvConfigSyncer {
           autoFailover: cfg.autoFailover,
           strmDirectPlay: cfg.strmDirectPlay,
           userAgent: cfg.userAgent,
+          clientName: cfg.clientName,
         );
         merged[idx] = synced;
       } else {
@@ -90,6 +91,7 @@ class TvConfigSyncer {
           autoFailover: cfg.autoFailover,
           strmDirectPlay: cfg.strmDirectPlay,
           userAgent: cfg.userAgent,
+          clientName: cfg.clientName,
         );
         merged.add(synced);
         activateTarget ??= synced;
@@ -107,6 +109,7 @@ class TvConfigSyncer {
         autoFailover: synced.autoFailover,
         strmDirectPlay: synced.strmDirectPlay,
         userAgent: synced.userAgent,
+        clientName: synced.clientName,
       );
     }
 

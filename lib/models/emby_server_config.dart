@@ -49,6 +49,11 @@ class EmbyServerConfig {
   /// 不同），被拦时可在服务器设置里填该网关放行的 UA 自救。
   final String? userAgent;
 
+  /// 自定义 Emby Client 名（可选；空 = 默认 kEmbyClientName）。
+  ///
+  /// 中转按 `X-Emby-Authorization` 的 `Client=` 做白名单时，可填其放行的名。
+  final String? clientName;
+
   EmbyServerConfig({
     required this.id,
     this.serverType = ServerTypes.emby,
@@ -64,6 +69,7 @@ class EmbyServerConfig {
     this.autoFailover = true,
     this.strmDirectPlay = false,
     this.userAgent,
+    this.clientName,
   });
 
   EmbyServerConfig copyWith({
@@ -83,6 +89,8 @@ class EmbyServerConfig {
     bool? strmDirectPlay,
     String? userAgent,
     bool clearUserAgent = false,
+    String? clientName,
+    bool clearClientName = false,
   }) {
     return EmbyServerConfig(
       id: id,
@@ -100,6 +108,7 @@ class EmbyServerConfig {
       autoFailover: autoFailover ?? this.autoFailover,
       strmDirectPlay: strmDirectPlay ?? this.strmDirectPlay,
       userAgent: clearUserAgent ? null : (userAgent ?? this.userAgent),
+      clientName: clearClientName ? null : (clientName ?? this.clientName),
     );
   }
 
@@ -118,6 +127,7 @@ class EmbyServerConfig {
         'autoFailover': autoFailover,
         'strmDirectPlay': strmDirectPlay,
         'userAgent': userAgent,
+        'clientName': clientName,
       };
 
   factory EmbyServerConfig.fromJson(Map<String, dynamic> json) {
@@ -142,6 +152,7 @@ class EmbyServerConfig {
       autoFailover: json['autoFailover'] as bool? ?? true,
       strmDirectPlay: json['strmDirectPlay'] as bool? ?? false,
       userAgent: json['userAgent'] as String?,
+      clientName: json['clientName'] as String?,
     );
   }
 

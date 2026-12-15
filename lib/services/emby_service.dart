@@ -1,3 +1,4 @@
+import 'emby_client_name.dart';
 import 'emby_user_agent.dart';
 import 'dart:convert';
 import 'dart:io';
@@ -76,6 +77,11 @@ class EmbyService implements MediaServerService {
   /// 699：生效 User-Agent（默认 kEmbyUserAgent；configure 按服务器覆盖）。
   String userAgent = kEmbyUserAgent;
 
+  /// Emby Client 名（默认 kEmbyClientName；configure 按服务器覆盖）。
+  ///
+  /// 部分中转按 `Client=` 白名单拦截，被拦时由服务器自定义名绕过。
+  String clientName = kEmbyClientName;
+
   String? get serverUrl => _serverUrl;
   String? get mediaUrl => _mediaUrl ?? _serverUrl;
   String? get accessToken => _accessToken;
@@ -92,10 +98,13 @@ class EmbyService implements MediaServerService {
     String? mediaUrl,
     String deviceId = 'himi-001',
     String? userAgent,
+    String? clientName,
   }) {
     // 699：每服务器自定义 UA（空 = 默认）。
     this.userAgent = resolveEmbyUserAgent(userAgent);
     _dio.options.headers['User-Agent'] = this.userAgent;
+    // 每服务器自定义 Client 名（空 = 默认 kEmbyClientName）。
+    this.clientName = resolveEmbyClientName(clientName);
     _serverUrl = serverUrl;
     _mediaUrl = mediaUrl;
     _accessToken = accessToken;
@@ -136,7 +145,7 @@ class EmbyService implements MediaServerService {
   }
 
   String _buildAuthHeader() {
-    return 'Emby Client="HIMI", Device="Desktop", '
+    return 'Emby Client="$clientName", Device="Desktop", '
         'DeviceId="$_deviceId", Version="1.0.0", '
         'UserId="$_userId", Token="$_accessToken", '
         'ServerId="$_serverId"';
@@ -177,6 +186,7 @@ class EmbyService implements MediaServerService {
     required String password,
     required String deviceId,
     String? userAgent,
+    String? clientName,
   }) async {
     final dio = Dio(BaseOptions(
       baseUrl: serverUrl,
@@ -191,7 +201,7 @@ class EmbyService implements MediaServerService {
     };
 
     dio.options.headers['X-Emby-Authorization'] =
-        'Emby Client="HIMI", Device="Desktop", '
+        'Emby Client="${resolveEmbyClientName(clientName ?? this.clientName)}", Device="Desktop", '
         'DeviceId="$deviceId", Version="1.0.0"';
 
     final response = await dio.post(

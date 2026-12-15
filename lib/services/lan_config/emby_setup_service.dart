@@ -54,6 +54,7 @@ class EmbySetupService {
     String? serverName,
     void Function(String serverName)? onServerInfo,
     String? userAgent,
+    String? clientName,
   }) async {
     final url = serverUrl.trim();
     final user = username.trim();
@@ -75,6 +76,7 @@ class EmbySetupService {
       password: password,
       deviceId: authService.deviceId,
       userAgent: userAgent,
+      clientName: clientName,
     );
 
     final authUser = authResult['User'] as Map<String, dynamic>?;
@@ -104,6 +106,9 @@ class EmbySetupService {
       userId: userId,
       // 699：每服务器自定义 User-Agent。
       userAgent: userAgent?.trim().isEmpty ?? true ? null : userAgent!.trim(),
+      // 中转按 Client 名白名单拦截时，每服务器自定义 Client 名（空 = 默认）。
+      clientName:
+          (clientName?.trim().isEmpty ?? true) ? null : clientName!.trim(),
     );
 
     await authService.saveSession(
@@ -114,6 +119,7 @@ class EmbySetupService {
       username: user,
       accessToken: accessToken,
       id: config.id,
+      clientName: config.clientName,
     );
 
     serverListNotifier.addServer(config);
