@@ -473,7 +473,6 @@ jobs:
           path: himi-sync-ios-unsigned-*.ipa
 
   build-windows:
-    if: false
     # 638：不再需要 kernels 产物（已改走 media_kit 官方 + shinchiro 完整版），
     # 去掉该依赖可省一次内核 job 的等待。
     needs: [flutter-analyze]
@@ -883,12 +882,11 @@ jobs:
           path: build/windows/setup/*.exe
 
   release:
-    needs: [build-android, build-ios, build-windows]
+    needs: [build-android, build-windows]
+    # 任一平台构建成功就发布已产出的资产（缺的资产自然不带）；
+    # 两个都失败才跳过，避免创建空 Release。
+    if: always() && (needs.build-android.result == 'success' || needs.build-windows.result == 'success')
     runs-on: ubuntu-latest
-    # 默认仅在三平台构建全部成功时发布：此前 always() 会在平台失败时
-    # 发布不完整 release（v1.2.11 实测缺 Android APK 仍发布，事故）。
-    # -debug 标签只用于验证构建，不创建 release。
-    if: startsWith(github.ref, 'refs/tags/') && !contains(github.ref, '-debug')
     permissions:
       contents: write
     steps:
@@ -964,8 +962,12 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          # 打 tag 触发时用 tag 名；手动 Run workflow 时自动造一个
+          # my-build-<运行号> 的 tag（否则 action 会因缺少 tag 直接报错）。
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('my-build-{0}', github.run_number) }}
+          name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('my-build-{0}', github.run_number) }}
           body_path: release-notes.md
-          generate_release_notes: true
+          generate_release_notes: false
           files: |
             release/*.apk
             release/*.zip
