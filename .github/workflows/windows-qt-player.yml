@@ -7,10 +7,6 @@ name: Windows Qt Player Build
 # 也可以手动触发单独下载来调试。
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - 'native/windows_qt_player/**'
-      - '.github/workflows/windows-qt-player.yml'
 
 env:
   QT_VERSION: '6.8.3'

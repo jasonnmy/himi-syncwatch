@@ -349,6 +349,7 @@ jobs:
           path: build/app/outputs/flutter-apk/himi-sync-*.apk
 
   build-ios:
+    if: false
     needs: [flutter-analyze]
     runs-on: macos-latest
     steps:
@@ -472,6 +473,7 @@ jobs:
           path: himi-sync-ios-unsigned-*.ipa
 
   build-windows:
+    if: false
     # 638：不再需要 kernels 产物（已改走 media_kit 官方 + shinchiro 完整版），
     # 去掉该依赖可省一次内核 job 的等待。
     needs: [flutter-analyze]
