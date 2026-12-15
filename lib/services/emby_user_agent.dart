@@ -31,3 +31,14 @@ Map<String, String> withEmbyUa(Map<String, String>? headers, {String? userAgent}
       existing.isNotEmpty ? existing : resolveEmbyUserAgent(userAgent);
   return h;
 }
+
+/// 播放器取流 UA：与自定义 Client 名同步。
+///
+/// 中转网关对「登录用 Client 名」和「取流 UA」往往共用同一套白名单
+/// （push.998club.xyz 实测：HIMI/mpv 403，Hills/Emby for Android 200）。
+/// 因此填了自定义 Client 名就直接拿它当取流 UA，用户只需配一处；
+/// 未填时退回自定义 UA，再退回默认 [kEmbyUserAgent]。
+String resolvePlaybackUserAgent({String? clientName, String? userAgent}) {
+  final client = clientName?.trim() ?? '';
+  return client.isNotEmpty ? client : resolveEmbyUserAgent(userAgent);
+}

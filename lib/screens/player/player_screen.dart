@@ -5846,9 +5846,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         }
       }
 
-      // 699：UA 白名单网关拦截（每服务器自定义 UA，load 前生效）。
-      _applyPlaybackUserAgent(resolveEmbyUserAgent(
-          ref.read(embyConfigForProvider(serverId))?.userAgent));
+      // 699：UA 白名单网关拦截（load 前生效）。自定义 Client 名优先
+      // ——中转通常对「登录 Client」与「取流 UA」用同一套白名单。
+      final cfg = ref.read(embyConfigForProvider(serverId));
+      _applyPlaybackUserAgent(resolvePlaybackUserAgent(
+          clientName: cfg?.clientName, userAgent: cfg?.userAgent));
       _player.media = localPlayUrl;
       await _player.prepare(startMs: startMs);
       // prepare 期间可能已 dispose：必须先复查再触碰 player。
@@ -6015,9 +6017,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       // 检查是否已被更新的请求抢占
       if (requestId != _playRequestId || !mounted) return;
 
-      // 699：UA 白名单网关拦截（房间观众取流同链路）。
-      _applyPlaybackUserAgent(
-          resolveEmbyUserAgent(ref.read(embyConfigProvider)?.userAgent));
+      // 699：UA 白名单网关拦截（房间观众取流同链路；自定义 Client 名优先）。
+      final roomCfg = ref.read(embyConfigProvider);
+      _applyPlaybackUserAgent(resolvePlaybackUserAgent(
+          clientName: roomCfg?.clientName, userAgent: roomCfg?.userAgent));
       // 切换视频前重置进度（与首次播放状态一致）
       _position = Duration.zero;
       _positionNotifier.value = Duration.zero;

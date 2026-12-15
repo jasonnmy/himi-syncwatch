@@ -1954,11 +1954,12 @@ class _AddServerFormState extends ConsumerState<_AddServerForm> {
             ),
             // 中转按 `X-Emby-Authorization` 的 Client 名做白名单拦截时，
             // 可填其放行的客户端名（如 Hills / Emby for Android）自救。
+            // 填了这里，播放器取流 UA 也同步用该名字（中转通常同一套白名单）。
             _formField(
               label: '自定义 Client（可选）',
               controller: _clientNameController,
               fieldKey: const Key('serverClientNameField'),
-              hintText: '留空默认 HIMI；中转按 Client 白名单拦截时填放行的客户端名',
+              hintText: '留空默认 HIMI；填放行的客户端名，登录与取流 UA 同步生效',
             ),
             if (_error != null) ...[
               const SizedBox(height: 8),

@@ -863,9 +863,12 @@ class MpvPlayerAdapter implements PlayerAdapter, AsyncDisposablePlayer {
     );
     try {
       await player.setProperty('hwdec', effectiveHwdec);
-      // 699：默认 User-Agent（媒体中转网关 UA 白名单拦截 ffmpeg 默认
-      // Lavf/...，见 kEmbyUserAgent）。user-agent 是流选项，load 前设即可。
-      await player.setProperty('user-agent', kEmbyUserAgent);
+      // 699：UA 白名单网关拦截 ffmpeg 默认 Lavf/...（见 kEmbyUserAgent）。
+      // 上层 _applyPlaybackUserAgent 已按「每服务器自定义 UA」写入，
+      // 这里只在没写过时回退默认——否则会把用户自定义的 UA 覆盖回
+      // 默认值（中转按 UA 白名单拦截时表现为拉流 403）。
+      await player.setProperty(
+          'user-agent', _propertyCache['user-agent'] ?? kEmbyUserAgent);
       // 700：TLS CA bundle（mpv 0.42 起 tls-verify 默认 true，内核不带
       // CA 包 → 合法证书也验证失败 → https 流全打不开，见 TlsCaService）。
       // load 前设即可；解包失败跳过（退回 mpv 默认）。
