@@ -131,25 +131,9 @@ jobs:
             exit 1
           fi
 
-      - name: Download self-built Android libmpv
-        uses: actions/download-artifact@v4
-        with:
-          pattern: android-libmpv-*
-          path: ${{ runner.temp }}/mpv-jars
-          merge-multiple: true
-          run-id: ${{ needs.kernels.outputs.run_id }}
-          github-token: ${{ github.token }}
-      # 808：0 个 artifact 时 download-artifact 也报 success——直接校验
-      # jar 存在，宁可秒失败也不要跑 3 分钟再吐 Gradle 的模糊报错。
-      - name: 校验 libmpv 产物完整
-        run: |
-          ls -la "$RUNNER_TEMP/mpv-jars" || true
-          if [ ! -s "$RUNNER_TEMP/mpv-jars/full-arm64-v8a.jar" ]; then
-            echo "::error::libmpv 产物缺失或为空: full-arm64-v8a.jar（kernels run ${{ needs.kernels.outputs.run_id }} 的 artifact 过期或不完整）"
-            exit 1
-          fi
-      - name: Point media_kit to self-built Android jars
-        run: echo "MEDIA_KIT_ANDROID_LIBMPV_DIR=$RUNNER_TEMP/mpv-jars" >> "$GITHUB_ENV"
+      # 本地预置 jar（local_libmpv_android/，由 Fetch Upstream libmpv
+      # workflow 下载提交），通过 env.MEDIA_KIT_ANDROID_LIBMPV_DIR 直接引用，
+      # 不再依赖 kernels job 的跨 job artifact。
       - uses: actions/setup-java@v4
         with:
           distribution: 'zulu'
