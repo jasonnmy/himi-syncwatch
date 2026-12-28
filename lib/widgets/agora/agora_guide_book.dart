@@ -7,6 +7,8 @@ import 'package:himi_syncwatch/widgets/agora/agora_book_cover.dart';
 import 'package:himi_syncwatch/widgets/agora/agora_book_page.dart';
 import 'package:himi_syncwatch/widgets/agora/agora_book_palette.dart';
 import 'package:himi_syncwatch/widgets/agora/agora_book_quill.dart';
+import 'package:himi_syncwatch/core/himi_colors.dart';
+import '../../core/ui_tokens.dart';
 
 export 'agora_book_page.dart' show AgoraGuideStep, agoraGuideSteps;
 
@@ -703,9 +705,11 @@ class _BookControls extends StatelessWidget {
                       margin: const EdgeInsets.symmetric(horizontal: 3),
                       decoration: BoxDecoration(
                         color: i == page
-                            ? const Color(0xFFD8B26B)
+                            ? (HimiColors.of(context).isDark
+                                ? const Color(0xFFD8B26B)
+                                : const Color(0xFF8A5A12))
                             : HimiText.t38(context),
-                        borderRadius: BorderRadius.circular(99),
+                        borderRadius: BorderRadius.circular(UiTokens.radiusPill),
                       ),
                     ),
                   ),

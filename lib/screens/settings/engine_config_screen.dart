@@ -7,12 +7,14 @@ import 'package:himi_syncwatch/providers/settings_provider.dart';
 import 'package:himi_syncwatch/screens/settings/settings_common.dart';
 import 'package:himi_syncwatch/services/player/player_adapter.dart';
 import 'package:himi_syncwatch/services/player/anime4k/anime4k_catalog.dart';
+import 'package:himi_syncwatch/services/player/anime4k/erika_upscaler_mapping.dart';
 import 'package:himi_syncwatch/services/player/player_engine.dart';
 import 'package:himi_syncwatch/widgets/glass/glass_config.dart';
 import 'package:himi_syncwatch/widgets/glass/glass_container.dart';
 import 'package:himi_syncwatch/widgets/glass/glass_controls.dart';
 import 'package:himi_syncwatch/widgets/settings/device_capability_card.dart';
 import 'package:himi_syncwatch/widgets/tv/tv_app_bar_icon_button.dart';
+import 'package:himi_syncwatch/core/himi_text.dart';
 
 /// 「播放器配置」：顶部 TabBar 按引擎分页（MDK / Erika / MPV），
 /// 每个 tab 是**该引擎专属设置**。
@@ -669,20 +671,86 @@ List<Widget> _erikaChildren(
   return [
     // 启动设备能力评估结果（HDR/GL/Vulkan/硬解/DV）+ 路由策略预览
     const DeviceCapabilityCard(),
+    // 823：网络缓冲（与 MPV 侧「缓冲」组对齐）。
+    //
+    // 【为什么必须有】Erika 原生 HTTP 预读默认只有 **2 MiB**——40 Mbps 片源
+    // 只够 0.4 秒，点「继续播放」时网络一抖就报「播放失败，重试」。MPV 侧
+    // 一直有 demuxer-max-bytes 兜着，只有 iOS 缺，故把这两项暴露出来。
+    SettingsGroupCard(
+      icon: Icons.sd_storage_outlined,
+      title: '缓冲',
+      children: [
+        settingsTvSliderRow(
+          context: context,
+          tvMode: settings.tvMode,
+          icon: Icons.download_outlined,
+          title: '预读大小',
+          subtitle: '提前缓冲的数据量（越大越抗网络抖动，也越费内存），默认 32 MB',
+          sliderKey: 'erikaReadAheadMb',
+          value: settings.erikaReadAheadMb.toDouble(),
+          min: 16,
+          max: 128,
+          divisions: 7,
+          label: '${settings.erikaReadAheadMb} MB',
+          step: 16,
+          onChanged: (v) => notifier.update(erikaReadAheadMb: v.round()),
+        ),
+        settingsTvSliderRow(
+          context: context,
+          tvMode: settings.tvMode,
+          icon: Icons.timer_outlined,
+          title: '回退缓存',
+          subtitle: '往回拖进度时免重新下载的范围，默认 64 MB',
+          sliderKey: 'erikaBackBufferMb',
+          value: settings.erikaBackBufferMb.toDouble(),
+          min: 16,
+          max: 256,
+          divisions: 15,
+          label: '${settings.erikaBackBufferMb} MB',
+          step: 16,
+          onChanged: (v) => notifier.update(erikaBackBufferMb: v.round()),
+        ),
+      ],
+    ),
     SettingsGroupCard(
       icon: Icons.info_outlined,
       title: '内核',
       children: [
-        const Padding(
-          padding: EdgeInsets.all(16),
+        Padding(
+          padding: const EdgeInsets.all(16),
           child: Text(
             'Erika：原生位图字幕（PGS/VobSub）、原生 GPU 弹幕、'
             '真 HDR10/EDR 输出。\n'
             '输出模式由 Erika 按显示能力协商（HDR/EDR 或 SDR），不再按片源自动切内核。'
             'Android HDR 需可渲染（Vulkan/GLES3，能力卡片可查）：'
             '真 HDR10 另需 Vulkan + HDR 显示，无 HDR 显示时自动回退 SDR。',
-            style: TextStyle(fontSize: 12, color: Colors.white54),
+            style: TextStyle(fontSize: 12, color: HimiText.t54(context)),
           ),
+        ),
+        SettingsRow(
+          icon: Icons.headphones_outlined,
+          title: '后台播放',
+          subtitle: '切后台/锁屏后继续播放音频，可在控制中心遥控',
+          detail: 'iOS 切后台或锁屏后继续播放音频，并显示片名/封面于锁屏与'
+              '控制中心（可播放/暂停/跳进度/切集）。关闭则切后台即暂停。',
+          trailing: GlassSwitch(
+            value: settings.erikaBackgroundPlayback,
+            onChanged: (v) =>
+                notifier.update(erikaBackgroundPlayback: v),
+          ),
+        ),
+        settingOptionTile(
+          context: context,
+          tvMode: settings.tvMode,
+          icon: Icons.auto_awesome_outlined,
+          title: '超分档',
+          subtitle: '跟随画质增强 / MetalFX 空间超分 / 视频超分（VSR）/ FSR 1.0；'
+              '条件不满足时引擎自动回落并标注原因',
+          labels: {
+            for (final c in ErikaUpscalerChoice.values) c.id: c.label,
+          },
+          value: settings.erikaUpscalerChoice,
+          onSelected: (v) => notifier.update(erikaUpscalerChoice: v),
         ),
       ],
     ),

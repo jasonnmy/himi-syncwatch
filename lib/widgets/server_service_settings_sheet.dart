@@ -15,6 +15,8 @@ import 'package:himi_syncwatch/widgets/glass/glass_container.dart';
 import 'package:himi_syncwatch/widgets/server_card.dart';
 import 'package:himi_syncwatch/widgets/sheet_bottom_safe_area.dart';
 import 'package:liquid_glass_widgets/liquid_glass_widgets.dart' as lg;
+import 'package:himi_syncwatch/core/himi_colors.dart';
+import '../core/ui_tokens.dart';
 
 /// 打开「服务设置」底部面板（重新登录 / 修改密码 / 上传头像 / STRM 直链播放）。
 /// 703e M2：液态玻璃弹层 + 档位吸附（[anchorRect] 传触发钮矩形可液态变形弹出）。
@@ -48,6 +50,9 @@ class _ServiceSettingsSheet extends ConsumerStatefulWidget {
 
 class _ServiceSettingsSheetState extends ConsumerState<_ServiceSettingsSheet> {
   late bool _strmDirectPlay = widget.server.strmDirectPlay;
+
+  /// 824：多线程加速（本地多段代理），默认关。
+  late bool _multiConnEnabled = widget.server.multiConnEnabled;
 
   /// 始终取列表中的最新配置（重新登录/修改密码后会更新），保证头像与用户名刷新。
   EmbyServerConfig get _server {
@@ -201,6 +206,20 @@ class _ServiceSettingsSheetState extends ConsumerState<_ServiceSettingsSheet> {
     }
   }
 
+  /// 824：多线程加速开关（关 = 完全走原直连路径，零额外连接）。
+  Future<void> _toggleMultiConn(bool value) async {
+    setState(() => _multiConnEnabled = value);
+    try {
+      await ref
+          .read(serverRouteServiceProvider)
+          .setMultiConnection(_server, enabled: value);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _multiConnEnabled = !value);
+      showAppToast(context, '设置失败：$e');
+    }
+  }
+
   Future<_ReloginInput?> _promptRelogin() async {
     final userCtrl = TextEditingController(text: _server.username);
     final pwCtrl = TextEditingController();
@@ -296,10 +315,12 @@ class _ServiceSettingsSheetState extends ConsumerState<_ServiceSettingsSheet> {
     return SheetBottomSafeArea(
       child: Padding(
         padding: const EdgeInsets.fromLTRB(20, 16, 20, 8),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
+        // 824：内容增加后 Column 溢出（多线程加速组），改可滚动。
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
             Row(
               children: [
                 ServerAvatar(
@@ -372,7 +393,7 @@ class _ServiceSettingsSheetState extends ConsumerState<_ServiceSettingsSheet> {
             ),
             const SizedBox(height: 16),
             GlassContainer(
-              borderRadius: BorderRadius.circular(14),
+              borderRadius: BorderRadius.circular(UiTokens.radiusMd),
               padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
               // 700：玻璃面白纱（卡片浮起）在 ListTile 之下——ListTile 需
               // 自带透明 Material（水花画在它自己的层上，不被白纱盖住）。
@@ -394,7 +415,40 @@ class _ServiceSettingsSheetState extends ConsumerState<_ServiceSettingsSheet> {
               ),
             ),
             const SizedBox(height: 8),
-          ],
+            // 824：多线程加速（仅对限速网盘服有效；默认关 = 完全走直连）。
+            GlassContainer(
+              borderRadius: BorderRadius.circular(UiTokens.radiusMd),
+              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+              child: Material(
+                type: MaterialType.transparency,
+                child: Column(
+                  children: [
+                    SwitchListTile(
+                      key: const ValueKey('serviceMultiConn'),
+                      value: _multiConnEnabled,
+                      onChanged: _toggleMultiConn,
+                      title: Text(
+                        '多线程加速',
+                        style: TextStyle(
+                            color: HimiText.primary(context), fontSize: 15),
+                      ),
+                      subtitle: Text(
+                        '针对限速的网盘服：后台用多条长连接分段拉流以避开单连接限速。'
+                        '会占用更多连接，可能触发服务器风控；关闭则完全走直连。',
+                        style: TextStyle(
+                            color: HimiText.t54(context), fontSize: 12),
+                      ),
+                    ),
+                    // 827：分块大小已固定 256MB（大 Range 利于 CDN 爬速，
+                    // 普通用户无法从 128/256 的差异中获得可感知收益，
+                    // 反而会困惑——故不再暴露该选项）。
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 8),
+            ],
+          ),
         ),
       ),
     );
@@ -429,7 +483,7 @@ class _ActionTile extends StatelessWidget {
   Widget build(BuildContext context) {
     return Expanded(
       child: InkWell(
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(UiTokens.radiusMd),
         onTap: onTap,
         child: Padding(
           padding: const EdgeInsets.symmetric(vertical: 10),
@@ -439,8 +493,8 @@ class _ActionTile extends StatelessWidget {
                 width: 48,
                 height: 48,
                 decoration: BoxDecoration(
-                  color: Colors.white.withValues(alpha: 0.08),
-                  borderRadius: BorderRadius.circular(14),
+                  color: HimiColors.of(context).inputFill,
+                  borderRadius: BorderRadius.circular(UiTokens.radiusMd),
                 ),
                 child: Icon(icon, color: HimiText.secondary(context), size: 22),
               ),

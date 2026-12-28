@@ -1,6 +1,7 @@
 import 'package:himi_syncwatch/services/debug/debug_metrics.dart';
+import 'package:himi_syncwatch/services/local_media_proxy.dart';
+import 'package:himi_syncwatch/services/debug/debug_metrics_source.dart';
 import 'package:himi_syncwatch/services/debug/render_backend.dart';
-import 'package:himi_syncwatch/services/player/mpv_player_adapter.dart';
 
 /// 697：播放调试面板的指标采集器。
 ///
@@ -26,9 +27,11 @@ import 'package:himi_syncwatch/services/player/mpv_player_adapter.dart';
 /// - 输入 pq、决策 HDR、输出 pq，但画面发灰 → **tone-mapping 算法不对**
 /// - 输入 DV P5、决策 HDR（非 DV）→ **DV 未识别，P5 会偏色**
 class DebugMetricsCollector {
-  DebugMetricsCollector({required MpvPlayerAdapter adapter}) : _adapter = adapter;
+  DebugMetricsCollector({required DebugMetricsSource adapter})
+      : _adapter = adapter;
 
-  final MpvPlayerAdapter _adapter;
+  /// 引擎数据源（766 起为接口：MPV=MpvPlayerAdapter，Erika=ErikaDebugSource）。
+  final DebugMetricsSource _adapter;
 
   /// mpv 实时属性清单（只读这些，避免无谓 IPC）。
   ///
@@ -92,6 +95,7 @@ class DebugMetricsCollector {
       _dvGroup(videoParams, props, dvFelStatus),
       _pipelineGroup(props),
       _danmakuGroup(),
+      _multiConnGroup(),
     ]);
   }
 
@@ -378,6 +382,22 @@ class DebugMetricsCollector {
   ///
   /// 数值由适配器在**构建弹幕窗口时顺带算出**（原生 UI 与 Flutter 面板同源），
   /// 用于排查「弹幕卡顿/丢弹幕/开了屏蔽没生效」。
+  // ── 824：多线程加速状态 ──────────────────────────────────────
+
+  DebugMetricGroup _multiConnGroup() {
+    final status = LocalMediaProxy.instance.multiConnStatus;
+    return DebugMetricGroup(
+      title: '多线程加速',
+      rows: [
+        DebugMetricRow(
+          '状态',
+          status,
+          severity: status.contains('降级') ? Severity.warn : Severity.normal,
+        ),
+      ],
+    );
+  }
+
   DebugMetricGroup _danmakuGroup() {
     final st = _adapter.danmakuStats;
     if (st.total <= 0) {

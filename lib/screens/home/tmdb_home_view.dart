@@ -20,9 +20,12 @@ import 'package:himi_syncwatch/widgets/hover_scroll_row.dart';
 import 'package:himi_syncwatch/widgets/tmdb_availability_image.dart';
 import 'package:himi_syncwatch/widgets/tmdb_discover_disc.dart';
 import 'package:himi_syncwatch/widgets/tmdb_platform_card.dart';
+import 'package:himi_syncwatch/widgets/poster_hero.dart';
 import 'package:himi_syncwatch/widgets/tmdb_poster_card.dart';
 import 'package:himi_syncwatch/widgets/tmdb_resume_bar.dart';
 import 'package:himi_syncwatch/widgets/tv/tv_focusable.dart';
+import 'package:himi_syncwatch/widgets/skeleton.dart';
+import '../../core/ui_tokens.dart';
 
 /// TMDB 聚合首页：跨服务器续播 + 流媒体平台 + 趋势/热门栏目。
 class TmdbHomeView extends ConsumerWidget {
@@ -35,7 +38,8 @@ class TmdbHomeView extends ConsumerWidget {
     final tvMode = ref.watch(settingsProvider.select((s) => s.tvMode));
 
     return async.when(
-      loading: () => const Center(child: CircularProgressIndicator()),
+      // 802：骨架屏（hero + 横栏）替代整屏转圈。
+      loading: () => const _TmdbHomeSkeleton(),
       error: (e, _) => _ErrorView(
         error: e.toString(),
         onRetry: () => refreshTmdbHome(ref),
@@ -132,6 +136,7 @@ class _HomeListState extends ConsumerState<_HomeList> {
     int? cacheWidth,
     bool transparent = false,
     Widget? errorWidget,
+    FilterQuality filterQuality = FilterQuality.low,
   }) {
     final entry = _heroSources[_urlBase(url)];
     if (entry == null) {
@@ -215,7 +220,8 @@ class _HomeListState extends ConsumerState<_HomeList> {
                     // TV 宽屏 + 稳妥轻量：16:9 横图、无逐帧视差、8s 切换。
                     wide: widget.tvMode,
                     lean: widget.tvMode,
-                    interval: Duration(seconds: widget.tvMode ? 8 : 5),
+                    // 792：全平台统一 8s（5s 被嫌切太快）。
+                    interval: const Duration(seconds: 8),
                     onPageChanged: (value) =>
                         setState(() => _heroIndex = value),
                     onTap: (item) {
@@ -320,27 +326,28 @@ class _HeroSkeleton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return SizedBox(
-      height: height,
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomLeft,
-            colors: [Color(0xFF202329), Color(0xFF111317)],
-          ),
-        ),
-        child: Center(
-          child: SizedBox(
-            width: 22,
-            height: 22,
-            child: CircularProgressIndicator(
-              strokeWidth: 2,
-              color: HimiText.t24(context),
-            ),
-          ),
-        ),
-      ),
+    // 802：hero 占位改走骨架色板（双主题）+ 共享微光，不再转圈。
+    return SkeletonHero(height: height);
+  }
+}
+
+/// 802：TMDB 首页整页加载骨架——hero 同高 + 横栏占位。
+class _TmdbHomeSkeleton extends StatelessWidget {
+  const _TmdbHomeSkeleton();
+
+  @override
+  Widget build(BuildContext context) {
+    final heroHeight = HomeHeroCarousel.carouselHeightOf(context);
+    return ListView(
+      physics: const NeverScrollableScrollPhysics(),
+      children: [
+        SkeletonHero(height: heroHeight),
+        const SizedBox(height: 18),
+        const SkeletonPosterRow(),
+        const SizedBox(height: 22),
+        const SkeletonPosterRow(itemWidth: 150, count: 3),
+        const SizedBox(height: 24),
+      ],
     );
   }
 }
@@ -434,7 +441,7 @@ class _Hero extends StatelessWidget {
                   onTap: onTap,
                   child: GlassContainer(
                     degradeWhileScrolling: true,
-                    borderRadius: BorderRadius.circular(22),
+                    borderRadius: BorderRadius.circular(UiTokens.radiusLg),
                     padding:
                         const EdgeInsets.symmetric(horizontal: 18, vertical: 9),
                     child: const Row(
@@ -661,6 +668,9 @@ class _SectionRow extends StatelessWidget {
                     key:
                         ValueKey('tmdbPoster_${section.key}_${entry.tmdb.key}'),
                     item: entry.tmdb,
+                    // 773（A）：卡片展开全入口——标签 = 详情落点 id
+                    //（导航 `/detail/{entry.item.id}`）。
+                    heroTag: posterHeroTag(entry.item.id),
                     imageBase: imageBase,
                     width: 88,
                     poster: TmdbAvailabilityImage(

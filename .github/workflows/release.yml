@@ -32,21 +32,43 @@ jobs:
           WORKFLOW_REF: ${{ github.ref_name }}
         run: |
           set -euo pipefail
+          # 808 真因（tag run 连挂两次）：tag 触发时 ref_name 是 v1.7.27
+          # （不是分支名）→ 按分支查不到 → fallback 到 main → main 上最近
+          # 成功 run（11-14）的 artifact 已过期被清 → 下载 0 个 →
+          # build-android 报「缺少 full-arm64-v8a.jar」。
+          # 现在选 run 的标准 = **存在未过期的 android-libmpv-* 产物**，
+          # 查询链：当前 ref → main → 全库兜底。
           find_run() {
-            gh api \
-              "repos/${GITHUB_REPOSITORY}/actions/workflows/mpv-kernels.yml/runs?branch=$1&status=completed&per_page=20" \
-              --jq '[.workflow_runs[] | select(.conclusion == "success")][0].id // empty'
+            local branch="$1"
+            local q="repos/${GITHUB_REPOSITORY}/actions/workflows/mpv-kernels.yml/runs?status=completed&per_page=30"
+            if [ -n "$branch" ]; then q="$q&branch=$branch"; fi
+            local ids
+            ids=$(gh api "$q" \
+              --jq '[.workflow_runs[] | select(.conclusion == "success") | .id] | .[]')
+            for id in $ids; do
+              local n
+              n=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/$id/artifacts" \
+                --jq '[.artifacts[] | select((.name | startswith("android-libmpv-")) and (.expired | not))] | length')
+              if [ "$n" -gt 0 ]; then
+                echo "$id"
+                return 0
+              fi
+            done
+            return 1
           }
-          run_id=$(find_run "$WORKFLOW_REF")
+          run_id=$(find_run "$WORKFLOW_REF" || true)
           if [ -z "$run_id" ] && [ "$WORKFLOW_REF" != "main" ]; then
-            run_id=$(find_run main)
+            run_id=$(find_run main || true)
           fi
           if [ -z "$run_id" ]; then
-            echo "未找到成功的 MPV Kernels 运行；请先触发 MPV Kernels" >&2
+            run_id=$(find_run "" || true)
+          fi
+          if [ -z "$run_id" ]; then
+            echo "未找到带未过期 android-libmpv 产物的 MPV Kernels 运行；请先触发 MPV Kernels" >&2
             exit 1
           fi
           echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
-          echo "复用内核产物运行: $run_id（分支优先级: $WORKFLOW_REF → main）"
+          echo "复用内核产物运行: $run_id（候选 ref: $WORKFLOW_REF → main → 全库）"
 
   flutter-analyze:
     runs-on: ubuntu-latest
@@ -109,6 +131,25 @@ jobs:
             exit 1
           fi
 
+      - name: Download self-built Android libmpv
+        uses: actions/download-artifact@v4
+        with:
+          pattern: android-libmpv-*
+          path: ${{ runner.temp }}/mpv-jars
+          merge-multiple: true
+          run-id: ${{ needs.kernels.outputs.run_id }}
+          github-token: ${{ github.token }}
+      # 808：0 个 artifact 时 download-artifact 也报 success——直接校验
+      # jar 存在，宁可秒失败也不要跑 3 分钟再吐 Gradle 的模糊报错。
+      - name: 校验 libmpv 产物完整
+        run: |
+          ls -la "$RUNNER_TEMP/mpv-jars" || true
+          if [ ! -s "$RUNNER_TEMP/mpv-jars/full-arm64-v8a.jar" ]; then
+            echo "::error::libmpv 产物缺失或为空: full-arm64-v8a.jar（kernels run ${{ needs.kernels.outputs.run_id }} 的 artifact 过期或不完整）"
+            exit 1
+          fi
+      - name: Point media_kit to self-built Android jars
+        run: echo "MEDIA_KIT_ANDROID_LIBMPV_DIR=$RUNNER_TEMP/mpv-jars" >> "$GITHUB_ENV"
       - uses: actions/setup-java@v4
         with:
           distribution: 'zulu'
@@ -231,6 +272,48 @@ jobs:
           fi
           echo "✅ 双 flavor 构建完成（phone=arm64 / tv=arm+arm64）"
 
+      # 817：按 flavor 瘦身——从 APK 中删除该端用不到的原生库，然后重签。
+      #
+      # 【为什么在 CI 后处理，而不是 Gradle DSL】两种 Gradle 写法都被
+      # Flutter Gradle 插件覆盖（run 50460299029 的
+      # androidComponents.onVariants.variant.packaging，run 50462308483 的
+      # app 级 android.packaging），phone 包始终带 libfvp.so。APK 内 .so 是
+      # 独立 zip 条目，`zip -d` 删除后重写中央目录，重新签名即可，与构建
+      # 系统无关、结果确定。
+      - name: 瘦身（删除该端用不到的原生库并重签）
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          APKSIGNER=$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" \
+            -name apksigner -type f 2>/dev/null | sort -V | tail -1)
+          [ -n "$APKSIGNER" ] || { echo "❌ 找不到 apksigner"; exit 1; }
+          trim() { # <apk glob> <要删的条目正则>
+            local apk="$1" pattern="$2"
+            [ -f "$apk" ] || return 0
+            local before; before=$(stat -c%s "$apk")
+            zip -d "$apk" "$pattern" >/dev/null 2>&1 || true
+            "$APKSIGNER" sign --ks android/app/himi-release.jks \
+              --ks-pass "pass:$ANDROID_KEYSTORE_PASSWORD" \
+              --ks-key-alias "$ANDROID_KEY_ALIAS" \
+              --key-pass "pass:$ANDROID_KEY_PASSWORD" "$apk"
+            local after; after=$(stat -c%s "$apk")
+            echo "$(basename "$apk"): $((before/1048576))MB → $((after/1048576))MB"
+          }
+          # 817b（白屏止血）：手机包**不再删 fvp/mdk**。main.dart 启动时会调
+          # fvp.registerWith / mdk.setLogHandler（不在 try 内），删了原生库会抛
+          # UnsatisfiedLinkError → main 中断 → 白屏。手机的 erika 37MB 瘦身由
+          # pubspec 裁平台实现（安卓从不实例化 Erika，安全），不依赖此步。
+          # 后续方案 A 会用 main.dart 门控手机跳过 fvp 初始化，再恢复此删除。
+          # 仅 TV 包删 MLKit 扫码库（TV 点不到扫码入口，且不加载该库）。
+          for apk in build/app/outputs/flutter-apk/*-tv-*.apk; do
+            trim "$apk" 'lib/*/libbarhopper_v3.so'
+          done
+          echo "=== 瘦身后各包体积 ==="
+          ls -lh build/app/outputs/flutter-apk/*-release.apk
+
       - name: 验证 APK 签名
         run: |
           set -euo pipefail
@@ -341,12 +424,28 @@ jobs:
             || { echo "❌ TV 32 位包缺 lib/armeabi-v7a/libmpv.so（32 位依赖链断裂）"; exit 1; }
           unzip -l "build/app/outputs/flutter-apk/himi-sync-${VERSION}-phone-arm64-v8a.apk" | grep -q "lib/armeabi-v7a/" \
             && { echo "❌ 手机版不应含 armeabi-v7a"; exit 1; }
-          echo "✅ 三产物矩阵 + ABI 校验通过"
+          # 817：瘦身校验——phone 不得含 erika/fvp/mdk，tv 不得含 erika/barhopper。
+          check_absent() { # <apk> <lib 子串>
+            if unzip -l "$1" | grep -q "$2"; then
+              echo "❌ $(basename "$1") 不应含 $2（瘦身失效）"; exit 1
+            fi
+          }
+          PHONE_APK="build/app/outputs/flutter-apk/himi-sync-${VERSION}-phone-arm64-v8a.apk"
+          TV_APK="build/app/outputs/flutter-apk/himi-sync-${VERSION}-tv-arm64-v8a.apk"
+          check_absent "$PHONE_APK" "liberika_capi.so"
+          check_absent "$TV_APK" "liberika_capi.so"
+          check_absent "$TV_APK" "libbarhopper"
+          echo "✅ 三产物矩阵 + ABI + 瘦身校验通过"
 
+      # 817：产物按端拆分（原为一个 227MB 的 android-apk 合集）。
       - uses: actions/upload-artifact@v4
         with:
-          name: android-apk
-          path: build/app/outputs/flutter-apk/himi-sync-*.apk
+          name: android-phone
+          path: build/app/outputs/flutter-apk/himi-sync-*-phone-*.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-tv
+          path: build/app/outputs/flutter-apk/himi-sync-*-tv-*.apk
 
   build-ios:
     if: false
@@ -901,7 +1000,7 @@ jobs:
           VERSION=$(grep '^version:' pubspec.yaml | sed -n 's/^version: \([0-9.]*\).*/\1/p')
           echo "版本号: $VERSION"
           mkdir -p release
-          cp android-apk/*.apk release/ 2>/dev/null || true
+          cp android-phone/*.apk android-tv/*.apk release/ 2>/dev/null || true
           cp windows-setup/*.exe release/ 2>/dev/null || true
           if [ -d windows-exe ]; then
             cd windows-exe

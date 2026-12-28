@@ -702,18 +702,74 @@ void main() {
         reason: '刷新应重新走服务工厂测延迟/拉计数');
   });
 
-  testWidgets('扫码图标进入手机配置页（仅 TV 模式显示）', (tester) async {
+  testWidgets('扫码图标 → 先选类型（Emby / 飞牛）→ 进对应配置页（仅 TV）',
+      (tester) async {
     await _pumpScreen(tester, settings: const AppSettings(tvMode: true));
 
+    // 805：TV 扫码入口先弹类型选择（Emby / 飞牛影视），不再固定 Emby。
     await tester.tap(find.byTooltip('手机扫码配置'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('serverTypeEmby')), findsOneWidget);
+    expect(find.byKey(const ValueKey('serverTypeFnos')), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('serverTypeEmby')));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 350));
 
     expect(find.byType(QrConfigScreen), findsOneWidget);
+    final qr = tester.widget<QrConfigScreen>(find.byType(QrConfigScreen));
+    expect(qr.mode, 'emby');
 
     Navigator.of(tester.element(find.byType(QrConfigScreen))).pop();
     await tester.pumpAndSettle();
     expect(find.byType(QrConfigScreen), findsNothing);
+  });
+
+  testWidgets('807 TV：类型弹层每卡单焦点（不再两个选项同时锁定）', (tester) async {
+    await _pumpScreen(tester, settings: const AppSettings(tvMode: true));
+
+    await tester.tap(find.byTooltip('手机扫码配置'));
+    await tester.pumpAndSettle();
+
+    // 每张卡的 InkWell 必须被 ExcludeFocus 包住（只剩 TvFocusable 一个节点，
+    // 否则方向键会在两个节点间跳、且 TvFocusable 焦点环 + InkWell 高亮同时亮）。
+    for (final k in ['serverTypeEmby', 'serverTypeFnos']) {
+      expect(
+        find.ancestor(
+          of: find.byKey(ValueKey(k)),
+          matching: find.byType(ExcludeFocus),
+        ),
+        findsWidgets,
+        reason: '$k 的 InkWell 必须排除焦点',
+      );
+    }
+
+    // 打开后焦点落在 TvFocusable（不是内层 InkWell）。
+    await tester.pump();
+    expect(FocusManager.instance.primaryFocus?.debugLabel, 'TvFocusable');
+
+    // Down 一次：在两张卡之间移动，仍停在 TvFocusable。
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    expect(FocusManager.instance.primaryFocus?.debugLabel, 'TvFocusable',
+        reason: '方向键不应进入卡片内部的 InkWell');
+  });
+
+  testWidgets('TV 扫码选飞牛 → 飞牛影视独立配置页', (tester) async {
+    await _pumpScreen(tester, settings: const AppSettings(tvMode: true));
+
+    await tester.tap(find.byTooltip('手机扫码配置'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('serverTypeFnos')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+
+    expect(find.byType(QrConfigScreen), findsOneWidget);
+    final qr = tester.widget<QrConfigScreen>(find.byType(QrConfigScreen));
+    expect(qr.mode, 'fntv');
+
+    Navigator.of(tester.element(find.byType(QrConfigScreen))).pop();
+    await tester.pumpAndSettle();
   });
 
   testWidgets('非 TV 模式隐藏扫码入口（手动输入服务器）', (tester) async {
@@ -2365,11 +2421,14 @@ void main() {
           reason: '底部留导航安全距');
     });
 
-    test('TV 配对弹窗背景不透明（U1 同款修法）', () {
+    test('TV 配对弹窗背景不透明（U1 同款修法；795 走主题 bottomSheet 亮/暗自适应）', () {
       final src = File('lib/widgets/tv_device_sheet.dart').readAsStringSync();
-      expect(src, contains('backgroundColor: const Color(0xFF1C1F26)'));
+      // 795：亮色系下不再写死深色底——统一走主题 bottomSheetTheme（不透明
+      // 亮/暗底），仍不得用 transparent + 自绘容器（会透出页面）。
       expect(src, isNot(contains('backgroundColor: Colors.transparent')),
           reason: 'transparent + 自绘容器会透出页面（背景没填满）');
+      expect(src, isNot(contains('backgroundColor: const Color(0xFF1C1F26)')),
+          reason: '亮色系下硬编码深色底会导致文字不可读');
     });
   });
 }

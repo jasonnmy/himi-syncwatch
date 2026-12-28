@@ -3,8 +3,8 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:himi_syncwatch/core/himi_colors.dart';
 import 'package:himi_syncwatch/providers/settings_provider.dart';
-import 'package:himi_syncwatch/services/ambient_palette.dart';
 import 'package:himi_syncwatch/widgets/glass/glass_config.dart';
 import 'package:himi_syncwatch/widgets/glass/scroll_glass_scope.dart';
 import 'package:liquid_glass_widgets/liquid_glass_widgets.dart' as lg;
@@ -28,6 +28,14 @@ import 'package:liquid_glass_widgets/liquid_glass_widgets.dart' as lg;
 /// 现在桌面三端回到那条路径：观感 = 原版磨砂玻璃（模糊 σ=20 + 饱和
 /// 1.6，见 [GlassConfig.filter]），代价从「~10 秒编译」降到「0」。
 /// 手机/TV/鸿蒙保持 1.25.2 真折射（酷安式水滴只在那里需要）。
+/// 800：亮色玻璃的包内折射体默认预设 `ios27Light` 带 53% 白底
+///（`glassColor: 0x87F8F8F8`），叠上外层白膜后胶囊/顶栏仍显白。显式传入
+/// 适度白膜覆盖（16% 白，802 加回体感），保留折射/厚度/饱和度/rim 等全部光学参数。
+final lg.LiquidGlassSettings kLightGlassPackageSettings =
+    lg.GlassThemeSettings.ios27Light
+        .copyWith(glassColor: const Color(0x29FFFFFF))
+        .applyTo(const lg.LiquidGlassSettings());
+
 class GlassContainer extends ConsumerWidget {
   const GlassContainer({
     super.key,
@@ -39,20 +47,26 @@ class GlassContainer extends ConsumerWidget {
     this.fallbackColor = GlassConfig.fallbackColor,
     this.showShadow = true,
     this.popup = false,
+    this.tier = GlassTier.mid,
     this.degradeWhileScrolling = false,
     this.solidSurface = false,
   });
 
   /// 桌面端是否改用原生磨砂玻璃（跳过 1.25.2 折射管线 = 零着色器编译）。
   ///
-  /// 注入点（测试用）；缺省按平台判定——桌面三端 true，手机/TV false。
+  /// 注入点（测试用）；缺省按平台判定。
+  ///
+  /// 784：**Windows 对齐手机**——不再走磨砂捷径，回归包折射管线（上游
+  /// Windows 官方档位：`GlassQuality.standard` 轻量 shader 真玻璃，
+  /// premium 由引擎自动封顶）。macOS/Linux 暂维持原生磨砂（本期范围外）；
+  /// 测试环境（Linux host）因此仍走磨砂路径（widget 测试无 shader 运行环境）。
   static bool Function()? desktopNativeGlassOverride;
 
   static bool useDesktopNativeGlass() {
     final override = desktopNativeGlassOverride;
     if (override != null) return override();
     if (kIsWeb) return false;
-    return Platform.isWindows || Platform.isMacOS || Platform.isLinux;
+    return Platform.isMacOS || Platform.isLinux;
   }
 
   final Widget child;
@@ -76,6 +90,12 @@ class GlassContainer extends ConsumerWidget {
   /// 白字由调用方配套。旧实现（浅色分支）在关闭玻璃时也强制浅底、
   /// 且不参与折射管线，反而与全局降级不一致且完全盖死磨砂。
   final bool popup;
+
+  /// 819：玻璃层级（默认 [GlassTier.mid] = 升级前观感）。
+  ///
+  /// 小控件传 [GlassTier.near]（前景更清晰），全屏弹层/抽屉传
+  /// [GlassTier.far]（前景明确浮起）。详见 [GlassConfig.sigmaOf]。
+  final GlassTier tier;
 
   /// 687：滚动中降级为纯色（停止 120ms 后恢复真折射）。
   ///
@@ -110,41 +130,76 @@ class GlassContainer extends ConsumerWidget {
     final useDesktopNative = GlassContainer.useDesktopNativeGlass();
     final useRefraction =
         glassEnabled && !solidSurface && !useDesktopNative;
+    // 795：亮色系 —— 浅色玻璃膜 / 白底弹层 / 深色细描边；暗色系保持原值。
+    final hc = HimiColors.of(context);
+    final light = !hc.isDark;
     // iOS 用更淡的默认着色（自定义 tint 不覆盖）→ 背景更透。
-    final effectiveTint =
-        tint == GlassConfig.panelTint ? GlassConfig.panelTintOf() : tint;
+    final isDefaultTint = tint == GlassConfig.panelTint;
+    // 799：暗色 Android/Windows 默认膜改用更透的 hc.glassTint（8%）；
+    // iOS 保留包内更淡档（5%）。亮色两平台统一 hc.glassTint（8%）。
+    final effectiveTint = isDefaultTint
+        ? (light
+            ? hc.glassTint
+            : (defaultTargetPlatform == TargetPlatform.iOS
+                ? GlassConfig.panelTintIos
+                : hc.glassTint))
+        : tint;
+    final effectiveFallback = fallbackColor == GlassConfig.fallbackColor
+        ? hc.fallbackColor
+        : fallbackColor;
 
     Widget content = DecoratedBox(
       decoration: BoxDecoration(
-        // 关闭玻璃时：弹层降级为实色深底，普通容器降级为 `fallbackColor`。
+        // 关闭玻璃时：弹层降级为实色底，普通容器降级为 fallbackColor。
         color: glassEnabled
             ? null
-            : (popup ? GlassConfig.playerPanelBase : fallbackColor),
+            : (popup
+                ? (light ? hc.popupBg : GlassConfig.playerPanelBase)
+                : effectiveFallback),
         gradient: glassEnabled
             ? LinearGradient(
                 begin: Alignment.topCenter,
                 end: Alignment.bottomCenter,
-                // 弹层（587）：深色磨砂三段渐变；普通玻璃沿用叠色。
+                // 弹层：暗色系深色磨砂三段渐变；亮色系白底柔和渐变。
                 colors: popup
-                    ? const [
-                        GlassConfig.playerPanelTop,
-                        GlassConfig.playerPanelBase,
-                        GlassConfig.playerPanelBottom,
-                      ]
-                    : [
-                        Color.lerp(effectiveTint, Colors.white, 0.06)!,
-                        effectiveTint,
-                        effectiveTint.withValues(alpha: effectiveTint.a * 0.72),
-                      ],
+                    ? (light
+                        ? [
+                            Colors.white,
+                            hc.popupBg,
+                            Color.lerp(hc.popupBg, hc.inputFill, 0.5)!,
+                          ]
+                        : const [
+                            GlassConfig.playerPanelTop,
+                            GlassConfig.playerPanelBase,
+                            GlassConfig.playerPanelBottom,
+                          ])
+                    : (light && isDefaultTint
+                        ? [
+                            // 802：亮色玻璃「顶部高光 14% → 白膜 → 渐透」——
+                            // 靠高光/折射/描边显玻璃质感，膜度回到可见体感。
+                            Colors.white.withValues(alpha: 0.14),
+                            effectiveTint,
+                            effectiveTint.withValues(
+                                alpha: effectiveTint.a * 0.58),
+                          ]
+                        : [
+                            Color.lerp(effectiveTint, Colors.white, 0.06)!,
+                            effectiveTint,
+                            effectiveTint.withValues(
+                                alpha: effectiveTint.a * 0.72),
+                          ]),
               )
             : null,
         borderRadius: borderRadius,
         // 普通玻璃开启时不加本层白描边：包折射管线自带菲涅尔高光边缘，
         // 双描边会压灰、破坏 Kyant 镜片观感；纯色/实底态才需要边线定界。
-        // 弹层是深底，必须靠亮描边定界，开关玻璃都保留。
+        // 弹层必须靠描边定界，开关玻璃都保留（亮色系用深色细边）。
         border: popup
-            ? Border.all(color: GlassConfig.playerPanelRim)
-            : (useRefraction ? null : Border.all(color: GlassConfig.rimColor)),
+            ? Border.all(
+                color: light ? hc.border : GlassConfig.playerPanelRim)
+            : (useRefraction
+                ? null
+                : Border.all(color: light ? hc.border : GlassConfig.rimColor)),
       ),
       child: Builder(
         builder: (ctx) {
@@ -153,12 +208,11 @@ class GlassContainer extends ConsumerWidget {
             child: child,
           );
           if (popup) return body;
-          // 700（背景修正·规格 3）：卡片浮起——非弹层玻璃面统一叠 6% 白纱
-          // （[kCardLiftVeil]），在任意画布上净提亮明度 +4~6%，卡片从底色
-          // 上浮（玻璃/降级/滚动降级三态一致；弹层深底不加）。
+          // 700（背景修正·规格 3）：卡片浮起——暗色系非弹层玻璃面统一叠
+          // 6% 白纱（[kCardLiftVeil]）；亮色系不叠白纱（已是不透明白底）。
           return DecoratedBox(
             decoration: BoxDecoration(
-              color: kCardLiftVeil,
+              color: hc.cardVeil,
               borderRadius: borderRadius,
             ),
             child: body,
@@ -175,6 +229,7 @@ class GlassContainer extends ConsumerWidget {
         shape: lg.LiquidRoundedSuperellipse(
           borderRadius: borderRadius.topLeft.x,
         ),
+        settings: light ? kLightGlassPackageSettings : null,
         child: content,
       );
     } else if (useDesktopNative && glassEnabled) {
@@ -182,7 +237,7 @@ class GlassContainer extends ConsumerWidget {
       // [BackdropFilter] 模糊 + 饱和度矩阵由驱动原生完成（零 FragmentProgram
       // 编译），启动即就绪；观感 = Cocoa 风格毛玻璃（σ=20 / 饱和 1.6）。
       content = BackdropFilter(
-        filter: GlassConfig.filter(),
+        filter: GlassConfig.filter(sigma: GlassConfig.sigmaOf(tier)),
         child: content,
       );
     }
@@ -195,8 +250,17 @@ class GlassContainer extends ConsumerWidget {
       content = DecoratedBox(
         decoration: BoxDecoration(
           borderRadius: borderRadius,
-          boxShadow:
-              popup ? GlassConfig.playerPanelShadow : GlassConfig.panelShadow,
+          boxShadow: light
+              ? [
+                  BoxShadow(
+                    color: hc.shadow,
+                    blurRadius: 16,
+                    offset: const Offset(0, 6),
+                  ),
+                ]
+              : (popup
+                  ? GlassConfig.playerPanelShadow
+                  : GlassConfig.panelShadow),
         ),
         child: content,
       );
@@ -220,15 +284,19 @@ class GlassBackdrop extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final glassEnabled = ref.watch(settingsProvider.select((s) => s.glassUi));
 
+    final hc = HimiColors.of(context);
+    final light = !hc.isDark;
     Widget surface() => DecoratedBox(
           decoration: BoxDecoration(
             gradient: LinearGradient(
               begin: Alignment.topCenter,
               end: Alignment.bottomCenter,
-              colors: [GlassConfig.barTintOf(), GlassConfig.barTintSoftOf()],
+              // 799：亮/暗顶栏统一走各自 glassTint → glassTintSoft（8%→5%）。
+              colors: [hc.glassTint, hc.glassTintSoft],
             ),
-            border: const Border(
-              bottom: BorderSide(color: GlassConfig.rimColor, width: 1),
+            border: Border(
+              bottom: BorderSide(
+                  color: light ? hc.border : GlassConfig.rimColor, width: 1),
             ),
           ),
           child: const SizedBox.expand(),
@@ -248,6 +316,7 @@ class GlassBackdrop extends ConsumerWidget {
     return ClipRect(
       child: lg.GlassContainer(
         shape: const lg.LiquidRoundedSuperellipse(borderRadius: 0),
+        settings: light ? kLightGlassPackageSettings : null,
         child: surface(),
       ),
     );

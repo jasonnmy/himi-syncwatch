@@ -3,7 +3,10 @@ import 'package:himi_syncwatch/models/media_item.dart';
 import 'package:himi_syncwatch/utils/emby_image_url.dart';
 import 'package:himi_syncwatch/utils/media_time.dart';
 import 'package:himi_syncwatch/widgets/emby_image.dart';
+import 'package:himi_syncwatch/widgets/poster_hero.dart';
 import 'package:himi_syncwatch/widgets/tv/tv_focusable.dart';
+import 'package:himi_syncwatch/core/himi_text.dart';
+import '../core/ui_tokens.dart';
 
 /// 首页「继续观看」横卡：16:9 剧照 + 底部观看进度条 + 标题/副标题。
 /// 电影：标题=片名、副标题=年份；集：标题=剧名、副标题=`S1:E10 - 集名`。
@@ -83,8 +86,13 @@ class ContinueWatchingCard extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          ClipRRect(
-            borderRadius: BorderRadius.circular(12),
+          // 773（A）：卡片展开全入口——继续观看卡也参与 Hero 飞行；
+          // 标签 = 详情落点 id（剧集进 `/detail/{seriesId}` → seriesId；
+          // 电影 fallback item.id）。
+          PosterHero(
+            tag: posterHeroTag(item.seriesId ?? item.id),
+            child: ClipRRect(
+            borderRadius: BorderRadius.circular(UiTokens.radiusMd),
             child: SizedBox(
               height: width * 9 / 16,
               child: Stack(
@@ -118,7 +126,7 @@ class ContinueWatchingCard extends StatelessWidget {
                             horizontal: 7, vertical: 3),
                         decoration: BoxDecoration(
                           color: Colors.black.withValues(alpha: 0.62),
-                          borderRadius: BorderRadius.circular(8),
+                          borderRadius: BorderRadius.circular(UiTokens.radiusSm),
                         ),
                         child: Text(
                           serverBadge!,
@@ -145,7 +153,7 @@ class ContinueWatchingCard extends StatelessWidget {
                       child: SizedBox(
                         height: 4,
                         child: ClipRRect(
-                          borderRadius: BorderRadius.circular(2),
+                          borderRadius: BorderRadius.circular(UiTokens.radiusXs),
                           child: Stack(
                             fit: StackFit.expand,
                             children: [
@@ -191,14 +199,15 @@ class ContinueWatchingCard extends StatelessWidget {
               ),
             ),
           ),
+          ),
           const SizedBox(height: 6),
           Text(
             _title,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             textAlign: TextAlign.center,
-            style: const TextStyle(
-              color: Colors.white,
+            style: TextStyle(
+              color: HimiText.primary(context),
               fontSize: 14,
               fontWeight: FontWeight.w600,
             ),
@@ -209,7 +218,7 @@ class ContinueWatchingCard extends StatelessWidget {
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 12, color: Colors.grey[400]),
+              style: TextStyle(fontSize: 12, color: HimiText.t62(context)),
             ),
         ],
       ),

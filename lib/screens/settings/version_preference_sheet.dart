@@ -3,6 +3,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:himi_syncwatch/models/version_preference.dart';
 import 'package:himi_syncwatch/providers/settings_provider.dart';
 import 'package:himi_syncwatch/widgets/sheet_bottom_safe_area.dart';
+import 'package:himi_syncwatch/core/himi_text.dart';
+import 'package:himi_syncwatch/core/himi_colors.dart';
+import '../../core/ui_tokens.dart';
 
 /// 打开「视频版本偏好」设置面板（底部弹层，长按拖动 + 上移调整优先级）。
 Future<void> showVersionPreferenceSheet(BuildContext context, WidgetRef ref) {
@@ -73,16 +76,16 @@ class _VersionPreferenceSheetState
               width: 40,
               height: 4,
               decoration: BoxDecoration(
-                color: Colors.white24,
-                borderRadius: BorderRadius.circular(2),
+                color: HimiColors.of(context).divider,
+                borderRadius: BorderRadius.circular(UiTokens.radiusXs),
               ),
             ),
-            const Padding(
-              padding: EdgeInsets.fromLTRB(20, 14, 20, 4),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 14, 20, 4),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Align(
+                  const Align(
                     alignment: Alignment.centerLeft,
                     child: Text(
                       '视频版本偏好',
@@ -90,9 +93,9 @@ class _VersionPreferenceSheetState
                           TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
                     ),
                   ),
-                  SizedBox(height: 6),
+                  const SizedBox(height: 6),
                   Text('长按拖动调整优先级',
-                      style: TextStyle(fontSize: 13, color: Colors.white54)),
+                      style: TextStyle(fontSize: 13, color: HimiText.t54(context))),
                 ],
               ),
             ),

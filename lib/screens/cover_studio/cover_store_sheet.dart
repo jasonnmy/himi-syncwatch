@@ -18,6 +18,9 @@ import 'package:himi_syncwatch/services/log_service.dart';
 import 'package:himi_syncwatch/widgets/app_toast.dart';
 import 'package:himi_syncwatch/widgets/tv/tv_focusable.dart';
 import 'package:liquid_glass_widgets/liquid_glass_widgets.dart' as lg;
+import 'package:himi_syncwatch/core/himi_colors.dart';
+import 'package:himi_syncwatch/widgets/skeleton.dart';
+import '../../core/ui_tokens.dart';
 
 /// 打开商店面板；返回 true = 有新导入（调用方刷新模板选择器）。
 /// [store] 可注入（测试 mock / 调用方共享预热实例）。
@@ -38,14 +41,14 @@ Future<bool?> showCoverStoreSheet(
         backgroundColor: Colors.transparent,
         insetPadding: const EdgeInsets.all(24),
         child: ClipRRect(
-          borderRadius: BorderRadius.circular(24),
+          borderRadius: BorderRadius.circular(UiTokens.radiusXl),
           child: BackdropFilter(
             filter: ui.ImageFilter.blur(sigmaX: 20, sigmaY: 20),
             child: Container(
               decoration: BoxDecoration(
-                color: const Color(0xCC1B1B20),
-                borderRadius: BorderRadius.circular(24),
-                border: Border.all(color: Colors.white24),
+                color: HimiColors.of(context).popupBg,
+                borderRadius: BorderRadius.circular(UiTokens.radiusXl),
+                border: Border.all(color: HimiColors.of(context).border),
               ),
               padding: const EdgeInsets.all(12),
               child: SizedBox(
@@ -262,7 +265,8 @@ class _CoverStoreSheetState extends State<_CoverStoreSheet> {
           const SizedBox(height: 8),
           Expanded(
             child: _loading
-                ? const Center(child: CircularProgressIndicator(strokeWidth: 2))
+                ? // 802：商店列表加载改列表骨架。
+                  const SkeletonTileList(count: 4)
                 : _error != null
                     ? Center(
                         child: Text(
@@ -300,14 +304,14 @@ class _TemplateRow extends StatelessWidget {
       child: Container(
         padding: const EdgeInsets.all(10),
         decoration: BoxDecoration(
-          color: Colors.white.withValues(alpha: 0.07),
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: Colors.white24),
+          color: HimiColors.of(context).inputFill,
+          borderRadius: BorderRadius.circular(UiTokens.radiusMd),
+          border: Border.all(color: HimiColors.of(context).border),
         ),
         child: Row(
           children: [
             ClipRRect(
-              borderRadius: BorderRadius.circular(8),
+              borderRadius: BorderRadius.circular(UiTokens.radiusSm),
               child: SizedBox(
                 width: 96,
                 height: 54,
@@ -389,12 +393,14 @@ class _FilterChip extends StatelessWidget {
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
         decoration: BoxDecoration(
-          color: Colors.white.withValues(alpha: selected ? 0.16 : 0.07),
-          borderRadius: BorderRadius.circular(10),
+          color: selected
+              ? HimiColors.of(context).navIndicator
+              : HimiColors.of(context).inputFill,
+          borderRadius: BorderRadius.circular(UiTokens.radiusSm),
           border: Border.all(
             color: selected
                 ? Theme.of(context).colorScheme.primary
-                : Colors.white24,
+                : HimiColors.of(context).border,
           ),
         ),
         child: Text(

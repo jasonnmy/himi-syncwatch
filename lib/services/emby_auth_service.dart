@@ -72,6 +72,8 @@ class EmbyAuthService {
     String? activeRouteUrl,
     bool autoFailover = true,
     bool strmDirectPlay = false,
+    bool multiConnEnabled = false,
+    int multiConnBlockMb = 256,
     String? userAgent,
     String? clientName,
     String serverType = ServerTypes.emby,
@@ -91,6 +93,8 @@ class EmbyAuthService {
       if (activeRouteUrl != null) 'activeRouteUrl': activeRouteUrl,
       'autoFailover': autoFailover,
       'strmDirectPlay': strmDirectPlay,
+      'multiConnEnabled': multiConnEnabled,
+      'multiConnBlockMb': multiConnBlockMb,
       if (userAgent != null && userAgent.isNotEmpty) 'userAgent': userAgent,
       if (clientName != null && clientName.isNotEmpty) 'clientName': clientName,
     };
@@ -104,10 +108,14 @@ class EmbyAuthService {
     String? activeRouteUrl,
     required bool autoFailover,
     bool? strmDirectPlay,
+    bool? multiConnEnabled,
+    int? multiConnBlockMb,
   }) async {
     final session = await loadSession(serverId);
     if (session == null) return;
     session['routes'] = routes;
+    if (multiConnEnabled != null) session['multiConnEnabled'] = multiConnEnabled;
+    if (multiConnBlockMb != null) session['multiConnBlockMb'] = multiConnBlockMb;
     if (activeRouteUrl != null) {
       session['activeRouteUrl'] = activeRouteUrl;
     } else {

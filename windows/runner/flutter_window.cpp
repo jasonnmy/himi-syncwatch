@@ -33,10 +33,8 @@ bool FlutterWindow::OnCreate() {
   RegisterPlugins(flutter_controller_->engine());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
-  // 767：窗口控制通道——自绘标题条的按钮/手势在 Flutter 侧，动作全部
-  // 回到原生执行（startDrag 进原生移动循环 = 拖拽/双击最大化/拖顶贴边
-  // 全套系统行为免费）。状态反向推送 onWindowStateChanged（最大化⇄还原
-  // 图标同步）。
+  // 796：窗口控制通道（**仅非房间**自绘标题条用；房间模式 Dart 不会置
+  // frameless，本通道命令也就不影响房间标题栏）。
   channel_ = std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
       flutter_controller_->engine()->messenger(), "himi/window_controls",
       &flutter::StandardMethodCodec::GetInstance());
@@ -71,6 +69,25 @@ bool FlutterWindow::OnCreate() {
             if (cmd != 0) {
               ::SendMessage(hwnd, WM_SYSCOMMAND, cmd, 0);
             }
+          }
+          result->Success();
+        } else if (method == "setFrameless") {
+          // 796：自绘无边框开关——Dart 只在「非房间」置 true。
+          if (auto* args =
+                  std::get_if<flutter::EncodableMap>(call.arguments())) {
+            auto it = args->find(flutter::EncodableValue("frameless"));
+            if (it != args->end()) {
+              if (auto* v = std::get_if<bool>(&it->second)) {
+                SetFrameless(*v);
+              }
+            }
+          }
+          {
+            RECT wr;
+            ::GetWindowRect(hwnd, &wr);
+            ::SetWindowPos(hwnd, nullptr, wr.left, wr.top, wr.right - wr.left,
+                           wr.bottom - wr.top,
+                           SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
           }
           result->Success();
         } else {
@@ -117,52 +134,10 @@ void FlutterWindow::OnDestroy() {
   Win32Window::OnDestroy();
 }
 
-void FlutterWindow::NotifyWindowState() {
-  if (!channel_) {
-    return;
-  }
-  flutter::EncodableMap args;
-  args[flutter::EncodableValue("maximized")] =
-      flutter::EncodableValue(::IsZoomed(GetHandle()) != 0);
-  channel_->InvokeMethod("onWindowStateChanged",
-                         std::make_unique<flutter::EncodableValue>(args));
-}
-
-void FlutterWindow::NotifyFocusState(bool focused) {
-  if (!channel_) {
-    return;
-  }
-  flutter::EncodableMap args;
-  args[flutter::EncodableValue("focused")] =
-      flutter::EncodableValue(focused);
-  channel_->InvokeMethod("onFocusChanged",
-                         std::make_unique<flutter::EncodableValue>(args));
-}
-
 LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
-  switch (message) {
-    case WM_GETMINMAXINFO:
-      // 767：无边框最大化几何 = 显示器工作区（防盖任务栏）——先灌
-      // ptMaxPosition/ptMaxSize，**再放行插件链**：window_manager 无条件
-      // 消费此消息叠加 ptMinTrackSize/ptMaxTrackSize（main.dart 的
-      // setMinimumSize 依赖它），两方写不同字段、都生效。
-      Win32Window::MessageHandler(hwnd, message, wparam, lparam);
-      break;
-    case WM_SIZE:
-      // 767：最大化/还原状态推给 Flutter（自绘按钮图标 ⇄）。
-      // 不 return——继续走引擎、插件与基类的子视图 MoveWindow。
-      NotifyWindowState();
-      break;
-    case WM_ACTIVATE:
-      // 768（C6）：激活态推给 Flutter（失焦时玻璃/按钮整体减淡）。
-      // 不 return——DefWindowProc 仍要处理激活链。
-      NotifyFocusState(LOWORD(wparam) != WA_INACTIVE);
-      break;
-  }
-
   // Give Flutter, including plugins, an opportunity to handle window messages.
   if (flutter_controller_) {
     std::optional<LRESULT> result =
@@ -174,18 +149,29 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   }
 
   switch (message) {
-    case WM_NCCALCSIZE:
-    case WM_NCHITTEST:
-      // 767：无边框自绘标题条——**插件链之后**兜底：window_manager 的
-      // 全屏/不可缩放分支先认领（它认领时上面已 return），其余场景由
-      // 基类实现整窗客户区 + 边缘缩放带。不在此 return 会落到
-      // DefWindowProc 的标准标题栏几何（标题栏复活）。
-      return Win32Window::MessageHandler(hwnd, message, wparam, lparam);
-    case WM_NCACTIVATE:
-      // 767：无边框后非客户区为零，DefWindowProc 的激活态标题栏绘制
-      // 会闪原生标题条——回 1 = 「已自行处理」（window_manager
-      // frameless 分支同款）。
-      return 1;
+    case WM_ACTIVATE:
+      // 768（C6）：激活态推给 Flutter（失焦时玻璃/按钮整体减淡）。
+      // 不 return——基类仍要 SetFocus 到子视图。
+      if (channel_) {
+        flutter::EncodableMap args;
+        args[flutter::EncodableValue("focused")] =
+            flutter::EncodableValue(LOWORD(wparam) != WA_INACTIVE);
+        channel_->InvokeMethod("onFocusChanged",
+                               std::make_unique<flutter::EncodableValue>(args));
+      }
+      break;
+    case WM_SIZE:
+      // 767：最大化/还原状态推给 Flutter（自绘三钮图标 ⇄）。
+      // 不 return——继续走引擎、插件与基类的子视图 MoveWindow。
+      if (channel_) {
+        flutter::EncodableMap args;
+        args[flutter::EncodableValue("maximized")] =
+            flutter::EncodableValue(::IsZoomed(hwnd) != 0);
+        channel_->InvokeMethod(
+            "onWindowStateChanged",
+            std::make_unique<flutter::EncodableValue>(args));
+      }
+      break;
     case WM_TIMER:
       if (wparam == kShowWatchdogTimerId) {
         ::KillTimer(hwnd, kShowWatchdogTimerId);

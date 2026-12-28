@@ -13,6 +13,8 @@ import 'package:himi_syncwatch/widgets/glass/glass_container.dart';
 import 'package:himi_syncwatch/widgets/sheet_bottom_safe_area.dart';
 import 'package:himi_syncwatch/widgets/tv/tv_focusable.dart';
 import 'package:liquid_glass_widgets/liquid_glass_widgets.dart' as lg;
+import 'package:himi_syncwatch/core/himi_colors.dart';
+import '../../core/ui_tokens.dart';
 
 /// 打开线路管理底部弹层（703e M2：液态玻璃弹层 + peek/half/full 档位吸附；
 /// [anchorRect] 传触发钮矩形即可液态变形弹出）。
@@ -161,7 +163,7 @@ class _RouteManagerSheetState extends ConsumerState<RouteManagerSheet> {
                   height: 4,
                   decoration: BoxDecoration(
                     color: HimiText.t38(context),
-                    borderRadius: BorderRadius.circular(2),
+                    borderRadius: BorderRadius.circular(UiTokens.radiusXs),
                   ),
                 ),
               ),
@@ -204,8 +206,8 @@ class _RouteManagerSheetState extends ConsumerState<RouteManagerSheet> {
                 padding:
                     const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
                 decoration: BoxDecoration(
-                  color: Colors.white.withValues(alpha: 0.06),
-                  borderRadius: BorderRadius.circular(14),
+                  color: HimiColors.of(context).inputFill,
+                  borderRadius: BorderRadius.circular(UiTokens.radiusMd),
                 ),
                 child: Row(
                   children: [
@@ -254,36 +256,29 @@ class _RouteManagerSheetState extends ConsumerState<RouteManagerSheet> {
               ),
               const SizedBox(height: 8),
               // 线路列表（主线路固定首位 + 备用可拖拽）
+              //
+              // 807：TV 改用 **Column 全量构建**——`ReorderableListView` 是
+              // 懒构建（只建可见项），线路多时靠后的条目进不了焦点树（用户
+              // 反馈「有的地方到不了」）；TV 本来也不支持拖拽，全量构建零损失。
               Flexible(
-                child: ReorderableListView(
-                  key: const Key('routeList'),
-                  buildDefaultDragHandles: false,
-                  onReorder: (oldIndex, newIndex) =>
-                      ref.read(serverRouteServiceProvider).reorderRoutes(
-                            oldIndex - 1,
-                            newIndex - 1,
-                          ),
-                  children: [
-                    // 主线路（不可拖、不可删），占 index 0
-                    _RouteTile(
-                      key: const Key('routeTile_main'),
-                      index: 0,
-                      draggable: false,
-                      tvMode: widget.tvMode,
-                      selected: activeUrl == server.serverUrl,
-                      title: '主线路',
-                      subtitle: '${server.serverUrl}',
-                      latencyMs: _latencies[server.serverUrl],
-                      measuring: _measuring,
-                      onTap: () => ref
-                          .read(serverRouteServiceProvider)
-                          .switchRoute(server, null),
-                      onMeasure: () => _measureOne(server.serverUrl),
-                    ),
-                    for (var i = 0; i < server.routes.length; i++)
-                      _buildRouteTile(server, i, activeUrl),
-                  ],
-                ),
+                child: widget.tvMode
+                    ? SingleChildScrollView(
+                        key: const Key('routeList'),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: _routeTiles(server, activeUrl),
+                        ),
+                      )
+                    : ReorderableListView(
+                        key: const Key('routeList'),
+                        buildDefaultDragHandles: false,
+                        onReorder: (oldIndex, newIndex) =>
+                            ref.read(serverRouteServiceProvider).reorderRoutes(
+                                  oldIndex - 1,
+                                  newIndex - 1,
+                                ),
+                        children: _routeTiles(server, activeUrl),
+                      ),
               ),
             ],
           ),
@@ -291,6 +286,27 @@ class _RouteManagerSheetState extends ConsumerState<RouteManagerSheet> {
       ),
     );
   }
+
+  /// 线路列表项（主线路固定首位 + 各备用线路）。
+  List<Widget> _routeTiles(EmbyServerConfig server, String activeUrl) => [
+        // 主线路（不可拖、不可删），占 index 0
+        _RouteTile(
+          key: const Key('routeTile_main'),
+          index: 0,
+          draggable: false,
+          tvMode: widget.tvMode,
+          selected: activeUrl == server.serverUrl,
+          title: '主线路',
+          subtitle: '${server.serverUrl}',
+          latencyMs: _latencies[server.serverUrl],
+          measuring: _measuring,
+          onTap: () =>
+              ref.read(serverRouteServiceProvider).switchRoute(server, null),
+          onMeasure: () => _measureOne(server.serverUrl),
+        ),
+        for (var i = 0; i < server.routes.length; i++)
+          _buildRouteTile(server, i, activeUrl),
+      ];
 
   Widget _buildRouteTile(
     EmbyServerConfig server,
@@ -368,25 +384,24 @@ class _RouteTile extends StatelessWidget {
     return Colors.redAccent;
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final tile = Container(
-      margin: const EdgeInsets.symmetric(vertical: 4),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: selected ? 0.10 : 0.05),
-        borderRadius: BorderRadius.circular(14),
+  BoxDecoration _decoration(BuildContext context) => BoxDecoration(
+        color: selected
+            ? HimiColors.of(context).navIndicator
+            : HimiColors.of(context).inputFill,
+        borderRadius: BorderRadius.circular(UiTokens.radiusMd),
         border: selected
             ? Border.all(color: Colors.greenAccent.withValues(alpha: 0.4))
             : null,
-      ),
-      child: Row(
+      );
+
+  /// 线路主体（选中点 + 名称/副标题 + 延迟）——不含行尾操作按钮。
+  Widget _body(BuildContext context) => Row(
         children: [
           if (draggable)
             Padding(
-              padding: EdgeInsets.only(right: 8),
-              child:
-                  Icon(Icons.drag_indicator, size: 18, color: HimiText.t38(context)),
+              padding: const EdgeInsets.only(right: 8),
+              child: Icon(Icons.drag_indicator,
+                  size: 18, color: HimiText.t38(context)),
             ),
           Icon(
             selected ? Icons.check_circle : Icons.radio_button_unchecked,
@@ -402,8 +417,8 @@ class _RouteTile extends StatelessWidget {
                   title,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                      fontSize: 15, fontWeight: FontWeight.w600),
+                  style:
+                      const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
                 ),
                 const SizedBox(height: 2),
                 Text(
@@ -427,11 +442,91 @@ class _RouteTile extends StatelessWidget {
                 ),
               ),
             ),
-          IconButton(
-            onPressed: measuring ? null : onMeasure,
-            icon: Icon(Icons.speed, size: 18, color: HimiText.t54(context)),
-            tooltip: '测速',
-          ),
+        ],
+      );
+
+  /// 单条测速按钮（TV 下是**独立焦点项**，807）。
+  Widget _measureButton(BuildContext context) => IconButton(
+        onPressed: measuring ? null : onMeasure,
+        icon: Icon(Icons.speed, size: 18, color: HimiText.t54(context)),
+        tooltip: '测速',
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    final margin = const EdgeInsets.symmetric(vertical: 4);
+    final padding = const EdgeInsets.symmetric(horizontal: 12, vertical: 10);
+
+    // ── TV：主体与「测速」各自是独立焦点项 ──────────────────────────
+    //
+    // 807：旧实现把**整张卡**（含行尾测速 IconButton）塞进 `ExcludeFocus`，
+    // 遥控器永远聚焦不到这条线路的测速钮（用户反馈「有的地方到不了」）。
+    // 现在拆成两个 TvFocusable：主体（OK=切线路）+ 测速（OK=测这一条），
+    // 两者内层 InkWell 都 ExcludeFocus，保证每块只有一个焦点节点。
+    if (tvMode) {
+      return Container(
+        margin: margin,
+        padding: padding,
+        decoration: _decoration(context),
+        child: Row(
+          children: [
+            Expanded(
+              child: TvFocusable(
+                key: ValueKey('routeTileBodyFocus_$index'),
+                scale: 1.0,
+                radius: 12,
+                onTap: onTap,
+                child: ExcludeFocus(
+                  child: Material(
+                    type: MaterialType.transparency,
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(UiTokens.radiusMd),
+                      onTap: onTap,
+                      child: _body(context),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            TvFocusable(
+              key: ValueKey('routeTileMeasureFocus_$index'),
+              scale: 1.0,
+              radius: 10,
+              onTap: measuring ? null : onMeasure,
+              child: ExcludeFocus(
+                child: Material(
+                  type: MaterialType.transparency,
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(UiTokens.radiusSm),
+                    onTap: measuring ? null : onMeasure,
+                    child: Padding(
+                      padding: const EdgeInsets.all(6),
+                      child: Icon(
+                        Icons.speed,
+                        size: 18,
+                        color: measuring
+                            ? HimiText.t24(context)
+                            : HimiText.t54(context),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    // ── 非 TV：原结构（整卡可点 + 行尾测速/删除，支持拖拽）──────────
+    final tile = Container(
+      margin: margin,
+      padding: padding,
+      decoration: _decoration(context),
+      child: Row(
+        children: [
+          Expanded(child: _body(context)),
+          _measureButton(context),
           if (onRemove != null)
             IconButton(
               onPressed: onRemove,
@@ -443,24 +538,14 @@ class _RouteTile extends StatelessWidget {
       ),
     );
 
-    Widget content = Material(
+    final content = Material(
       type: MaterialType.transparency,
       child: InkWell(
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(UiTokens.radiusMd),
         onTap: onTap,
         child: tile,
       ),
     );
-
-    // TV：TvFocusable 提供焦点环 + OK 键切换线路；ExcludeFocus 屏蔽内层 InkWell 焦点节点
-    if (tvMode) {
-      content = TvFocusable(
-        scale: 1.0,
-        radius: 14,
-        onTap: onTap,
-        child: ExcludeFocus(child: content),
-      );
-    }
 
     if (!draggable) return content;
     return ReorderableDelayedDragStartListener(
@@ -522,7 +607,7 @@ class _ActionButton extends StatelessWidget {
       child: ExcludeFocus(
         child: InkWell(
           onTap: onTap,
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: BorderRadius.circular(UiTokens.radiusSm),
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
             child: Row(
@@ -676,7 +761,7 @@ class _AddRouteSheetState extends ConsumerState<AddRouteSheet> {
                     height: 4,
                     decoration: BoxDecoration(
                       color: HimiText.t38(context),
-                      borderRadius: BorderRadius.circular(2),
+                      borderRadius: BorderRadius.circular(UiTokens.radiusXs),
                     ),
                   ),
                 ),
@@ -791,9 +876,9 @@ class _AddRouteSheetState extends ConsumerState<AddRouteSheet> {
             decoration: InputDecoration(
               hintText: hintText,
               filled: true,
-              fillColor: Colors.white.withValues(alpha: 0.06),
+              fillColor: HimiColors.of(context).inputFill,
               border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(12),
+                borderRadius: BorderRadius.circular(UiTokens.radiusMd),
                 borderSide: BorderSide.none,
               ),
               contentPadding:

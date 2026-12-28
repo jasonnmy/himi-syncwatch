@@ -32,6 +32,8 @@ void main() {
   setUp(() {
     calls.clear();
     WindowControls.supportedOverride = () => true;
+    // 796：自绘标题栏默认关（房间安全）——非房间场景测试里显式开启。
+    WindowControls.frameless.value = true;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, (call) async {
       calls.add(call.method);
@@ -41,6 +43,7 @@ void main() {
 
   tearDown(() {
     WindowControls.supportedOverride = null;
+    WindowControls.frameless.value = false;
     WindowControls.isFocused.value = true;
     WindowControls.isMaximized.value = false;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -214,8 +217,9 @@ void main() {
       ));
 
       expect(find.byType(WindowControlButtons), findsOneWidget);
-      expect(find.byTooltip('最小化'), findsOneWidget);
-      expect(find.byTooltip('关闭'), findsOneWidget);
+      // 780：Tooltip 已移除（白条真凶）——三钮用 key + Semantics label。
+      expect(find.byKey(const ValueKey('windowCaptionMinimize')), findsOneWidget);
+      expect(find.byKey(const ValueKey('windowCaptionClose')), findsOneWidget);
 
       WindowControls.isFocused.value = false;
       await tester.pumpAndSettle();

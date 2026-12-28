@@ -1,11 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:himi_syncwatch/core/himi_colors.dart';
 import 'package:himi_syncwatch/core/himi_text.dart';
 import 'package:himi_syncwatch/models/emby_server_config.dart';
 import 'package:himi_syncwatch/models/library_counts.dart';
 import 'package:himi_syncwatch/providers/library_counts_provider.dart';
 import 'package:himi_syncwatch/widgets/glass/glass_container.dart';
 import 'package:himi_syncwatch/widgets/sheet_bottom_safe_area.dart';
+import '../core/ui_tokens.dart';
 
 /// 资源统计底部面板：服务器名 + 主线路标签，电影/剧集/集 × 不含多版本/包含多版本。
 /// 打开即懒加载，无手动刷新按钮。
@@ -16,7 +18,6 @@ Future<void> showResourceStatsSheet(
   return showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
-    backgroundColor: const Color(0xFF1E1E2E),
     shape: const RoundedRectangleBorder(
       borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
     ),
@@ -78,8 +79,8 @@ class _ResourceStatsSheetState extends ConsumerState<_ResourceStatsSheet> {
                     padding: const EdgeInsets.symmetric(
                         horizontal: 8, vertical: 2),
                     decoration: BoxDecoration(
-                      color: Colors.white.withValues(alpha: 0.1),
-                      borderRadius: BorderRadius.circular(8),
+                      color: HimiColors.of(context).inputFill,
+                      borderRadius: BorderRadius.circular(UiTokens.radiusSm),
                     ),
                     child: Text(
                       '主线路',
@@ -131,7 +132,7 @@ class _CountsTable extends StatelessWidget {
     final without = counts.withoutVersions;
     final withV = counts.withVersions;
     return GlassContainer(
-      borderRadius: BorderRadius.circular(14),
+      borderRadius: BorderRadius.circular(UiTokens.radiusMd),
       padding: const EdgeInsets.all(12),
       child: Column(
         children: [
@@ -171,7 +172,7 @@ class _HeaderCell extends StatelessWidget {
       textAlign: TextAlign.center,
       style: TextStyle(
         fontSize: 12,
-        color: Colors.white.withValues(alpha: 0.6),
+        color: HimiText.t62(context),
       ),
     );
   }

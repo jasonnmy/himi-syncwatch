@@ -5,7 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:himi_syncwatch/core/himi_platform.dart';
-import 'package:himi_syncwatch/core/transitions/curtain_reveal_transition.dart';
+import 'package:himi_syncwatch/core/transitions/cover_slide_transition.dart';
 import 'package:himi_syncwatch/core/page_transitions.dart';
 import 'package:himi_syncwatch/core/scroll_behavior.dart';
 import 'package:himi_syncwatch/utils/motion.dart';
@@ -160,20 +160,20 @@ void main() {
   // ═══════════════════════════════════════════════════════════════
 
   group('B 页面转场', () {
-    // 706：全平台统一景深推移（Cupertino 横滑双层重叠已弃用）。
-    test('B1 手机（含鸿蒙）用景深推移', () {
+    // 807：全平台统一纯覆盖滑入（803 iOS 推入因旧页视差被弃用）。
+    test('B1 手机（含鸿蒙）用纯覆盖滑入', () {
       final transitions = buildHimiPageTransitions();
       expect(transitions.builders[TargetPlatform.android],
-          isA<CurtainRevealPageTransitionsBuilder>());
+          isA<CoverSlidePageTransitionsBuilder>());
       expect(transitions.builders[TargetPlatform.iOS],
-          isA<CurtainRevealPageTransitionsBuilder>());
+          isA<CoverSlidePageTransitionsBuilder>());
       expect(transitions.builders[TargetPlatform.values.firstWhere(
               (p) => p.name == 'ohos',
               orElse: () => TargetPlatform.android)],
-          isA<CurtainRevealPageTransitionsBuilder>());
+          isA<CoverSlidePageTransitionsBuilder>());
     });
 
-    test('B2 桌面同样景深推移（706 全平台统一）', () {
+    test('B2 桌面同样纯覆盖滑入（全平台统一）', () {
       final transitions = buildHimiPageTransitions();
       for (final platform in [
         TargetPlatform.windows,
@@ -181,8 +181,8 @@ void main() {
         TargetPlatform.macOS,
       ]) {
         expect(transitions.builders[platform],
-            isA<CurtainRevealPageTransitionsBuilder>(),
-            reason: '706：全平台统一，不再分触屏/桌面两档');
+            isA<CoverSlidePageTransitionsBuilder>(),
+            reason: '807：全平台统一纯覆盖滑入，不再分触屏/桌面两档');
       }
     });
 
@@ -468,24 +468,40 @@ void main() {
       expect(posterCard, contains('if (tag == null) return child;'));
     });
 
-    test('I3 飞行体 = M1 卡片展开（圆角收敛 + 竖横图交叉淡切）', () {
-      expect(posterCard, contains('flightShuttleBuilder'));
-      expect(posterCard, contains('HeroFlightDirection.push'));
-      expect(posterCard, contains('FittedBox'), reason: '海报 cover 铺满飞行框');
+    test('I3 飞行体 = 卡片展开（773 迁 [PosterHero] 全入口共享）', () {
+      // 773：飞行体从 poster_card 迁往 poster_hero.dart（首页/分类/搜索/
+      // TMDB/相似/继续观看共用同一套卡片展开）。
+      final hero =
+          File('lib/widgets/poster_hero.dart').readAsStringSync();
+      expect(hero, contains('flightShuttleBuilder'));
+      expect(hero, contains('HeroFlightDirection.push'));
+      expect(hero, contains('FittedBox'), reason: '海报 cover 铺满飞行框');
+      expect(hero, contains('LiquidSpring.gentle'), reason: '弹簧曲线（773 C）');
     });
 
-    test('I4 主列表传 tag、相似推荐不传', () {
-      expect(homeScreen, contains("heroTag: 'poster_\${item.id}'"));
-      expect(categoryScreen, contains("heroTag: 'poster_\${_items[index].id}'"));
-      // 相似推荐（media_details_section）不传
+    test('I4 全入口统一标签（773 拍板：卡片展开含相似推荐）', () {
+      // 773：标签统一 posterHeroTag（详情落点配对）；相似推荐**也传**
+      //（用户拍板「卡片展开不只首页，其他页面也有海报卡」）。
+      expect(homeScreen, contains('heroTag: posterHeroTag(item.id)'));
+      expect(
+          categoryScreen, contains('heroTag: posterHeroTag(_items[index].id)'));
       final similar =
           File('lib/screens/detail/media_details_section.dart').readAsStringSync();
-      expect(similar, isNot(contains('heroTag')));
+      expect(similar, contains('heroTag: posterHeroTag(sim.id)'),
+          reason: '773：相似卡也参与卡片展开');
     });
 
-    test('I5 详情页 Hero 落点已退役（763 M1 撤下，全站帘幕）', () {
-      expect(detailScreen, isNot(contains("Hero(tag:")),
-          reason: 'M1 撤下——详情不再挂 Hero 落点');
+    test('I5 详情页 Hero 落点退役（803：改路由级卡片放大揭示）', () {
+      // 803：卡片展开改为路由级容器变换（CardExpandTransition：放大铺满
+      // 全屏 + 渐隐，详情背后渐显）。Hero 若同时飞会双重动画 → 落点关闭。
+      expect(detailScreen, contains('enabled: false'),
+          reason: 'Hero 落点关闭（路由层接管展开动画）');
+      final router =
+          File('lib/core/router.dart').readAsStringSync();
+      expect(router, contains('CardExpandTransition('),
+          reason: '/detail 路由走卡片放大揭示');
+      expect(router, contains('initialItem: origin?.'),
+          reason: '首帧即渲染详情（背后渐显的不是骨架屏）');
     });
   });
 
@@ -504,7 +520,9 @@ void main() {
 
     test('J2 微光循环 + 减少动画时静态', () {
       final s = File('lib/widgets/skeleton.dart').readAsStringSync();
-      expect(s, contains('_shimmer.repeat()'));
+      // 802：共享单 ticker（_controller.repeat）+ 无 scope 时自建兜底。
+      expect(s, contains('class SkeletonScope'));
+      expect(s, contains('_controller.repeat()'));
       expect(s, contains('Motion.reduced(context)'));
     });
 

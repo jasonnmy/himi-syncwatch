@@ -3,6 +3,7 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:himi_syncwatch/widgets/agora/agora_book_palette.dart';
+import '../../core/ui_tokens.dart';
 
 class AgoraBookCover extends StatelessWidget {
   const AgoraBookCover({
@@ -34,7 +35,7 @@ class AgoraBookCover extends StatelessWidget {
               bottom: 1,
               child: DecoratedBox(
                 decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(16),
+                  borderRadius: BorderRadius.circular(UiTokens.radiusMd),
                   boxShadow: [
                     BoxShadow(
                       color: Colors.black.withValues(alpha: 0.42),
@@ -95,7 +96,7 @@ class AgoraBookShell extends StatelessWidget {
           bottom: 1,
           child: DecoratedBox(
             decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(22),
+              borderRadius: BorderRadius.circular(UiTokens.radiusLg),
               boxShadow: [
                 BoxShadow(
                   color: Colors.black.withValues(alpha: 0.46),
@@ -114,7 +115,7 @@ class AgoraBookShell extends StatelessWidget {
           bottom: 1,
           child: Container(
             decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(21),
+              borderRadius: BorderRadius.circular(UiTokens.radiusLg),
               gradient: palette.coverGradient,
               border: Border.all(
                 color: palette.leatherDark,
@@ -138,7 +139,7 @@ class AgoraBookShell extends StatelessWidget {
           right: 10,
           bottom: 9,
           child: ClipRRect(
-            borderRadius: BorderRadius.circular(4),
+            borderRadius: BorderRadius.circular(UiTokens.radiusXs),
             child: child,
           ),
         ),
@@ -164,7 +165,7 @@ class _CoverBoard extends StatelessWidget {
     return Container(
       key: const ValueKey('agoraBookCoverSurface'),
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(18),
+        borderRadius: BorderRadius.circular(UiTokens.radiusLg),
         border:
             Border.all(color: Colors.white.withValues(alpha: 0.16), width: 1.5),
         boxShadow: [
@@ -176,7 +177,7 @@ class _CoverBoard extends StatelessWidget {
         ],
       ),
       child: ClipRRect(
-        borderRadius: BorderRadius.circular(17),
+        borderRadius: BorderRadius.circular(UiTokens.radiusLg),
         child: Stack(
           fit: StackFit.expand,
           children: [
@@ -232,6 +233,11 @@ class _CoverContent extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // 799：封面文字亮/暗主题统一（与暗色系一致）——磨砂白玻璃封面
+    // 恒用 palette.ink / mutedInk 深灰字，无描边、无主题分叉。
+    final lightCover = palette.leather.computeLuminance() > 0.4;
+    final primaryCoverText = palette.ink;
+    final secondaryCoverText = palette.mutedInk;
     return Center(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 340),
@@ -244,7 +250,7 @@ class _CoverContent extends StatelessWidget {
                 'AGORA · FIELD GUIDE',
                 textAlign: TextAlign.center,
                 style: TextStyle(
-                  color: palette.foilDim,
+                  color: secondaryCoverText,
                   fontSize: 8,
                   fontWeight: FontWeight.w600,
                   letterSpacing: 2.3,
@@ -261,17 +267,10 @@ class _CoverContent extends StatelessWidget {
                   '声网接入指南',
                   textAlign: TextAlign.center,
                   style: TextStyle(
-                    color: palette.paperLight,
+                    color: primaryCoverText,
                     fontSize: 23,
                     fontWeight: FontWeight.w700,
                     letterSpacing: 3.2,
-                    shadows: const [
-                      Shadow(
-                        color: Color(0x99000000),
-                        blurRadius: 2,
-                        offset: Offset(0, 1.5),
-                      ),
-                    ],
                   ),
                 ),
               ),
@@ -282,7 +281,7 @@ class _CoverContent extends StatelessWidget {
                 '四步完成声网配置',
                 textAlign: TextAlign.center,
                 style: TextStyle(
-                  color: palette.foil,
+                  color: secondaryCoverText,
                   fontSize: 11,
                   fontWeight: FontWeight.w500,
                   letterSpacing: 1.8,
@@ -294,11 +293,11 @@ class _CoverContent extends StatelessWidget {
                   padding:
                       const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
                   decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(99),
+                    borderRadius: BorderRadius.circular(UiTokens.radiusPill),
                     border: Border.all(
-                      color: palette.foilDim.withValues(alpha: 0.75),
+                      color: secondaryCoverText.withValues(alpha: 0.45),
                     ),
-                    color: Colors.black.withValues(alpha: 0.10),
+                    color: Colors.black.withValues(alpha: lightCover ? 0.04 : 0.10),
                   ),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
@@ -306,13 +305,13 @@ class _CoverContent extends StatelessWidget {
                       Icon(
                         Icons.touch_app_outlined,
                         size: 13,
-                        color: palette.foil,
+                        color: primaryCoverText,
                       ),
                       const SizedBox(width: 6),
                       Text(
                         '轻触封面翻开',
                         style: TextStyle(
-                          color: palette.foil,
+                          color: primaryCoverText,
                           fontSize: 11,
                           letterSpacing: 1.1,
                         ),
@@ -398,7 +397,7 @@ class _ClosedPageBlock extends StatelessWidget {
     return Container(
       key: const ValueKey('agoraBookClosedPageBlock'),
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(UiTokens.radiusMd),
         gradient: LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
@@ -418,7 +417,7 @@ class _ClosedPageBlock extends StatelessWidget {
       ),
       child: ClipRRect(
         key: const ValueKey('agoraBookClosedPageClip'),
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(UiTokens.radiusMd),
         child: CustomPaint(
           painter: _PageBlockPainter(palette, closed: true),
         ),
@@ -437,7 +436,7 @@ class _OpenPageBlock extends StatelessWidget {
     return Container(
       key: const ValueKey('agoraBookOpenPageBlock'),
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(5),
+        borderRadius: BorderRadius.circular(UiTokens.radiusXs),
         gradient: LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
@@ -446,7 +445,7 @@ class _OpenPageBlock extends StatelessWidget {
       ),
       child: ClipRRect(
         key: const ValueKey('agoraBookOpenPageClip'),
-        borderRadius: BorderRadius.circular(5),
+        borderRadius: BorderRadius.circular(UiTokens.radiusXs),
         child: CustomPaint(
           painter: _PageBlockPainter(palette, closed: false),
         ),
@@ -507,7 +506,7 @@ class AgoraBookCoverBack extends StatelessWidget {
       key: const ValueKey('agoraBookCoverBack'),
       decoration: BoxDecoration(
         gradient: palette.coverGradient,
-        borderRadius: BorderRadius.circular(18),
+        borderRadius: BorderRadius.circular(UiTokens.radiusLg),
         border: Border.all(color: palette.leatherDark, width: 1.2),
       ),
       child: Padding(
@@ -515,7 +514,7 @@ class AgoraBookCoverBack extends StatelessWidget {
         child: DecoratedBox(
           decoration: BoxDecoration(
             color: palette.paperDark,
-            borderRadius: BorderRadius.circular(4),
+            borderRadius: BorderRadius.circular(UiTokens.radiusXs),
             border: Border.all(
               color: palette.paperEdge.withValues(alpha: 0.8),
             ),
@@ -647,4 +646,3 @@ class _BindingPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }
-

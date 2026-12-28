@@ -15,8 +15,12 @@ import 'package:himi_syncwatch/utils/poster_grid.dart';
 import 'package:himi_syncwatch/widgets/glass/glass_config.dart';
 import 'package:himi_syncwatch/widgets/glass/glass_container.dart';
 import 'package:himi_syncwatch/widgets/tmdb_availability_image.dart';
+import 'package:himi_syncwatch/widgets/poster_hero.dart';
 import 'package:himi_syncwatch/widgets/tmdb_poster_card.dart';
 import 'package:himi_syncwatch/widgets/tv/tv_app_bar_icon_button.dart';
+import 'package:himi_syncwatch/core/himi_text.dart';
+import 'package:himi_syncwatch/widgets/skeleton.dart';
+import 'package:himi_syncwatch/widgets/stagger_reveal.dart';
 
 enum _PlatformFilter {
   all('全部', null),
@@ -290,13 +294,17 @@ class _TmdbGridScreenState extends ConsumerState<TmdbGridScreen> {
                       ),
                     ),
                   if (_loading)
+                    // 802：初始加载改网格骨架（列数与真实网格同源）。
                     SliverToBoxAdapter(
                       child: Padding(
                         padding: EdgeInsets.only(
-                          top: widget.isPlatform ? 120 : topInset + 120,
+                          top: widget.isPlatform ? 120 : topInset + 12,
                         ),
-                        child: const Center(
-                          child: CircularProgressIndicator(),
+                        child: SkeletonPosterGrid(
+                          columns: columns,
+                          rows: 3,
+                          spacing: 8,
+                          padding: const EdgeInsets.all(8),
                         ),
                       ),
                     )
@@ -319,7 +327,7 @@ class _TmdbGridScreenState extends ConsumerState<TmdbGridScreen> {
                             children: [
                               Text(
                                 _hasMore ? '本页暂无匹配条目' : '服务器中没有匹配的条目',
-                                style: const TextStyle(color: Colors.white70),
+                                style: TextStyle(color: HimiText.t62(context)),
                               ),
                               if (_hasMore) ...[
                                 const SizedBox(height: 12),
@@ -352,11 +360,19 @@ class _TmdbGridScreenState extends ConsumerState<TmdbGridScreen> {
                         delegate: SliverChildBuilderDelegate(
                           (context, index) {
                             final entry = _entries[index];
-                            return RepaintBoundary(child: TmdbPosterCard(
+                            // 820：错峰入场（与分类/搜索统一节奏）。
+                            return RepaintBoundary(child: StaggerReveal(
+                              index: index,
+                              itemKey:
+                                  '${entry.server.id}_${entry.item.id}',
+                              child: TmdbPosterCard(
                               key: ValueKey(
                                 'tmdbGrid_${entry.server.id}_${entry.item.id}',
                               ),
                               item: entry.tmdb,
+                              // 773（A）：卡片展开全入口——标签 = 详情落点
+                              // id（导航 `/detail/{entry.item.id}`）。
+                              heroTag: posterHeroTag(entry.item.id),
                               imageBase: imageBase,
                               width: cellWidth,
                               poster: TmdbAvailabilityImage(
@@ -373,7 +389,7 @@ class _TmdbGridScreenState extends ConsumerState<TmdbGridScreen> {
                               onTap: () => context.push(
                                 '/detail/${entry.item.id}?server=${Uri.encodeComponent(entry.server.id)}&aggregate=true',
                               ),
-                            ));
+                            )));
                           },
                           childCount: _entries.length,
                         ),
@@ -392,9 +408,10 @@ class _TmdbGridScreenState extends ConsumerState<TmdbGridScreen> {
                                       onPressed: () => _load(reset: false),
                                       child: const Text('加载更多'),
                                     )
-                                  : const Text(
+                                  : Text(
                                       '没有更多了',
-                                      style: TextStyle(color: Colors.white54),
+                                      style: TextStyle(
+                                          color: HimiText.t54(context)),
                                     ),
                         ),
                       ),
@@ -428,7 +445,7 @@ class _ErrorView extends StatelessWidget {
         children: [
           Text(error,
               textAlign: TextAlign.center,
-              style: const TextStyle(color: Colors.white70)),
+              style: TextStyle(color: HimiText.t62(context))),
           const SizedBox(height: 12),
           ElevatedButton(onPressed: onRetry, child: const Text('重试')),
         ],

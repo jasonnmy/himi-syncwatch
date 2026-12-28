@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:himi_syncwatch/core/himi_text.dart';
 import 'package:himi_syncwatch/core/ui_tokens.dart';
+import 'package:himi_syncwatch/core/ui/liquid_spring.dart';
 import 'package:himi_syncwatch/providers/settings_provider.dart';
 import 'package:himi_syncwatch/screens/shell/shell_nav_bar.dart';
 import 'package:himi_syncwatch/services/window_controls.dart';
@@ -118,36 +119,52 @@ class _ShellDesktopLayoutState extends State<ShellDesktopLayout>
 
   @override
   Widget build(BuildContext context) {
-    // 767：Windows 无边框 = 自绘玻璃标题条，侧边栏玻璃升到窗口顶、与
-    // 标题横臂合为一块 ⌐ 形连体玻璃（用户诉求「标题条要和侧边栏连接」）。
-    // 768：**shell 不再被全局下沉**（767 的 app 级 Padding 把 ⌐ 玻璃与
-    // 手势层一起拖低 44px——玻璃柱不贴顶/横臂被 hero 盖住/手势层压住
-    // 页面顶部控件吞点击，三现象同源）。⌐ 玻璃贴窗口顶，页面内容在
-    // 右侧自己下沉 44，拖拽由全局 WindowControlsOverlay 全宽手势带承担。
-    final connected = WindowControls.isSupported;
+    // 779：房间模式 frameless=false → 整棵 shell 退回普通有边框布局
+    //（无 ⌐ 玻璃 / 无 HIMI 横臂 / 内容不下沉）。
+    return ValueListenableBuilder<bool>(
+      valueListenable: WindowControls.frameless,
+      builder: (context, framelessOn, _) =>
+          _buildLayout(framelessOn && WindowControls.isSupported),
+    );
+  }
+
+  /// 767：Windows 无边框 = 自绘玻璃标题条，侧边栏玻璃升到窗口顶、与
+  /// 标题横臂合为一块 ⌐ 形连体玻璃（用户诉求「标题条要和侧边栏连接」）。
+  /// 768：**shell 不再被全局下沉**（767 的 app 级 Padding 把 ⌐ 玻璃与
+  /// 手势层一起拖低 44px——玻璃柱不贴顶/横臂被 hero 盖住/手势层压住
+  /// 页面顶部控件吞点击，三现象同源）。⌐ 玻璃贴窗口顶，页面内容在
+  /// 右侧自己下沉 44，拖拽由全局 WindowControlsOverlay 全宽手势带承担。
+  ///
+  /// 779：[connected] 由 [WindowControls.frameless] 驱动——房间模式 false。
+  Widget _buildLayout(bool connected) {
     return Stack(
       clipBehavior: Clip.none,
       children: [
         // 767：⌐ 形连体玻璃背景（柱全高 + 横臂），随抽屉展开动画同宽。
         // 768（C6）：失焦整体减淡。
-        if (connected)
-          Positioned.fill(
-            child: ValueListenableBuilder<bool>(
-              valueListenable: WindowControls.isFocused,
-              builder: (context, focused, _) => AnimatedBuilder(
-                animation: _controller,
-                builder: (context, _) {
-                  final width =
-                      _railWidth + (_expandedWidth - _railWidth) * _drawerT;
-                  return LShapedGlass(
-                    railWidth: width,
-                    armHeight: WindowTitleBar.defaultHeight,
-                    focused: focused,
-                  );
-                },
-              ),
-            ),
-          ),
+        // 781：**恒定槽位**——Positioned.fill 两态都在（玻璃 ⇄ 空）。
+        // `if (connected)` 条件条目会让子项列表长度变化，无 key 列表按位
+        // diff 匹配失败 → 中段（AnimatedBuilder = 内容区）整个重建——
+        // 与 WindowChromeInset 同款真因，进/退房时首页/各 tab 状态全清。
+        Positioned.fill(
+          child: connected
+              ? ValueListenableBuilder<bool>(
+                  valueListenable: WindowControls.isFocused,
+                  builder: (context, focused, _) => AnimatedBuilder(
+                    animation: _controller,
+                    builder: (context, _) {
+                      final width =
+                          _railWidth + (_expandedWidth - _railWidth) * _drawerT;
+                      return LShapedGlass(
+                        railWidth: width,
+                        armHeight: WindowTitleBar.defaultHeight,
+                        focused: focused,
+                      );
+                    },
+                  ),
+                )
+              : const SizedBox.shrink(),
+        ),
         AnimatedBuilder(
           animation: _controller,
           builder: (context, _) {
@@ -180,17 +197,23 @@ class _ShellDesktopLayoutState extends State<ShellDesktopLayout>
                     // 内容盒 z 序在玻璃之上，不裁会把凹弧拐角玻璃盖成
                     // 透明（真机取证的「拐角小区域不一致」真因）；裁后
                     // 内容左上角沿同一条弧内嵌，拐角永远露出连体玻璃。
-                    child: connected
-                        ? ClipPath(
-                            clipper: const LShapeNotchClipper(
-                                armHeight: WindowTitleBar.defaultHeight),
-                            child: Padding(
-                              padding: const EdgeInsets.only(
-                                  top: WindowTitleBar.defaultHeight),
-                              child: widget.content,
-                            ),
-                          )
-                        : widget.content,
+                    // 781：**恒定包装链**——ClipPath/Padding/
+                    // _FadeInOnKeyChange 两态都在，只变 clipBehavior 与
+                    // 顶距（0 ⇄ 44）。旧实现 connected 分支换子树根，
+                    // 翻转即整棵内容（widget.content）State 重建。
+                    child: ClipPath(
+                      clipBehavior: connected ? Clip.antiAlias : Clip.none,
+                      clipper: const LShapeNotchClipper(
+                          armHeight: WindowTitleBar.defaultHeight),
+                      child: Padding(
+                        padding: EdgeInsets.only(
+                            top: connected ? WindowTitleBar.defaultHeight : 0),
+                        child: _FadeInOnKeyChange(
+                          fadeKey: widget.currentIndex,
+                          child: widget.content,
+                        ),
+                      ),
+                    ),
                   ),
                 ),
               ],
@@ -202,13 +225,15 @@ class _ShellDesktopLayoutState extends State<ShellDesktopLayout>
         // （展开「HIMI / 同步观影」、收起圆形 H 字标），位置随抽屉宽度
         // 贴柱接壤处右侧、垂直居中于 44px 横臂；C6 失焦随焦点减淡。
         // 拖拽/双击/右键由全局 WindowControlsOverlay 的全宽手势带承担。
-        if (connected)
-          Positioned(
-            top: 0,
-            left: 0,
-            right: 0,
-            height: WindowTitleBar.defaultHeight,
-            child: ValueListenableBuilder<bool>(
+        // 781：恒定槽位（同玻璃条目）——Positioned 两态都在（品牌 ⇄ 空），
+        // 显隐只切无状态子内容，不改子项列表长度（防内容区重建）。
+        Positioned(
+          top: 0,
+          left: 0,
+          right: 0,
+          height: WindowTitleBar.defaultHeight,
+          child: connected
+              ? ValueListenableBuilder<bool>(
               valueListenable: WindowControls.isFocused,
               builder: (context, focused, _) => AnimatedOpacity(
                 duration: const Duration(milliseconds: 180),
@@ -241,19 +266,18 @@ class _ShellDesktopLayoutState extends State<ShellDesktopLayout>
                   },
                 ),
               ),
-            ),
-          ),
+            )
+              : const SizedBox.shrink(),
+        ),
       ],
     );
   }
 
-  /// 768（7）：抽屉展开**弹簧曲线**（液态回弹）——玻璃宽/柱宽/文字显隐
-  /// 阈值共用同一份变换（`_buildDock`/`_buildTile` 的 `curve` 参数即此值），
-  /// 宽度与内容不脱节。
-  double get _drawerT => _liquidCurve.transform(_controller.value);
-
-  /// 液态回弹：末段轻微过冲（≈6%），像玻璃被推到位后轻轻落定。
-  static const Curve _liquidCurve = Cubic(0.34, 1.28, 0.64, 1.0);
+  /// 768（7）/773（C）：抽屉展开**弹簧曲线**（液态回弹）——玻璃宽/柱宽/
+  /// 文字显隐阈值共用同一份变换（`_buildDock`/`_buildTile` 的 `curve`
+  /// 参数即此值），宽度与内容不脱节；773 起统一走 [LiquidSpring.gentle]
+  /// （全站弹簧语义单源）。
+  double get _drawerT => LiquidSpring.gentle.transform(_controller.value);
 
   /// 687：整条侧边栏包在**一整块大圆角玻璃**里。
   ///
@@ -261,11 +285,11 @@ class _ShellDesktopLayoutState extends State<ShellDesktopLayout>
   /// （关闭后降级为半透明纯色 + 白描边，不会变成不透明色块）。
   Widget _buildGlassShell(double width, double curve) {
     return GlassContainer(
-      borderRadius: BorderRadius.circular(20),
+      borderRadius: BorderRadius.circular(UiTokens.radiusLg),
       tint: const Color(0x12FFFFFF),
       showShadow: true,
       child: ClipRRect(
-        borderRadius: BorderRadius.circular(20),
+        borderRadius: BorderRadius.circular(UiTokens.radiusLg),
         child: _buildDock(curve),
       ),
     );
@@ -640,7 +664,7 @@ class _ShellDesktopLayoutState extends State<ShellDesktopLayout>
               decoration: capsule
                   ? BoxDecoration(
                       color: const Color(0x1AFFFFFF),
-                      borderRadius: BorderRadius.circular(12),
+                      borderRadius: BorderRadius.circular(UiTokens.radiusMd),
                       border: Border.all(
                           color: const Color(0x26FFFFFF), width: 0.8),
                     )
@@ -651,7 +675,7 @@ class _ShellDesktopLayoutState extends State<ShellDesktopLayout>
                         end: Alignment.bottomCenter,
                         colors: [Color(0x59FFFFFF), Color(0x26FFFFFF)],
                       ),
-                      borderRadius: BorderRadius.circular(3),
+                      borderRadius: BorderRadius.circular(UiTokens.radiusXs),
                     ),
               alignment: Alignment.center,
               child: capsule
@@ -774,6 +798,59 @@ class _DockIndicatorBarState extends State<DockIndicatorBar>
       ),
     );
   }
+}
+
+/// 773（Option A）：tab 同级切换**淡化**（无方向语义）——分支内容
+/// 180ms 淡入。
+///
+/// 【为什么是淡入而非双层叠化】go_router StatefulShell 用 IndexedStack
+/// 保分支状态，「新旧双视图同时存在」需要两个 Navigator 副本（状态复制
+/// 风险大）；淡入是安全实现，观感同为「无方向轻过渡」。
+/// 曲线 [LiquidSpring.snappy]（临界阻尼无过冲，透明度不过冲）。
+class _FadeInOnKeyChange extends StatefulWidget {
+  const _FadeInOnKeyChange({required this.fadeKey, required this.child});
+
+  /// 变化即触发淡入（tab index）。
+  final Object fadeKey;
+
+  final Widget child;
+
+  @override
+  State<_FadeInOnKeyChange> createState() => _FadeInOnKeyChangeState();
+}
+
+class _FadeInOnKeyChangeState extends State<_FadeInOnKeyChange>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _fade = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 180),
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    _fade.value = 1;
+  }
+
+  @override
+  void didUpdateWidget(covariant _FadeInOnKeyChange old) {
+    super.didUpdateWidget(old);
+    if (old.fadeKey != widget.fadeKey) {
+      _fade.forward(from: 0);
+    }
+  }
+
+  @override
+  void dispose() {
+    _fade.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => FadeTransition(
+        opacity: CurvedAnimation(parent: _fade, curve: LiquidSpring.snappy),
+        child: widget.child,
+      );
 }
 
 /// 768（6）：分段光丝——品牌/导航/把手之间的 1px 渐变发丝线

@@ -41,6 +41,10 @@ class EmbyImage extends ConsumerWidget {
   /// 小尺寸海报可缩短以减少迟滞感。
   final Duration fadeInDuration;
 
+  /// 786：采样质量（默认 low 保持全站现状）；hero 大图传 high——
+  /// 源图小于解码目标时（1080p 源/dpr 放大）放大采样不发糊。
+  final FilterQuality filterQuality;
+
   const EmbyImage({
     super.key,
     required this.url,
@@ -53,7 +57,16 @@ class EmbyImage extends ConsumerWidget {
     this.accessToken,
     this.userAgent,
     this.fadeInDuration = const Duration(milliseconds: 250),
+    this.filterQuality = FilterQuality.low,
+    this.progressive = true,
   });
+
+  /// 820：真渐进加载——先出缩略图、再淡入替换为清晰大图。
+  ///
+  /// 仅对**带 `maxWidth` 参数的 URL**（Emby/飞牛图床）生效，其它 URL
+  /// 自动退回原行为（不能凭空缩略）。默认开启；列表里数量极多的场景
+  /// 可关掉以减少并发请求。
+  final bool progressive;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -79,6 +92,7 @@ class EmbyImage extends ConsumerWidget {
         height: height,
         fit: fit,
         duration: fadeInDuration,
+        filterQuality: filterQuality,
         placeholder: placeholder ?? Container(color: Colors.grey[850]),
         errorWidget: errorWidget ?? _defaultError(),
       );
@@ -102,6 +116,42 @@ class EmbyImage extends ConsumerWidget {
     // 走 ImageProvider + 自有揭示层（[EmbyImageBlurUp]）：能拿到「首帧
     // 是否缓存直出」的信号——缓存命中零过渡不拖手感，网络异步加载才播
     // blur-up；占位/失败兜底与旧实现一致。
+    // 【820】真渐进加载：先用**小图**秒出可视内容，再等大图就绪淡入替换。
+    // 701 的 blur-up 只是对同一张大图做模糊渐变，首帧仍要等大图下载完；
+    // 弱网/慢服（如公益服云盘直链）会空白好几秒。这里前置一级缩略图。
+    final sourceUrl = url!;
+    final thumbUrl = progressiveThumbUrl(sourceUrl, enabled: progressive);
+    if (thumbUrl != null) {
+      final fullUrl = sourceUrl;
+      return Stack(
+        fit: StackFit.passthrough,
+        children: [
+          // 小图：体积极小（实测 60px≈22KB），几乎立即出图。
+          EmbyImageBlurUp(
+            image: CachedNetworkImageProvider(thumbUrl, headers: headers),
+            width: width,
+            height: height,
+            fit: fit,
+            duration: const Duration(milliseconds: 120),
+            filterQuality: FilterQuality.low,
+            placeholder: placeholder ?? Container(color: Colors.grey[850]),
+            errorWidget: const SizedBox.shrink(),
+          ),
+          // 大图：就绪后淡入覆盖小图（未就绪/失败保持透明，露出小图）。
+          _ProgressiveOverlay(
+            url: fullUrl,
+            headers: headers,
+            cacheWidth: cacheWidth,
+            width: width,
+            height: height,
+            fit: fit,
+            duration: fadeInDuration,
+            filterQuality: filterQuality,
+          ),
+        ],
+      );
+    }
+
     return EmbyImageBlurUp(
       image: ResizeImage.resizeIfNeeded(
         cacheWidth,
@@ -112,6 +162,7 @@ class EmbyImage extends ConsumerWidget {
       height: height,
       fit: fit,
       duration: fadeInDuration,
+      filterQuality: filterQuality,
       // 默认占位用静态灰块（698）：转圈 spinner 是永动动画——图片未落定
       // 期间每张海报一个持续 ticker（列表滚动 N 张 = N 个永动源，拖累帧率），
       // 测试环境 pumpAndSettle 也因此永不收敛。静态占位 + 加载完成渐清晰
@@ -294,4 +345,86 @@ class _DefaultError extends StatelessWidget {
       ),
     );
   }
+}
+
+
+/// 820：渐进加载的大图层——就绪后淡入盖住小图；未就绪/失败保持透明。
+///
+/// 用最朴素的 [Image] + `errorBuilder` 而不是 `FadeInImage`：
+/// 后者失败时会抛到 FlutterError，而这里失败必须**安静回落到小图**。
+class _ProgressiveOverlay extends StatelessWidget {
+  const _ProgressiveOverlay({
+    required this.url,
+    required this.headers,
+    required this.cacheWidth,
+    required this.width,
+    required this.height,
+    required this.fit,
+    required this.duration,
+    required this.filterQuality,
+  });
+
+  final String url;
+  final Map<String, String> headers;
+  final int? cacheWidth;
+  final double? width;
+  final double? height;
+  final BoxFit fit;
+  final Duration duration;
+  final FilterQuality filterQuality;
+
+  @override
+  Widget build(BuildContext context) {
+    // 「减少动画」：直接切换，不做淡入。
+    final reduce = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    return Image(
+      image: ResizeImage.resizeIfNeeded(
+        cacheWidth,
+        null,
+        CachedNetworkImageProvider(url, headers: headers),
+      ),
+      width: width,
+      height: height,
+      fit: fit,
+      filterQuality: filterQuality,
+      gaplessPlayback: true,
+      frameBuilder: (context, child, frame, wasSync) {
+        if (wasSync || reduce) return child;
+        return AnimatedOpacity(
+          opacity: frame == null ? 0 : 1,
+          duration: duration,
+          curve: Curves.easeOut,
+          child: child,
+        );
+      },
+      errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+    );
+  }
+}
+
+
+/// 820：把带 `maxWidth` 的图床 URL 换成**极小缩略图**版本（渐进加载前置级）。
+///
+/// 返回 null = 不适合渐进（调用方回退到原单图 + blur-up 流程）：
+/// - [enabled] 为 false；
+/// - URL 不带 `maxWidth` / `maxwidth`（非 Emby/飞牛图床，缩不了就别多打一次请求）。
+///
+/// 宽度取原值的 1/5 并夹在 40~120：实测 60px 海报约 22KB，几乎立即出图；
+/// 过小会糊到看不出轮廓，过大则失去「秒出」的意义。
+///
+/// 【踩坑记录】此处正则**必须是 raw string**（`r'...'`）——
+/// 普通字符串里的 `\d` 会变成字面 `d`，匹配不到 `maxWidth=280`，等于没做；
+/// 另外要保留原分隔符（`?` / `&`），否则会拼出
+/// `.../PrimarymaxWidth=56` 这种坏 URL。两条都有单测兜住。
+String? progressiveThumbUrl(String url, {bool enabled = true}) {
+  if (!enabled) return null;
+  final m = RegExp(r'[?&](maxWidth|maxwidth)=(\d+)').firstMatch(url);
+  if (m == null) return null;
+  final origW = int.tryParse(m.group(2) ?? '') ?? 0;
+  if (origW <= 0) return null;
+  final thumbW = (origW / 5).round().clamp(40, 120);
+  return url.replaceFirstMapped(
+    RegExp(r'([?&])(?:maxWidth|maxwidth)=\d+'),
+    (mm) => '${mm.group(1)}maxWidth=$thumbW',
+  );
 }

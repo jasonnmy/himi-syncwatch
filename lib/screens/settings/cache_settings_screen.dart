@@ -16,6 +16,9 @@ import 'package:himi_syncwatch/widgets/app_toast.dart';
 import 'package:himi_syncwatch/widgets/glass/glass_container.dart';
 import 'package:himi_syncwatch/widgets/tv/tv_confirm_dialog.dart';
 import 'package:himi_syncwatch/widgets/tv/tv_focusable.dart';
+import 'package:himi_syncwatch/core/himi_colors.dart';
+import 'package:himi_syncwatch/widgets/skeleton.dart';
+import '../../core/ui_tokens.dart';
 
 class CacheSettingsScreen extends ConsumerStatefulWidget {
   const CacheSettingsScreen({
@@ -253,9 +256,10 @@ class _CacheSettingsScreenState extends ConsumerState<CacheSettingsScreen> {
       title: '数据',
       children: [
         if (snapshot == null && _scanning)
+          // 802：扫描中改列表骨架（不再整块转圈）。
           const Padding(
-            padding: EdgeInsets.all(32),
-            child: Center(child: CircularProgressIndicator()),
+            padding: EdgeInsets.symmetric(vertical: 16),
+            child: SkeletonTileList(count: 3),
           )
         else if (snapshot == null && _error != null)
           _CacheErrorView(error: _error!, onRetry: _scan)
@@ -525,8 +529,8 @@ class _CacheSummaryCard extends StatelessWidget {
                             .colorScheme
                             .primary
                             .withValues(alpha: 0.16)
-                        : Colors.white10,
-                    borderRadius: BorderRadius.circular(10),
+                        : HimiColors.of(context).inputFill,
+                    borderRadius: BorderRadius.circular(UiTokens.radiusSm),
                   ),
                   child: clearing
                       ? const SizedBox(
@@ -581,11 +585,11 @@ class _CacheBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final active = stats.where((entry) => entry.value.bytes > 0).toList();
     return ClipRRect(
-      borderRadius: BorderRadius.circular(999),
+      borderRadius: BorderRadius.circular(UiTokens.radiusPill),
       child: SizedBox(
         height: 10,
         child: active.isEmpty
-            ? const ColoredBox(color: Colors.white12)
+            ? ColoredBox(color: HimiColors.of(context).divider)
             : Row(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [

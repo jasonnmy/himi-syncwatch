@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:himi_syncwatch/screens/shell/desktop_shell.dart';
 
 import 'package:flutter/foundation.dart'
     show defaultTargetPlatform, visibleForTesting;
@@ -17,6 +18,7 @@ import 'package:himi_syncwatch/providers/server_stats_provider.dart';
 import 'package:himi_syncwatch/providers/settings_provider.dart';
 import 'package:himi_syncwatch/providers/tv_sync_provider.dart';
 import 'package:himi_syncwatch/screens/settings/qr_config_screen.dart';
+import 'package:himi_syncwatch/widgets/tv/tv_focusable.dart';
 import 'package:himi_syncwatch/screens/servers/route_manager_sheet.dart';
 import 'package:himi_syncwatch/screens/shell/shell_back_intercept_provider.dart';
 import 'package:himi_syncwatch/screens/shell/shell_nav_visibility.dart';
@@ -33,6 +35,7 @@ import 'package:himi_syncwatch/widgets/round_icon_button.dart';
 import 'package:himi_syncwatch/widgets/server_service_settings_sheet.dart';
 import 'package:himi_syncwatch/widgets/tv/tv_app_bar_icon_button.dart';
 import 'package:himi_syncwatch/widgets/tv_device_sheet.dart';
+import 'package:himi_syncwatch/core/himi_colors.dart';
 
 /// 按 serverId 去重（同服务器多 session 只展示第一个）。
 List<EmbyServerConfig> _dedupServers(List<EmbyServerConfig> servers) {
@@ -242,9 +245,12 @@ class _ServerManagerScreenState extends ConsumerState<ServerManagerScreen> {
   void _onEditServer(EmbyServerConfig server) {
     final tvMode = ref.read(settingsProvider.select((s) => s.tvMode));
     if (tvMode) {
+      // 805：按服务器类型进对应独立页（飞牛 → /fntv，Emby → /emby）。
       Navigator.of(context).push(
         MaterialPageRoute<void>(
-          builder: (_) => const QrConfigScreen(mode: 'emby'),
+          builder: (_) => QrConfigScreen(
+            mode: server.serverType == ServerTypes.fnos ? 'fntv' : 'emby',
+          ),
         ),
       );
       return;
@@ -376,11 +382,9 @@ class _ServerManagerScreenState extends ConsumerState<ServerManagerScreen> {
               TvAppBarIconButton(
                 icon: Icons.qr_code_scanner,
                 tooltip: '手机扫码配置',
-                onPressed: () => Navigator.of(context).push(
-                  MaterialPageRoute<void>(
-                    builder: (_) => const QrConfigScreen(mode: 'emby'),
-                  ),
-                ),
+                // 805：先选类型（Emby / 飞牛影视）再出码——两种资源服务器
+                // 都有独立扫码页（遥控器无输入法，扫码是 TV 唯一入口）。
+                onPressed: () => _showServerTypeSheet(forQr: true),
               ),
             // TV 不提供手动添加表单（遥控器无输入法）：走上方扫码入口
             if (!tvMode)
@@ -437,13 +441,13 @@ class _ServerManagerScreenState extends ConsumerState<ServerManagerScreen> {
                     ),
                   ],
                 ),
-                title: const Text(
+                title: Text(
                   '资源',
                   style: TextStyle(
                     fontSize: 22,
                     fontWeight: FontWeight.bold,
                     letterSpacing: 3,
-                    color: Colors.white,
+                    color: HimiText.primary(context),
                   ),
                 ),
                 centerTitle: true,
@@ -488,7 +492,8 @@ class _ServerManagerScreenState extends ConsumerState<ServerManagerScreen> {
                 elevation: 0,
                 flexibleSpace: const GlassBackdrop(),
               ),
-        body: Column(
+        body: DesktopSafeBody(
+        child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             // 722：避让 = 状态栏 + 顶栏高（与 AppBar 共用常量）。
@@ -592,7 +597,7 @@ class _ServerManagerScreenState extends ConsumerState<ServerManagerScreen> {
                       ),
               ),
           ],
-        ),
+        )),
       ),
     );
   }
@@ -602,10 +607,19 @@ class _ServerManagerScreenState extends ConsumerState<ServerManagerScreen> {
   /// 【U1】背景不透明直赋（同 media_filter_panel 的 691 修法）：旧实现
   /// `backgroundColor: transparent` + 手绘 Container，SafeArea 下沿与
   /// 圆角外透出页面（「背景色没填满」）。
-  void _showServerTypeSheet() {
+  /// [forQr]：扫码入口（TV）——选中类型后进对应二维码页，不开表单。
+  void _showServerTypeSheet({bool forQr = false}) {
+    final tvMode = ref.read(settingsProvider.select((s) => s.tvMode));
+    void open(String mode) {
+      Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => QrConfigScreen(mode: mode),
+        ),
+      );
+    }
+
     showModalBottomSheet<void>(
       context: context,
-      backgroundColor: const Color(0xFF1C1F26),
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
@@ -637,9 +651,17 @@ class _ServerManagerScreenState extends ConsumerState<ServerManagerScreen> {
                 color: Colors.greenAccent,
                 title: 'Emby',
                 subtitle: '功能丰富，可自部署的媒体服务器',
+                tvMode: tvMode,
+                // 807：TV 弹层始终把焦点落在第一项（旧实现只有扫码入口开，
+                // 普通入口打开后焦点仍留在弹层后面的按钮上，像「没接管」）。
+                autofocus: tvMode,
                 onTap: () {
                   Navigator.of(sheetContext).pop();
-                  _openAddForm(ServerTypes.emby);
+                  if (forQr) {
+                    open('emby');
+                  } else {
+                    _openAddForm(ServerTypes.emby);
+                  }
                 },
               ),
               _serverTypeCard(
@@ -648,9 +670,14 @@ class _ServerManagerScreenState extends ConsumerState<ServerManagerScreen> {
                 color: Colors.lightBlue,
                 title: '飞牛影视 FnNas',
                 subtitle: '飞牛 NAS 自带影视管理',
+                tvMode: tvMode,
                 onTap: () {
                   Navigator.of(sheetContext).pop();
-                  _openAddForm(ServerTypes.fnos);
+                  if (forQr) {
+                    open('fntv');
+                  } else {
+                    _openAddForm(ServerTypes.fnos);
+                  }
                 },
               ),
             ],
@@ -678,15 +705,17 @@ class _ServerManagerScreenState extends ConsumerState<ServerManagerScreen> {
     required String title,
     required String subtitle,
     required VoidCallback onTap,
+    bool tvMode = false,
+    bool autofocus = false,
   }) {
-    return Padding(
+    final card = Padding(
       padding: const EdgeInsets.only(bottom: 12),
       child: Material(
-        color: Colors.white.withValues(alpha: 0.06),
-        borderRadius: BorderRadius.circular(16),
+        color: HimiColors.of(context).inputFill,
+        borderRadius: BorderRadius.circular(UiTokens.radiusMd),
         child: InkWell(
           key: key,
-          borderRadius: BorderRadius.circular(16),
+          borderRadius: BorderRadius.circular(UiTokens.radiusMd),
           onTap: onTap,
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
@@ -709,16 +738,29 @@ class _ServerManagerScreenState extends ConsumerState<ServerManagerScreen> {
                       Text(subtitle,
                           style: TextStyle(
                               fontSize: 12,
-                              color: Colors.white.withValues(alpha: 0.6))),
+                              color: HimiText.secondary(context))),
                     ],
                   ),
                 ),
-                const Icon(Icons.chevron_right, color: Colors.white54),
+                Icon(Icons.chevron_right, color: HimiText.t54(context)),
               ],
             ),
           ),
         ),
       ),
+    );
+    // TV：遥控器无触屏——包一层可聚焦项（OK 键触发同一 onTap）。
+    //
+    // 807：**必须 ExcludeFocus 内层 InkWell**——InkWell 自带焦点节点，
+    // 与外层 TvFocusable 并存时方向键会在两个节点间乱跳，且 TvFocusable
+    // 的焦点环用 `node.hasFocus`（子孙聚焦也算）→ 同一屏出现两个高亮
+    //（真机截图：Emby 与飞牛两张卡同时「锁定」）。排除后每卡只剩一个节点。
+    if (!tvMode) return card;
+    return TvFocusable(
+      onTap: onTap,
+      autofocus: autofocus,
+      radius: 16,
+      child: ExcludeFocus(child: card),
     );
   }
 
@@ -838,7 +880,7 @@ class _ServerManagerScreenState extends ConsumerState<ServerManagerScreen> {
             width: 22,
             height: 22,
             child: asset == null
-                ? const Icon(Icons.dns, size: 20, color: Colors.white54)
+                ? Icon(Icons.dns, size: 20, color: HimiText.t54(context))
                 : Image.asset(asset),
           ),
           const SizedBox(width: 8),
@@ -848,7 +890,7 @@ class _ServerManagerScreenState extends ConsumerState<ServerManagerScreen> {
           const SizedBox(width: 6),
           Text('$count',
               style: TextStyle(
-                  fontSize: 12, color: Colors.white.withValues(alpha: 0.5))),
+                  fontSize: 12, color: HimiText.t54(context))),
         ],
       ),
     );
@@ -1102,7 +1144,7 @@ class _ServerManagerScreenState extends ConsumerState<ServerManagerScreen> {
           child: IgnorePointer(
             child: DecoratedBox(
               decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(18),
+                borderRadius: BorderRadius.circular(UiTokens.radiusLg),
                 border: Border.all(color: Colors.amber, width: 3),
               ),
             ),
@@ -1116,7 +1158,7 @@ class _ServerManagerScreenState extends ConsumerState<ServerManagerScreen> {
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
               decoration: BoxDecoration(
                 color: Colors.amber,
-                borderRadius: BorderRadius.circular(8),
+                borderRadius: BorderRadius.circular(UiTokens.radiusSm),
               ),
               child: const Text(
                 '移动中',
@@ -1492,7 +1534,7 @@ class _TvCardFocusState extends State<_TvCardFocus> {
               curve: Curves.easeOut,
               foregroundDecoration: (focused && widget.showFocusRing)
                   ? BoxDecoration(
-                      borderRadius: BorderRadius.circular(18),
+                      borderRadius: BorderRadius.circular(UiTokens.radiusLg),
                       border: Border.all(color: highlightColor, width: 3),
                       boxShadow: [
                         BoxShadow(
@@ -1822,7 +1864,7 @@ class _AddServerFormState extends ConsumerState<_AddServerForm> {
     return Padding(
       padding: const EdgeInsets.all(16),
       child: GlassContainer(
-        borderRadius: BorderRadius.circular(20),
+        borderRadius: BorderRadius.circular(UiTokens.radiusLg),
         padding: const EdgeInsets.all(16),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -2015,9 +2057,9 @@ class _AddServerFormState extends ConsumerState<_AddServerForm> {
             decoration: InputDecoration(
               hintText: hintText,
               filled: true,
-              fillColor: Colors.white.withValues(alpha: 0.06),
+              fillColor: HimiColors.of(context).inputFill,
               border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(12),
+                borderRadius: BorderRadius.circular(UiTokens.radiusMd),
                 borderSide: BorderSide.none,
               ),
               contentPadding:
@@ -2103,8 +2145,8 @@ class _ServerTypeTabs extends StatelessWidget {
                                 ? FontWeight.bold
                                 : FontWeight.normal,
                             color: it.type == selected
-                                ? Colors.white
-                                : Colors.white54,
+                                ? HimiText.primary(context)
+                                : HimiText.t54(context),
                           ),
                         ),
                         const SizedBox(height: 6),
@@ -2117,7 +2159,7 @@ class _ServerTypeTabs extends StatelessWidget {
                             color: it.type == selected
                                 ? accent
                                 : Colors.transparent,
-                            borderRadius: BorderRadius.circular(2),
+                            borderRadius: BorderRadius.circular(UiTokens.radiusXs),
                           ),
                         ),
                       ],
@@ -2127,7 +2169,7 @@ class _ServerTypeTabs extends StatelessWidget {
             ],
           ),
         ),
-        const Divider(height: 1, thickness: 1, color: Colors.white12),
+        Divider(height: 1, thickness: 1, color: HimiColors.of(context).divider),
       ],
     );
   }

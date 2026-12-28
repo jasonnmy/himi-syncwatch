@@ -18,7 +18,9 @@ import 'package:himi_syncwatch/widgets/glass/scroll_glass_scope.dart';
 import 'package:himi_syncwatch/widgets/stagger_reveal.dart';
 import 'package:himi_syncwatch/widgets/media_filter_panel.dart';
 import 'package:himi_syncwatch/widgets/poster_card.dart';
+import 'package:himi_syncwatch/widgets/poster_hero.dart';
 import 'package:himi_syncwatch/widgets/tv/tv_app_bar_icon_button.dart';
+import 'package:himi_syncwatch/core/himi_text.dart';
 
 /// 「查看所有」页：展示某分类（电影/电视剧/集）的全部收藏，网格铺开。
 /// 顶层路由 `/favorites/all?type=...&title=...`。
@@ -354,7 +356,7 @@ class _FavoritesAllScreenState extends ConsumerState<FavoritesAllScreen> {
     if (aggregateMode) {
       return aggregate!.when(
         // 687：骨架屏
-        loading: () => const SkeletonPosterGrid(columns: 3, rows: 3),
+        loading: () => const SkeletonPosterGrid(rows: 3),
         error: (e, _) => _errorView(e.toString()),
         data: (groups) {
           final all = _entriesOf(groups);
@@ -429,7 +431,7 @@ class _FavoritesAllScreenState extends ConsumerState<FavoritesAllScreen> {
                         : PosterCard(
                             key: ValueKey('posterCard_${entry.id}'),
                             // 687：Hero 共享元素
-                            heroTag: 'poster_${entry.id}',
+                            heroTag: posterHeroTag(entry.id),
                             item: entry.item,
                             width: cardWidth,
                             serverBadge:
@@ -454,7 +456,7 @@ class _FavoritesAllScreenState extends ConsumerState<FavoritesAllScreen> {
       child: Text(
         filtered ? '筛选无匹配项' : '暂无收藏',
         key: const Key('favoritesAllEmptyText'),
-        style: const TextStyle(color: Colors.white70),
+        style: TextStyle(color: HimiText.t62(context)),
       ),
     );
   }
@@ -466,7 +468,7 @@ class _FavoritesAllScreenState extends ConsumerState<FavoritesAllScreen> {
         children: [
           Text(
             '加载失败：$error',
-            style: const TextStyle(color: Colors.white70),
+            style: TextStyle(color: HimiText.t62(context)),
           ),
           const SizedBox(height: 16),
           ElevatedButton(

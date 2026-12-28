@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:himi_syncwatch/screens/shell/desktop_shell.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:himi_syncwatch/core/ui_tokens.dart';
@@ -6,6 +7,8 @@ import 'package:himi_syncwatch/providers/settings_provider.dart';
 import 'package:himi_syncwatch/screens/settings/settings_common.dart';
 import 'package:himi_syncwatch/widgets/glass/glass_config.dart';
 import 'package:himi_syncwatch/widgets/glass/glass_container.dart';
+import 'package:himi_syncwatch/core/himi_colors.dart';
+import 'package:himi_syncwatch/core/himi_text.dart';
 
 /// 设置主页（690 方案）：**六个分类玻璃卡片**。
 ///
@@ -113,7 +116,8 @@ class SettingsScreen extends ConsumerWidget {
         elevation: 0,
         flexibleSpace: const GlassBackdrop(),
       ),
-      body: LayoutBuilder(
+      body: DesktopSafeBody(
+        child: LayoutBuilder(
         builder: (context, constraints) {
           // 690：响应式列数——手机 1 / 平板 2 / 宽屏 3。
           final width = constraints.maxWidth;
@@ -174,7 +178,7 @@ class SettingsScreen extends ConsumerWidget {
             },
           );
         },
-      ),
+      )),
     );
   }
 }
@@ -191,13 +195,13 @@ class _SettingsHeader extends StatelessWidget {
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        const Text(
+        Text(
           '设置',
           style: TextStyle(
             fontSize: 22,
             fontWeight: FontWeight.bold,
             letterSpacing: 3,
-            color: Colors.white,
+            color: HimiText.primary(context),
             height: 1.2,
           ),
         ),
@@ -208,7 +212,10 @@ class _SettingsHeader extends StatelessWidget {
             SizedBox(
               width: 56,
               height: 1,
-              child: const ColoredBox(color: Colors.white30),
+              child: ColoredBox(
+                    color: HimiColors.of(context).isDark
+                        ? Colors.white30
+                        : HimiColors.of(context).border),
             ),
             const SizedBox(width: 10),
             Text(
@@ -224,7 +231,10 @@ class _SettingsHeader extends StatelessWidget {
             SizedBox(
               width: 56,
               height: 1,
-              child: const ColoredBox(color: Colors.white30),
+              child: ColoredBox(
+                    color: HimiColors.of(context).isDark
+                        ? Colors.white30
+                        : HimiColors.of(context).border),
             ),
           ],
         ),

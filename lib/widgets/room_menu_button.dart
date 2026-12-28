@@ -6,7 +6,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
-import 'package:himi_syncwatch/core/himi_text.dart';
 import 'package:himi_syncwatch/core/ui_tokens.dart';
 import 'package:himi_syncwatch/providers/agora_provider.dart';
 import 'package:himi_syncwatch/providers/emby_provider.dart';
@@ -21,6 +20,7 @@ import 'package:himi_syncwatch/widgets/tv/tv_exclude_editable.dart';
 import 'package:himi_syncwatch/widgets/tv/tv_focusable.dart';
 import 'package:himi_syncwatch/widgets/app_toast.dart';
 import 'package:himi_syncwatch/services/player/mpv_session_platform.dart';
+import 'package:himi_syncwatch/core/himi_colors.dart';
 
 /// 顶部「房间」入口按钮 + 房间卡片全套交互
 /// （创建房间 / 加入房间 / 扫码 / 房间码）。
@@ -52,7 +52,8 @@ class RoomMenuButton extends ConsumerWidget {
         child: const SizedBox(
           width: 44,
           height: 44,
-          child: Icon(Icons.meeting_room_outlined),
+          child: Icon(Icons.meeting_room_outlined,
+              color: HimiColors.onGlassPrimary),
         ),
       );
     }
@@ -62,6 +63,7 @@ class RoomMenuButton extends ConsumerWidget {
       icon: const Icon(
         Icons.meeting_room_outlined,
         size: UiTokens.topCapsuleIconSize,
+        color: HimiColors.onGlassPrimary,
       ),
       tooltip: '房间',
       padding: EdgeInsets.zero,
@@ -77,12 +79,12 @@ class RoomMenuButton extends ConsumerWidget {
   }
 
   /// 房间入口玻璃卡片：创建房间 / 加入房间二选一。
-  void _showRoomCard(
+  Future<void> _showRoomCard(
     BuildContext context,
     WidgetRef ref, {
     required bool hasServer,
-  }) {
-    showDialog<void>(
+  }) async {
+    await showDialog<void>(
       context: context,
       builder: (dialogContext) => Dialog(
         backgroundColor: Colors.transparent,
@@ -90,7 +92,11 @@ class RoomMenuButton extends ConsumerWidget {
         insetPadding: const EdgeInsets.symmetric(horizontal: 36),
         child: Material(
           type: MaterialType.transparency,
-          child: GlassContainer(
+          // 787：面板宽度封顶 520——此前 Column(stretch) 撑满整窗宽，
+          // 桌面上成一条 ~1200px 长条（用户反馈「太长」）。
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 520),
+            child: GlassContainer(
             borderRadius: const BorderRadius.all(Radius.circular(20)),
             padding: const EdgeInsets.fromLTRB(8, 14, 8, 10),
             child: Column(
@@ -101,10 +107,10 @@ class RoomMenuButton extends ConsumerWidget {
                   padding: EdgeInsets.only(left: 12, bottom: 4),
                   child: Text(
                     '房间',
-                    style: TextStyle(
+                    style: const TextStyle(
                       fontSize: 15,
                       fontWeight: FontWeight.bold,
-                      color: HimiText.primary(context),
+                      color: HimiColors.onGlassPrimary,
                     ),
                   ),
                 ),
@@ -129,10 +135,24 @@ class RoomMenuButton extends ConsumerWidget {
                 ),
               ],
             ),
+            ),
           ),
         ),
       ),
     );
+  }
+
+  /// 785：公开静态入口——桌面房间圆胶囊复用同一面板（不重写）；
+  /// await 用于面板关闭后还原常态图标。
+  static Future<void> showRoomCard(
+    BuildContext context,
+    WidgetRef ref, {
+    required bool hasServer,
+    Future<String?> Function()? qrScan,
+    Future<String?> Function()? imageScan,
+  }) async {
+    await RoomMenuButton(qrScan: qrScan, imageScan: imageScan)
+        ._showRoomCard(context, ref, hasServer: hasServer);
   }
 
   Widget _roomOption({
@@ -147,7 +167,7 @@ class RoomMenuButton extends ConsumerWidget {
     return Opacity(
       opacity: enabled ? 1 : 0.38,
       child: InkWell(
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(UiTokens.radiusMd),
         onTap: enabled
             ? () {
                 Navigator.pop(dialogContext);
@@ -164,10 +184,10 @@ class RoomMenuButton extends ConsumerWidget {
                   iconAsset,
                   size: 24,
                   fallback: icon,
-                  color: HimiText.secondary(dialogContext),
+                  color: HimiColors.onGlassSecondary,
                 )
               else
-                Icon(icon, size: 24, color: HimiText.secondary(dialogContext)),
+                Icon(icon, size: 24, color: HimiColors.onGlassSecondary),
               const SizedBox(width: 14),
               Expanded(
                 child: Column(
@@ -178,7 +198,7 @@ class RoomMenuButton extends ConsumerWidget {
                       style: TextStyle(
                         fontSize: 15,
                         fontWeight: FontWeight.w600,
-                        color: HimiText.primary(dialogContext),
+                        color: HimiColors.onGlassPrimary,
                       ),
                     ),
                     const SizedBox(height: 2),
@@ -186,13 +206,13 @@ class RoomMenuButton extends ConsumerWidget {
                       subtitle,
                       style: TextStyle(
                         fontSize: 12,
-                        color: HimiText.t62(dialogContext),
+                        color: HimiColors.onGlassSecondary,
                       ),
                     ),
                   ],
                 ),
               ),
-              Icon(Icons.chevron_right, size: 20, color: HimiText.t38(dialogContext)),
+              const Icon(Icons.chevron_right, size: 20, color: HimiColors.onGlassMuted),
             ],
           ),
         ),
@@ -274,6 +294,8 @@ class RoomMenuButton extends ConsumerWidget {
                       await MpvSessionPlatform.focusHostWindow();
                       return;
                     }
+                    // 810：Qt 首次显示提前（进房前完成，避开交互期）。
+                    MpvSessionPlatform.showQtWindowForRoom();
                     context.push(
                       '/player/_?roomCode=${Uri.encodeComponent(result)}&isHost=false&name=${Uri.encodeComponent(name)}',
                     );
@@ -320,6 +342,8 @@ class RoomMenuButton extends ConsumerWidget {
                   unawaited(MpvSessionPlatform.focusHostWindow());
                   return;
                 }
+                // 810：Qt 首次显示提前（进房前完成，避开交互期）。
+                MpvSessionPlatform.showQtWindowForRoom();
                 context.push(
                   '/player/_?roomCode=${Uri.encodeComponent(code)}&isHost=false&name=${Uri.encodeComponent(name)}',
                 );
@@ -382,6 +406,8 @@ class RoomMenuButton extends ConsumerWidget {
         await MpvSessionPlatform.focusHostWindow();
         return;
       }
+      // 810：Qt 首次显示提前（进房前完成，避开交互期）。
+      MpvSessionPlatform.showQtWindowForRoom();
       context.push(
         '/player/_?roomCode=${Uri.encodeComponent(roomCode)}&isHost=true',
       );

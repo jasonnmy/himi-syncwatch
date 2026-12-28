@@ -11,6 +11,7 @@ import 'package:himi_syncwatch/widgets/glass/glass_config.dart';
 import 'package:liquid_glass_widgets/liquid_glass_widgets.dart' as lg;
 
 import '../helpers/test_fakes.dart';
+import 'package:himi_syncwatch/core/himi_colors.dart';
 
 Widget _wrap(Widget child, AppSettings settings) {
   return ProviderScope(
@@ -18,6 +19,7 @@ Widget _wrap(Widget child, AppSettings settings) {
       settingsProvider.overrideWith((ref) => FakeSettingsNotifier(settings)),
     ],
     child: MaterialApp(
+      theme: ThemeData(brightness: Brightness.dark),
       home: Scaffold(body: Center(child: child)),
     ),
   );
@@ -225,7 +227,7 @@ void main() {
       expect(box.gradient, isA<LinearGradient>());
       expect(
         (box.gradient! as LinearGradient).colors,
-        [GlassConfig.barTintOf(), GlassConfig.barTintSoftOf()],
+        [HimiColors.dark.glassTint, HimiColors.dark.glassTintSoft],
       );
       expect(box.border?.bottom.color, GlassConfig.rimColor);
       expect(box.border?.bottom.width, 1);
@@ -256,13 +258,13 @@ void main() {
       debugDefaultTargetPlatformOverride = null;
     });
 
-    testWidgets('Android 沿用原 tint（约 12%）', (tester) async {
+    testWidgets('Android 沿用新暗色膜（8%，799 与亮色同级）', (tester) async {
       debugDefaultTargetPlatformOverride = TargetPlatform.android;
       await tester.pumpWidget(_wrap(
         const GlassContainer(child: Text('面板内容')),
         const AppSettings(glassUi: true),
       ));
-      expect(midTint(tester), GlassConfig.panelTint);
+      expect(midTint(tester), HimiColors.dark.glassTint);
       debugDefaultTargetPlatformOverride = null;
     });
 
@@ -352,6 +354,47 @@ void main() {
       expect(GlassConfig.barTintSoft.a, closeTo(0x12 / 255, 0.001));
       expect(GlassConfig.panelTint.a, lessThan(0.3));
       expect(GlassConfig.barTint.a, lessThan(0.3));
+    });
+  });
+
+  group('802 亮色包内玻璃适度白膜（ios27Light glassColor 53% → 16%）', () {
+    testWidgets('亮色 GlassContainer/GlassBackdrop 显式传低白 settings；暗色保持包默认', (tester) async {
+      GlassContainer.desktopNativeGlassOverride = () => false;
+      addTearDown(() => GlassContainer.desktopNativeGlassOverride = null);
+      Widget host(Brightness b) => ProviderScope(
+            overrides: [
+              settingsProvider.overrideWith((ref) =>
+                  FakeSettingsNotifier(const AppSettings(glassUi: true))),
+            ],
+            child: MaterialApp(
+              theme: ThemeData(brightness: b),
+              home: const Scaffold(
+                body: Column(
+                  children: [
+                    GlassContainer(child: Text('面板')),
+                    SizedBox(height: 40, child: GlassBackdrop()),
+                  ],
+                ),
+              ),
+            ),
+          );
+      await tester.pumpWidget(host(Brightness.light));
+      final lightPkg = tester.widgetList<lg.GlassContainer>(
+          find.byType(lg.GlassContainer)).toList();
+      expect(lightPkg, isNotEmpty);
+      for (final g in lightPkg) {
+        expect(g.settings, isNotNull, reason: '亮色需显式覆盖包内白底');
+        expect(g.settings!.glassColor.a, closeTo(0.16, 0.01),
+            reason: '包内亮色玻璃色 ≤10% 白（默认 53%）');
+      }
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpWidget(host(Brightness.dark));
+      final darkPkg = tester.widgetList<lg.GlassContainer>(
+          find.byType(lg.GlassContainer)).toList();
+      if (darkPkg.isNotEmpty) {
+        expect(darkPkg.every((g) => g.settings == null), isTrue,
+            reason: '暗色沿用包默认主题（零回归）');
+      }
     });
   });
 }

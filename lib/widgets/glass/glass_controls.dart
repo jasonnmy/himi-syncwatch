@@ -24,8 +24,10 @@ library;
 import 'package:flutter/material.dart';
 
 import 'package:himi_syncwatch/core/himi_text.dart';
+import 'package:himi_syncwatch/core/himi_colors.dart';
 import 'package:himi_syncwatch/widgets/glass/glass_config.dart';
 import 'package:himi_syncwatch/widgets/tv/tv_option_dialog.dart';
+import '../../core/ui_tokens.dart';
 
 // ═══════════════════════════════════════════════════════════════
 // GlassSelect
@@ -142,7 +144,7 @@ class GlassSelect<T> extends StatelessWidget {
       // 玻璃观感：深色玻璃面板 + 高光描边 + 圆角（与设置页玻璃语言一致）。
       color: GlassConfig.popupTint,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(UiTokens.radiusMd),
         side: BorderSide(color: GlassConfig.playerPanelRim),
       ),
       constraints: const BoxConstraints(minWidth: 120, maxWidth: 280),
@@ -175,6 +177,7 @@ class GlassSelect<T> extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final accent = Theme.of(context).colorScheme.primary;
+    final hc = HimiColors.of(context);
     final selected = enabled;
     return Semantics(
       button: true,
@@ -183,20 +186,18 @@ class GlassSelect<T> extends StatelessWidget {
       child: Material(
         color: Colors.transparent,
         child: InkWell(
-          borderRadius: BorderRadius.circular(999),
+          borderRadius: BorderRadius.circular(UiTokens.radiusPill),
           onTap: enabled ? () => _open(context) : null,
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
             decoration: BoxDecoration(
-              // 玻璃胶囊：淡着色 + 高光描边（取 GlassConfig token）。
+              // 玻璃胶囊：淡着色 + 高光描边（亮色系切白膜/深边）。
               color: enabled
-                  ? GlassConfig.panelTint
-                  : Colors.white.withValues(alpha: 0.05),
-              borderRadius: BorderRadius.circular(999),
+                  ? hc.panelBg
+                  : hc.inputFill,
+              borderRadius: BorderRadius.circular(UiTokens.radiusPill),
               border: Border.all(
-                color: enabled
-                    ? GlassConfig.rimColor
-                    : Colors.white.withValues(alpha: 0.12),
+                color: enabled ? hc.border : hc.divider,
               ),
             ),
             child: Row(
@@ -296,31 +297,37 @@ class GlassSwitch extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final accent = Theme.of(context).colorScheme.primary;
+    final hc = HimiColors.of(context);
+    final light = !hc.isDark;
     return Theme(
       data: Theme.of(context).copyWith(
         switchTheme: SwitchThemeData(
-          // 拨钮：圆润纯白（禁用时弱化为半透明白）。
+          // 拨钮：圆润纯白（禁用时弱化；亮色系关态用白钮+描边）。
           thumbColor: WidgetStateProperty.resolveWith(
             (states) => states.contains(WidgetState.disabled)
-                ? Colors.white.withValues(alpha: 0.38)
+                ? (light
+                    ? const Color(0xFFB9BFCB)
+                    : Colors.white.withValues(alpha: 0.38))
                 : Colors.white,
           ),
-          // 轨道：开 = 主题色 55%（玻璃着色感），关 = 白 12%。
+          // 轨道：开 = 主题色 55%（玻璃着色感），关 = 白 12% / 亮色浅灰。
           trackColor: WidgetStateProperty.resolveWith(
             (states) {
               if (states.contains(WidgetState.disabled)) {
-                return Colors.white.withValues(alpha: 0.08);
+                return light ? const Color(0xFFE4E8F0) : Colors.white.withValues(alpha: 0.08);
               }
               return states.contains(WidgetState.selected)
                   ? accent.withValues(alpha: 0.55)
-                  : Colors.white.withValues(alpha: 0.12);
+                  : (light ? const Color(0xFFD5DBE6) : Colors.white.withValues(alpha: 0.12));
             },
           ),
           // 轨道描边：关态高光定界，开态融入主题色。
           trackOutlineColor: WidgetStateProperty.resolveWith(
             (states) => states.contains(WidgetState.selected)
                 ? Colors.transparent
-                : Colors.white.withValues(alpha: 0.24),
+                : (light
+                    ? const Color(0xFFC3CAD8)
+                    : Colors.white.withValues(alpha: 0.24)),
           ),
           trackOutlineWidth: const WidgetStatePropertyAll<double?>(0.5),
         ),
@@ -389,12 +396,16 @@ class GlassSlider extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final accent = Theme.of(context).colorScheme.primary;
+    final hc = HimiColors.of(context);
+    final light = !hc.isDark;
     final slider = SliderTheme(
       data: SliderTheme.of(context).copyWith(
         trackHeight: 3,
         activeTrackColor: accent,
-        inactiveTrackColor: Colors.white.withValues(alpha: 0.24),
-        thumbColor: Colors.white,
+        inactiveTrackColor: light
+            ? const Color(0xFFD5DBE6)
+            : Colors.white.withValues(alpha: 0.24),
+        thumbColor: light ? accent : Colors.white,
         overlayColor: accent.withValues(alpha: 0.18),
         valueIndicatorColor: accent,
         valueIndicatorTextStyle: const TextStyle(

@@ -227,6 +227,10 @@ Future<void> _bootstrap() async {
   if (isDesktopHost) {
     try {
       await windowManager.ensureInitialized();
+      // 796：窗口控制通道（自绘标题条）+ **启动即启用自绘无边框**
+      //（shell 首页属非房间；进房间时播放页会立刻置回 false = 系统标题栏）。
+      WindowControls.ensureInitialized();
+      unawaited(WindowControls.setFrameless(true));
       // 708：最小窗口尺寸（防拖太小布局崩坏）。
       await windowManager.setMinimumSize(const Size(960, 600));
       // 708：窗口关闭时保存几何（fire-and-forget，不阻塞退出）。
@@ -350,6 +354,10 @@ Future<void> _bootstrap() async {
   }
   if (_isOhos) {
     LogService().log('Diag', 'HarmonyOS: 仅 MPV 内核，跳过 fvp/mdk 初始化');
+  } else if (Platform.isIOS) {
+    // 817：iOS 单用 Erika（vendored fvp 的 ios 平台已裁掉）——不能再调
+    // fvp.registerWith（插件未注册会抛），也无需 mdk / MediaKit 初始化。
+    LogService().log('Diag', 'iOS: Erika 单引擎，跳过 fvp/mdk 初始化');
   } else {
     final fvpOptions = buildFvpOptions(
       xa2Persistent: Platform.isWindows,
@@ -392,19 +400,14 @@ Future<void> _bootstrap() async {
         // Flutter 3.47 不受该问题影响，且本调用已在首帧后后台跑（710 脱离
         // 阻塞链）——保持既有「启动期编译完、首用零编译」语义，不让升级
         // 静默改变预热行为。
-        //
-        // 767：**always 只给安卓**（手机/TV）。766 把 always 设成全局后
-        // Windows 回归「每次冷启动黑屏几秒」——`always` 会强制预载 premium
-        // 多趟着色器（liquid_glass_render 1564 行 nativeLens SDF/色散 +
-        // lens_content_warp），而 Windows 被 GlassAdaptiveScope 封顶
-        // standard（只画单趟 lightweight），**永不绘制**这三件，纯付 FXC
-        // （HLSL→DXBC）编译费 = 714 杀掉的「给不用的功能付启动费」原样回归。
-        // 其余平台 `auto` = 1.25.2 既有语义：Windows/Linux 跳过 premium；
-        // 鸿蒙/iOS/macOS 本就全量预载（包内 `_shouldSkipPremiumPreload`
-        // 只跳 web/windows/linux），零行为变化。
-        warmUpMode: (!kIsWeb && defaultTargetPlatform == TargetPlatform.android)
-            ? GlassWarmUpMode.always
-            : GlassWarmUpMode.auto,
+        // 767：warmUpMode 平台化（**Windows 启动黑屏回归修复**）——`always`
+        // 会强制预载 Windows 永不绘制的 premium 着色器（liquid_glass_render
+        // 1564 行 + lens_content_warp），FXC 编译风暴 = 714 杀掉的「给不用
+        // 的功能付启动费」原样回归。仅安卓保留 always（1.26.0 起 auto 会
+        // 跳过安卓全部 shader 预载），其余平台 auto。
+      warmUpMode: (!kIsWeb && defaultTargetPlatform == TargetPlatform.android)
+          ? GlassWarmUpMode.always
+          : GlassWarmUpMode.auto,
       ).timeout(const Duration(seconds: 3));
       LogService().log('Boot',
           '液态玻璃预热完成 ${sw.elapsedMilliseconds}ms（模式 '
@@ -455,6 +458,29 @@ Future<void> _bootstrap() async {
       child: const HimiSyncApp(),
     ),
   );
+
+  // 803：Agora RTM SDK **启动期预热**（Windows）。
+  //
+  // 房间首开的「卡几秒」= 首次 `createAgoraRtmClient`（含 SDK 冷初始化）
+  // 同步跑在平台线程（Win32 消息泵被堵 → 窗口看得见点不动）。C++ 侧已把
+  // initialize 挪到工作线程（不再堵消息泵），这里再把一次性成本提前到
+  // 启动空闲期——进房时 RTM 建连显著变快。失败静默（进房会再试）。
+  if (Platform.isWindows) {
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      final appId = agoraNotifier.snapshot?.appId;
+      if (appId == null || appId.isEmpty) return;
+      try {
+        final sw = Stopwatch()..start();
+        await WindowsRtmClient.initialize(
+          appId: appId,
+          userId: 'himi_rtm_prewarm',
+        );
+        LogService().log('RTM', '启动预热完成（${sw.elapsedMilliseconds}ms）');
+      } catch (e) {
+        LogService().log('RTM', '启动预热失败（进房重试）: $e');
+      }
+    });
+  }
 
   // 711：首帧完成打点。713 勘误：addPostFrameCallback = UI 线程**提交**
   // 绘制指令，不代表像素上屏（窗口 Show 已在 713 与首帧解耦，见

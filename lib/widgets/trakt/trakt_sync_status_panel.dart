@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:himi_syncwatch/core/himi_text.dart';
 import 'package:himi_syncwatch/services/trakt/trakt_sync_models.dart';
+import 'package:himi_syncwatch/core/himi_colors.dart';
+import '../../core/ui_tokens.dart';
 
 class TraktSyncStatusPanel extends StatelessWidget {
   final TraktSyncState syncState;
@@ -31,9 +33,9 @@ class TraktSyncStatusPanel extends StatelessWidget {
       margin: const EdgeInsets.fromLTRB(16, 10, 16, 12),
       padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
       decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.055),
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.12)),
+        color: HimiColors.of(context).inputFill,
+        borderRadius: BorderRadius.circular(UiTokens.radiusLg),
+        border: Border.all(color: HimiColors.of(context).border),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -51,7 +53,7 @@ class TraktSyncStatusPanel extends StatelessWidget {
                 padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
                 decoration: BoxDecoration(
                   color: statusColor.withValues(alpha: 0.14),
-                  borderRadius: BorderRadius.circular(999),
+                  borderRadius: BorderRadius.circular(UiTokens.radiusPill),
                 ),
                 child: Text(
                   statusText,
@@ -84,11 +86,11 @@ class TraktSyncStatusPanel extends StatelessWidget {
           if (active) ...[
             const SizedBox(height: 14),
             ClipRRect(
-              borderRadius: BorderRadius.circular(999),
+              borderRadius: BorderRadius.circular(UiTokens.radiusPill),
               child: LinearProgressIndicator(
                 minHeight: 4,
                 value: _progressValue(),
-                backgroundColor: Colors.white.withValues(alpha: 0.08),
+                backgroundColor: HimiColors.of(context).divider,
                 valueColor: const AlwaysStoppedAnimation(Color(0xFF818CF8)),
               ),
             ),
@@ -162,8 +164,8 @@ class _Metric extends StatelessWidget {
       child: Container(
         padding: const EdgeInsets.symmetric(vertical: 10),
         decoration: BoxDecoration(
-          color: Colors.white.withValues(alpha: 0.045),
-          borderRadius: BorderRadius.circular(12),
+          color: HimiColors.of(context).inputFill,
+          borderRadius: BorderRadius.circular(UiTokens.radiusMd),
         ),
         child: Column(
           children: [

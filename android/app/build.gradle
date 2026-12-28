@@ -5,6 +5,16 @@ plugins {
     id "dev.flutter.flutter-gradle-plugin"
 }
 
+// 817：按 flavor 裁剪无用原生库（"每个包只留自己那部分"）——在 CI 里做，
+// 见 .github/workflows/release.yml「瘦身（删除该端用不到的原生库并重签）」。
+//
+// 【为什么不在 Gradle 里排除】两条路都被 Flutter Gradle 插件覆盖：
+//   run 50460299029：androidComponents.onVariants{ variant.packaging.jniLibs }
+//   run 50462308483：app 级 android { packaging { jniLibs { excludes } } }
+// 两次 phone 包都仍带 libfvp.so（被 CI 瘦身断言抓到）——插件在 evaluate 末
+// 重写 packaging。APK 内 .so 是独立 zip 条目，`zip -d` 删除 + apksigner 重签
+// 与构建系统无关、结果确定，故在 CI 后处理。
+
 android {
     namespace = "com.himi.syncwatch"
     compileSdk = 36

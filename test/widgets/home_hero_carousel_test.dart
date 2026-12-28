@@ -31,21 +31,21 @@ Future<void> _pump(
 }
 
 void main() {
-  testWidgets('渲染多页 + 页码点，满 5 秒自动切页', (tester) async {
+  testWidgets('渲染多页 + 页码点，满 8 秒自动切页（792 全平台 8s）', (tester) async {
     final controller = PageController();
     addTearDown(controller.dispose);
     await _pump(tester, controller,
         items: [_item('1'), _item('2'), _item('3')]);
 
     expect(controller.page, 0);
-    await tester.pump(const Duration(seconds: 5));
+    await tester.pump(const Duration(seconds: 8));
     await tester.pump(const Duration(milliseconds: 500));
     expect(controller.page, 1);
 
     await tester.pumpWidget(const SizedBox());
   });
 
-  testWidgets('末页满 5 秒回卷到首页', (tester) async {
+  testWidgets('末页满 8 秒回卷到首页（792 全平台 8s）', (tester) async {
     final controller = PageController();
     addTearDown(controller.dispose);
     await _pump(tester, controller, items: [_item('1'), _item('2')]);
@@ -54,7 +54,7 @@ void main() {
     await tester.pump();
     expect(controller.page, 1);
 
-    await tester.pump(const Duration(seconds: 5));
+    await tester.pump(const Duration(seconds: 8));
     await tester.pump(const Duration(milliseconds: 500));
     expect(controller.page, 0, reason: '末页应回卷首页');
 
@@ -96,13 +96,14 @@ void main() {
       expect(g.stops, isNotNull);
       expect(g.stops!.last, 1.0);
       expect(g.stops![0], 0.0);
-      expect(g.stops, orderedEquals(<double>[0.0, 0.55, 1.0]),
-          reason: '761 hero 观感统一：0.55 起长渐隐（与详情 hero 同款单源）');
+      // 803：亮暗统一四停靠曲线——62% 前全清晰，80% 后加速淡完。
+      expect(g.stops, orderedEquals(<double>[0.0, 0.62, 0.80, 1.0]),
+          reason: '803 hero 渐隐统一：62% 起、80% 后加速淡出（两页单源）');
     });
 
-    test('过渡 = 渐隐带 N71 加宽（0.52）/接缝/压暗罩锁', () {
+    test('过渡 = 渐隐带 803 统一曲线（0.62）/接缝/压暗罩锁', () {
       expect(HomeHeroCarousel.imageFadeGradient.stops,
-          orderedEquals(<double>[0.0, 0.55, 1.0]));
+          orderedEquals(<double>[0.0, 0.62, 0.80, 1.0]));
       expect(HomeHeroBackground.seamFadeGradient.stops,
           orderedEquals(<double>[0.0, 0.5, 0.73, 1.0]),
           reason: '接缝镜像层渐隐（v1.2.16）保持原样');

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:himi_syncwatch/core/ui_tokens.dart';
+import 'package:himi_syncwatch/core/himi_colors.dart';
 import 'package:himi_syncwatch/core/page_transitions.dart';
 import 'package:himi_syncwatch/widgets/artwork_ambient_background.dart';
 import 'package:himi_syncwatch/core/router.dart';
@@ -9,6 +10,7 @@ import 'package:himi_syncwatch/providers/settings_provider.dart';
 import 'package:himi_syncwatch/providers/tv_sync_provider.dart';
 import 'package:himi_syncwatch/services/window_controls.dart';
 import 'package:himi_syncwatch/widgets/boot_skeleton_gate.dart';
+import 'package:himi_syncwatch/widgets/skeleton.dart';
 import 'package:himi_syncwatch/widgets/glass/glass_pipeline_warmup.dart';
 import 'package:himi_syncwatch/widgets/glass/motion_light_driver.dart';
 import 'package:himi_syncwatch/widgets/trakt_deep_link_listener.dart';
@@ -27,6 +29,14 @@ class HimiSyncApp extends ConsumerWidget {
     // 708：主题色接入 ColorScheme（未设 = 靛蓝，视觉零变化）。
     final themeColor =
         ref.watch(settingsProvider.select((s) => s.themeColor));
+    // 795：外观模式三档——暗色系（默认）/ 亮色系 / 跟随系统。
+    final appearanceMode =
+        ref.watch(settingsProvider.select((s) => s.appearanceMode));
+    final themeMode = switch (appearanceMode) {
+      'light' => ThemeMode.light,
+      'system' => ThemeMode.system,
+      _ => ThemeMode.dark,
+    };
     //（698 N48：删亮版只留暗版——恒深色主题，现有暗版观感不变。）
 
     // 703e B2：玻璃主题固定默认（拍板「固定现默认参数」）——调参滑杆已移除，
@@ -69,6 +79,8 @@ class HimiSyncApp extends ConsumerWidget {
                 // 698 N74d：玻璃采样源——背景层纳入 scope（Windows Skia
                 // standard 只采样背景[不卡]；Impeller premium 真透底不截帧，
                 // 透视全内容零开销）。
+                // 802：骨架屏共享微光 ticker（全站单控制器，引用计数起停）。
+                child: SkeletonScope(
                 child: BootSkeletonGate(
                   // 713（R2）：Windows 首帧只画纯色骨架（零玻璃），着色器
                   // 编译挪到窗口已可见之后——窗口 Show 不再被编译风暴拖 13s。
@@ -96,19 +108,20 @@ class HimiSyncApp extends ConsumerWidget {
                       // 作用于页面内容：shell 在自己内容区下沉，顶级 push
                       // 路由由 WindowChromeInset 下沉。背景层全高不受影响。
                       modeSubtree,
-                      // 767：全局窗口控制覆盖层（三钮 + 右上拖拽带）——
-                      // 推送路由（播放器/详情）无 shell 也有窗口控制。
-                      if (WindowControls.isSupported)
-                        const WindowControlsOverlay(),
+                      // 767：全局窗口控制覆盖层（三钮 + 右上拖拽带）。
+                      // 779：房间模式（frameless=false）不画——交给系统标题栏。
+                      const _FramelessWindowChrome(),
                     ],
                   ),
+                ),
                 ),
               ),
               ),
             );
           },
-          // 698 N48：删亮版只留暗版——恒深色。
-          themeMode: ThemeMode.dark,
+          // 795：重新接入亮色系——暗色系（默认）/ 亮色系 / 跟随系统。
+          themeMode: themeMode,
+          theme: _buildHimiTheme(Brightness.light, themeColor),
           darkTheme: _buildHimiTheme(Brightness.dark, themeColor),
           routerConfig: router,
         ),
@@ -136,8 +149,13 @@ class HimiSyncApp extends ConsumerWidget {
     );
   }
 
+  /// 测试注入点：按亮度构建应用主题（暗色/亮色色板）。
+  @visibleForTesting
+  static ThemeData buildHimiTheme(Brightness brightness, int? themeColor) =>
+      _buildHimiTheme(brightness, themeColor);
+
   static ThemeData _buildHimiTheme(Brightness brightness, int? themeColor) {
-    final isDark = brightness == Brightness.dark;
+    final hc = HimiColors.forBrightness(brightness);
     return ThemeData(
             // 698 N10-A：全应用默认字体 MiSans（子集四字重，四端观感一致；
             // 生僻字回落系统字）。评分行/元数据行开 tnum 等宽数字见
@@ -151,8 +169,7 @@ class HimiSyncApp extends ConsumerWidget {
               'sans-serif',
             ],
             colorScheme: _accentColorScheme(brightness, themeColor),
-            scaffoldBackgroundColor:
-                isDark ? const Color(0xFF0F1116) : const Color(0xFFF4F5F7),
+            scaffoldBackgroundColor: hc.pageBg,
             useMaterial3: true,
             // 687：页面转场——手机（含鸿蒙）iOS 横滑（比 Android 默认 Zoom
             // 自然），桌面淡入上移（不抢眼）。
@@ -167,8 +184,7 @@ class HimiSyncApp extends ConsumerWidget {
             // 顶栏玻璃条需透明，由各页 GlassBackdrop 提供模糊背景
             appBarTheme: AppBarTheme(
               backgroundColor: Colors.transparent,
-              // 698 N43：明主题前景反转（白 → 近黑）。
-              foregroundColor: isDark ? Colors.white : const Color(0xFF1A1C1E),
+              foregroundColor: hc.textPrimary,
               surfaceTintColor: Colors.transparent,
               elevation: 0,
               scrolledUnderElevation: 0,
@@ -176,11 +192,11 @@ class HimiSyncApp extends ConsumerWidget {
             navigationBarTheme: NavigationBarThemeData(
               backgroundColor: Colors.transparent,
               surfaceTintColor: Colors.transparent,
-              indicatorColor: const Color(0x33FFFFFF),
+              indicatorColor: hc.navIndicator,
               labelTextStyle: WidgetStatePropertyAll(
                 TextStyle(
                   fontSize: 11,
-                  color: isDark ? Colors.white : const Color(0xFF1A1C1E),
+                  color: hc.textPrimary,
                 ),
               ),
             ),
@@ -188,7 +204,7 @@ class HimiSyncApp extends ConsumerWidget {
             // `ListTile`（版本偏好弹层等）与玻璃行同字号/留白/图标语言，
             // 不再用 Material 默认 16/14/56 规格打架。
             listTileTheme: ListTileThemeData(
-              iconColor: Colors.white.withValues(alpha: 0.62),
+              iconColor: hc.iconMuted,
               contentPadding: const EdgeInsets.symmetric(horizontal: 16),
               horizontalTitleGap: 12,
               minLeadingWidth: 30,
@@ -197,35 +213,49 @@ class HimiSyncApp extends ConsumerWidget {
                 fontSize: 15,
                 fontWeight: FontWeight.w600,
                 height: 1.3,
-                color: isDark ? Colors.white : const Color(0xFF1A1C1E),
+                color: hc.textPrimary,
               ),
               subtitleTextStyle: TextStyle(
                 fontSize: 12,
                 height: 1.4,
-                color: Colors.white.withValues(alpha: 0.62),
+                color: hc.textSecondary,
               ),
             ),
             // 弹层半透明近似（主题级，不加模糊以控制开销）
             dialogTheme: DialogThemeData(
-              backgroundColor: isDark
-                  ? const Color(0xF01A1D23)
-                  : const Color(0xF7F4F5F7),
+              backgroundColor: hc.popupBg,
               surfaceTintColor: Colors.transparent,
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.all(Radius.circular(24)),
-                side: BorderSide(color: Color(0x33FFFFFF)),
+                side: BorderSide(color: hc.border),
               ),
             ),
             bottomSheetTheme: BottomSheetThemeData(
-              backgroundColor: isDark
-                  ? const Color(0xF21A1D23)
-                  : const Color(0xF9F4F5F7),
+              backgroundColor: hc.popupBg,
               surfaceTintColor: Colors.transparent,
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-                side: BorderSide(color: Color(0x33FFFFFF)),
+                side: BorderSide(color: hc.border),
               ),
             ),
           );
+  }
+}
+
+/// 779：自绘窗口 chrome 门控——仅「Windows + 无边框模式」渲染。
+///
+/// 房间模式回退到系统标题栏（`frameless=false`）时不画自绘三钮/拖拽带。
+class _FramelessWindowChrome extends StatelessWidget {
+  const _FramelessWindowChrome();
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<bool>(
+      valueListenable: WindowControls.frameless,
+      builder: (context, on, _) {
+        if (!on || !WindowControls.isSupported) return const SizedBox.shrink();
+        return const WindowControlsOverlay();
+      },
+    );
   }
 }

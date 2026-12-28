@@ -17,6 +17,7 @@ import 'package:himi_syncwatch/widgets/glass/scroll_glass_scope.dart';
 import 'package:himi_syncwatch/widgets/glass/media_context_menu.dart';
 import 'package:himi_syncwatch/widgets/media_filter_panel.dart';
 import 'package:himi_syncwatch/widgets/poster_card.dart';
+import 'package:himi_syncwatch/widgets/poster_hero.dart';
 import 'package:himi_syncwatch/widgets/tv/tv_app_bar_icon_button.dart';
 import 'package:himi_syncwatch/widgets/tv/tv_refresh_hotkey.dart';
 
@@ -410,8 +411,20 @@ class _CategoryScreenState extends ConsumerState<CategoryScreen> {
 
   Widget _buildBody() {
     if (_isLoading) {
-      // 687：骨架屏（形状预告内容布局，感知速度比转圈快）
-      return const SkeletonPosterGrid(columns: 3, rows: 3);
+      // 687：骨架屏（形状预告内容布局，感知速度比转圈快）。
+      // 802：列数与真实网格同源（设置项/宽度响应式）。
+      return LayoutBuilder(
+        builder: (context, constraints) => SkeletonPosterGrid(
+          columns: CategoryScreen.gridColumns(
+            width: constraints.maxWidth,
+            tvMode: ref.watch(settingsProvider.select((s) => s.tvMode)),
+            columns: ref.watch(settingsProvider.select((s) => s.categoryColumns)),
+          ),
+          rows: 3,
+          spacing: 8,
+          padding: const EdgeInsets.all(8),
+        ),
+      );
     }
 
     if (_error != null) {
@@ -483,7 +496,7 @@ class _CategoryScreenState extends ConsumerState<CategoryScreen> {
                           child: PosterCard(
                             key: ValueKey('posterCard_${_items[index].id}'),
                             // 687：Hero 共享元素
-                            heroTag: 'poster_${_items[index].id}',
+                            heroTag: posterHeroTag(_items[index].id),
                             item: _items[index],
                             width: cellWidth,
                             onTap: () =>
