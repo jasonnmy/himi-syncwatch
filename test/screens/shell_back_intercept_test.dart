@@ -13,6 +13,7 @@ import 'package:himi_syncwatch/screens/shell/shell_side_drawer.dart';
 import 'package:himi_syncwatch/screens/servers/server_manager_screen.dart';
 
 import '../helpers/test_fakes.dart';
+import '../helpers/tintable_finder.dart';
 
 Map<String, dynamic> _sessionJson({
   required String id,
@@ -86,11 +87,11 @@ Future<ProviderContainer> _pumpShellOnServers(
     await tester.pump(const Duration(milliseconds: 300));
     final embyIcon = find.descendant(
       of: find.byKey(const ValueKey('shellNavBarPadding')),
-      matching: find.byIcon(kShellNavIcons[2]),
+      matching: findTintableIcon(kShellNavIcons[2]).last,
     );
     final embyIconSelected = find.descendant(
       of: find.byKey(const ValueKey('shellNavBarPadding')),
-      matching: find.byIcon(kShellNavSelectedIcons[2]),
+      matching: findTintableIcon(kShellNavSelectedIcons[2]).last,
     );
     await tester
         .tap(embyIcon.evaluate().isNotEmpty ? embyIcon : embyIconSelected);
@@ -99,6 +100,10 @@ Future<ProviderContainer> _pumpShellOnServers(
   }
   expect(find.byType(ServerManagerScreen), findsOneWidget,
       reason: '应已进入 Emby 服务器页');
+  // 702 切页延后 280ms：新分支 initState 的网络 ping（Dio 零时长 Timer
+  // 链）在最后一帧才起飞——再推进一段让异步链落地，防收尾
+  // 「Timer is still pending」。
+  await tester.pump(const Duration(milliseconds: 500));
   return container;
 }
 
@@ -125,8 +130,11 @@ void main() {
       ],
     );
 
-    // 点 + 展开添加表单
+    // 点 + → 类型抽屉选 Emby → 展开添加表单
     await tester.tap(find.byIcon(Icons.add));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.byKey(const ValueKey('serverTypeEmby')));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('连接并登录'), findsOneWidget, reason: '表单已展开');
@@ -163,6 +171,9 @@ void main() {
 
     // 展开表单 → 返回关闭
     await tester.tap(find.byIcon(Icons.add));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.byKey(const ValueKey('serverTypeEmby')));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
     await tester.binding.handlePopRoute();

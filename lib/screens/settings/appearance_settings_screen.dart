@@ -1,16 +1,20 @@
 import 'package:flutter/material.dart';
 
+import 'package:himi_syncwatch/core/himi_text.dart';
+import 'package:himi_syncwatch/core/ui_tokens.dart';
 import 'package:himi_syncwatch/utils/asset_image.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:himi_syncwatch/screens/shell/main_shell.dart';
+import 'package:himi_syncwatch/screens/shell/nav_bar_registry.dart';
 import 'package:himi_syncwatch/models/app_settings.dart';
 import 'package:himi_syncwatch/providers/settings_provider.dart';
 import 'package:himi_syncwatch/screens/settings/settings_common.dart';
 import 'package:himi_syncwatch/screens/settings/version_preference_sheet.dart';
 import 'package:himi_syncwatch/services/app_icon_service.dart';
-import 'package:himi_syncwatch/services/poster_palette.dart';
 import 'package:himi_syncwatch/widgets/app_toast.dart';
-import 'package:himi_syncwatch/widgets/glass/glass_tuning.dart';
+import 'package:himi_syncwatch/widgets/glass/glass_controls.dart';
+import 'package:himi_syncwatch/core/himi_colors.dart';
 
 /// 外观设置子页：主题色 / 首页轮播与 TMDB 入口 / 分类页每行海报数 /
 /// 液态玻璃（开关 + 参数）/ 视频版本偏好（v1.1.233 自「播放器」迁入）。
@@ -26,92 +30,149 @@ class AppearanceSettingsScreen extends ConsumerWidget {
       children: [
         // 690：分组玻璃卡片——图标 / 主题 / 布局 / 视频
         SettingsGroupCard(
+          icon: Icons.palette_outlined,
           title: '图标与主题',
           children: [
+            _AppearanceModeRow(settings: settings),
             const _AppIconSection(),
             const _ThemeColorSection(),
           ],
         ),
         SettingsGroupCard(
+          icon: Icons.blur_on_outlined,
           title: '玻璃效果',
           children: [
-            settingsTvWrapRow(
+            settingsSwitchRow(
               tvMode: settings.tvMode,
-              onTap: () => ref
-                  .read(settingsProvider.notifier)
-                  .update(glassUi: !settings.glassUi),
-              child: SwitchListTile(
-                title: const Text('液态玻璃'),
-                subtitle: const Text('液态折射与动态高光；关闭后顶栏保留轻量磨砂，其余面板降级为纯色以提升流畅度'),
-                value: settings.glassUi,
-                onChanged: (v) =>
-                    ref.read(settingsProvider.notifier).update(glassUi: v),
-              ),
+              icon: Icons.blur_on_outlined,
+              title: '液态玻璃',
+              subtitle: '液态折射与动态高光；关闭后顶栏保留轻量磨砂，其余面板降级为纯色以提升流畅度',
+              value: settings.glassUi,
+              onChanged: (v) =>
+                  ref.read(settingsProvider.notifier).update(glassUi: v),
             ),
-            const _GlassTuningSection(),
           ],
         ),
         SettingsGroupCard(
+          icon: Icons.dashboard_outlined,
           title: '布局',
           children: [
-            if (!settings.tvMode)
-              settingsTvWrapRow(
-                tvMode: settings.tvMode,
-                onTap: () => ref
-                    .read(settingsProvider.notifier)
-                    .update(homeCarousel: !settings.homeCarousel),
-                child: SwitchListTile(
-                  key: const ValueKey('homeCarouselToggle'),
-                  title: const Text('首页轮播'),
-                  subtitle: const Text('首页顶部随机海报轮播，每 5 秒切换（非 TV 模式）'),
-                  value: settings.homeCarousel,
-                  onChanged: (v) => ref
-                      .read(settingsProvider.notifier)
-                      .update(homeCarousel: v),
-                ),
-              ),
-            settingsTvWrapRow(
+            // 729：TV 端也显示「首页轮播」开关（遥控可聚焦切换）。
+            settingsSwitchRow(
+              key: const ValueKey('homeCarouselToggle'),
               tvMode: settings.tvMode,
-              onTap: () => context.push('/settings/general/tmdb'),
-              child: ListTile(
-                key: const ValueKey('tmdbSettingsEntry'),
-                leading: const Icon(Icons.local_movies_outlined),
-                title: const Text('TMDB 聚合'),
-                subtitle: const Text('跨服务器发现电影/剧集，配置 API Key 与观看区域'),
-                trailing: const Icon(
-                  Icons.chevron_right,
-                  size: 18,
-                  color: Colors.white54,
-                ),
-                onTap: () => context.push('/settings/general/tmdb'),
+              icon: Icons.view_carousel_outlined,
+              title: '首页轮播',
+              subtitle: '首页顶部随机海报轮播，每 8 秒切换',
+              value: settings.homeCarousel,
+              onChanged: (v) =>
+                  ref.read(settingsProvider.notifier).update(homeCarousel: v),
+            ),
+            //（698 N48：删亮版只留暗版——外观模式三档行移除。）
+            // 698 N36：导航栏样式仅手机布局显示（底部导航生效处）——
+            // TV 走 TV 顶栏、桌面走侧边栏，均无底部导航，隐藏该行；
+            // 紧跟「首页轮播」下方（用户拍板排序）。
+            if (!settings.tvMode && !isDesktopLayout(context))
+              settingsNavRow(
+                key: const ValueKey('navBarStyleEntry'),
+                context: context,
+                tvMode: settings.tvMode,
+                icon: Icons.space_dashboard_outlined,
+                title: '导航栏样式',
+                subtitle:
+                    '底部导航栏形态与动效（液态玻璃质感）· 当前：${NavBarStyle.parse(settings.navBarStyle).label}',
+                onTap: () => _showNavBarStyleSheet(context, ref),
               ),
+            settingsNavRow(
+              key: const ValueKey('tmdbSettingsEntry'),
+              context: context,
+              tvMode: settings.tvMode,
+              icon: Icons.local_movies_outlined,
+              title: 'TMDB 聚合',
+              subtitle: '跨服务器发现电影/剧集，配置 API Key 与观看区域',
+              onTap: () => context.push('/settings/general/tmdb'),
             ),
             const _CategoryColumnsSection(),
           ],
         ),
         SettingsGroupCard(
+          icon: Icons.movie_outlined,
           title: '视频',
           children: [
-            settingsTvWrapRow(
+            settingsNavRow(
+              key: const ValueKey('versionPreferenceEntry'),
+              context: context,
               tvMode: settings.tvMode,
+              icon: Icons.sort_outlined,
+              title: '视频版本偏好',
+              subtitle: '多版本资源的排序与默认选用优先级',
               onTap: () => showVersionPreferenceSheet(context, ref),
-              child: ListTile(
-                key: const ValueKey('versionPreferenceEntry'),
-                leading: const Icon(Icons.sort),
-                title: const Text('视频版本偏好'),
-                subtitle: const Text('多版本资源的排序与默认选用优先级'),
-                trailing: const Icon(
-                  Icons.chevron_right,
-                  size: 18,
-                  color: Colors.white54,
-                ),
-                onTap: () => showVersionPreferenceSheet(context, ref),
-              ),
             ),
           ],
         ),
       ],
     );
+  }
+}
+
+/// 795：外观模式三档——暗色系（默认）/ 亮色系 / 跟随系统。
+class _AppearanceModeRow extends ConsumerWidget {
+  const _AppearanceModeRow({required this.settings});
+
+  final AppSettings settings;
+
+  static String labelOf(String mode) => switch (mode) {
+        'light' => '亮色系',
+        'system' => '跟随系统',
+        _ => '暗色系',
+      };
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    return settingsNavRow(
+      key: const ValueKey('appearanceModeEntry'),
+      context: context,
+      tvMode: settings.tvMode,
+      icon: Icons.brightness_6_outlined,
+      title: '外观模式',
+      subtitle: '当前：${labelOf(settings.appearanceMode)}',
+      onTap: () => _show(context, ref, settings.appearanceMode),
+    );
+  }
+
+  Future<void> _show(
+      BuildContext context, WidgetRef ref, String current) async {
+    final picked = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: Theme.of(context).bottomSheetTheme.backgroundColor,
+      shape: Theme.of(context).bottomSheetTheme.shape,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Padding(
+              padding: EdgeInsets.fromLTRB(16, 16, 16, 8),
+              child: Text('外观模式',
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+            ),
+            for (final mode in const ['dark', 'light', 'system'])
+              ListTile(
+                key: ValueKey('appearanceMode_$mode'),
+                title: Text(labelOf(mode)),
+                trailing: mode == current
+                    ? Icon(Icons.check_rounded,
+                        color: Theme.of(ctx).colorScheme.primary)
+                    : null,
+                onTap: () => Navigator.of(ctx).pop(mode),
+              ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+    if (picked != null) {
+      await ref.read(settingsProvider.notifier).update(appearanceMode: picked);
+    }
   }
 }
 
@@ -135,12 +196,12 @@ class _CategoryColumnsSection extends ConsumerWidget {
             style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
           ),
         ),
-        const Padding(
+        Padding(
           padding: EdgeInsets.fromLTRB(16, 0, 16, 4),
           child: Text(
             '0 = 自动跟随屏幕（TV 默认每行 8 个）；指定后屏幕放不下时'
             '自动压缩为可显示的最大列数',
-            style: TextStyle(fontSize: 12, color: Colors.white60, height: 1.4),
+            style: TextStyle(fontSize: 12, color: HimiText.t62(context), height: 1.5),
           ),
         ),
         Padding(
@@ -152,11 +213,11 @@ class _CategoryColumnsSection extends ConsumerWidget {
                 child: Text(
                   columns == null ? '自动' : '每行 $columns 个',
                   key: const ValueKey('categoryColumnsValue'),
-                  style: const TextStyle(fontSize: 13, color: Colors.white70),
+                  style: TextStyle(fontSize: 13, color: HimiText.secondary(context)),
                 ),
               ),
               Expanded(
-                child: Slider(
+                child: GlassSlider(
                   key: const ValueKey('categoryColumnsSlider'),
                   label: columns == null ? '自动' : '$columns',
                   min: 0,
@@ -175,119 +236,6 @@ class _CategoryColumnsSection extends ConsumerWidget {
           ),
         ),
         const SizedBox(height: 8),
-      ],
-    );
-  }
-}
-
-/// 液态玻璃参数滑杆分组：参数实时写入设置 → glassTuningProvider →
-/// wrap(theme:) 重建，全 App 玻璃即时生效。
-class _GlassTuningSection extends ConsumerWidget {
-  const _GlassTuningSection();
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final tuning = ref.watch(glassTuningProvider);
-    final tvMode = ref.watch(settingsProvider.select((s) => s.tvMode));
-
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              const Text(
-                '玻璃参数',
-                style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
-              ),
-              const Spacer(),
-              TextButton(
-                key: const ValueKey('glassResetDefaults'),
-                onPressed: tuning.isDefault
-                    ? null
-                    : () => ref.read(settingsProvider.notifier).update(
-                          glassBlur: null,
-                          glassThickness: null,
-                          glassEdgeZone: null,
-                          glassSaturation: null,
-                          glassChromatic: null,
-                          glassLightIntensity: null,
-                          glassRefractiveIndex: null,
-                        ),
-                child: const Text('恢复默认', style: TextStyle(fontSize: 13)),
-              ),
-            ],
-          ),
-          const Text(
-            '实时调节磨砂与折射效果，拖动即生效',
-            style: TextStyle(fontSize: 12, color: Colors.white60),
-          ),
-          const SizedBox(height: 4),
-          for (final spec in glassParamSpecs)
-            if ((spec.key != 'glassEdgeZone' ||
-                    glassEdgeZoneVisible(tvMode: tvMode)) &&
-                (spec.key != 'glassRefractiveIndex' ||
-                    glassRefractiveIndexVisible(tvMode: tvMode)))
-              _glassSliderRow(ref, spec, spec.read(tuning)),
-        ],
-      ),
-    );
-  }
-
-  Widget _glassSliderRow(
-    WidgetRef ref,
-    GlassParamSpec spec,
-    double value,
-  ) {
-    return Row(
-      key: ValueKey('glassParam_${spec.key}'),
-      children: [
-        SizedBox(
-          width: 72,
-          child: Text(
-            spec.label,
-            style: const TextStyle(fontSize: 13, color: Colors.white70),
-          ),
-        ),
-        Expanded(
-          child: Slider(
-            key: ValueKey('${spec.key}Slider'),
-            label: value.toStringAsFixed(spec.decimals),
-            min: spec.min,
-            max: spec.max,
-            divisions: spec.divisions,
-            value: value.clamp(spec.min, spec.max),
-            onChanged: (v) => ref.read(settingsProvider.notifier).update(
-                  glassBlur:
-                      spec.key == 'glassBlur' ? v : AppSettings.unsetValue,
-                  glassThickness:
-                      spec.key == 'glassThickness' ? v : AppSettings.unsetValue,
-                  glassEdgeZone:
-                      spec.key == 'glassEdgeZone' ? v : AppSettings.unsetValue,
-                  glassSaturation: spec.key == 'glassSaturation'
-                      ? v
-                      : AppSettings.unsetValue,
-                  glassChromatic:
-                      spec.key == 'glassChromatic' ? v : AppSettings.unsetValue,
-                  glassLightIntensity: spec.key == 'glassLightIntensity'
-                      ? v
-                      : AppSettings.unsetValue,
-                  glassRefractiveIndex: spec.key == 'glassRefractiveIndex'
-                      ? v
-                      : AppSettings.unsetValue,
-                ),
-          ),
-        ),
-        SizedBox(
-          width: 44,
-          child: Text(
-            value.toStringAsFixed(spec.decimals),
-            key: ValueKey('glassValue_${spec.key}'),
-            textAlign: TextAlign.right,
-            style: const TextStyle(fontSize: 12, color: Colors.white70),
-          ),
-        ),
       ],
     );
   }
@@ -324,7 +272,7 @@ class _ThemeColorSectionState extends ConsumerState<_ThemeColorSection> {
     super.initState();
     final stored = ref.read(settingsProvider).themeColor;
     _hsv = HSVColor.fromColor(
-      stored == null ? const Color(0xFF6366F1) : Color(stored),
+      stored == null ? UiTokens.defaultThemeColor : Color(stored),
     );
   }
 
@@ -365,11 +313,11 @@ class _ThemeColorSectionState extends ConsumerState<_ThemeColorSection> {
             style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
           ),
         ),
-        const Padding(
+        Padding(
           padding: EdgeInsets.fromLTRB(16, 0, 16, 12),
           child: Text(
-            '自定义首页与底部导航的背景渐变，「默认」跟随应用底色',
-            style: TextStyle(fontSize: 12, color: Colors.white60, height: 1.4),
+            '自定义首页与底部导航的背景渐变，默认紫色，可自选颜色',
+            style: TextStyle(fontSize: 12, color: HimiText.t62(context), height: 1.5),
           ),
         ),
         Padding(
@@ -380,14 +328,15 @@ class _ThemeColorSectionState extends ConsumerState<_ThemeColorSection> {
             children: [
               _block(
                 key: const ValueKey('themeColorDefault'),
-                color: null,
+                // 755：默认 = 紫色（视觉如实；点击仍存 null 走默认）。
+                color: UiTokens.defaultThemeColor,
                 selected: current == null,
                 onTap: () => ref
                     .read(settingsProvider.notifier)
                     .update(themeColor: null),
-                child: const Text(
+                child: Text(
                   '默认',
-                  style: TextStyle(fontSize: 11, color: Colors.white70),
+                  style: TextStyle(fontSize: 11, color: HimiText.secondary(context)),
                 ),
               ),
               for (var i = 0; i < _presets.length; i++)
@@ -408,26 +357,25 @@ class _ThemeColorSectionState extends ConsumerState<_ThemeColorSection> {
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16),
           child: ClipRRect(
-            borderRadius: BorderRadius.circular(12),
+            borderRadius: BorderRadius.circular(UiTokens.radiusMd),
             child: SizedBox(
               height: 44,
               width: double.infinity,
               child: DecoratedBox(
                 key: const ValueKey('themeColorPreview'),
                 decoration: BoxDecoration(
-                  gradient: PosterPalette.pageGradient(
-                    current == null
-                        ? null
-                        : PosterPalette.darkenForPage(Color(current)),
-                    base,
-                  ),
+                  // 698 N46：预览 = 平色底 + 主题色轻混（背景已走海报
+                  // 底部色场，此处仅示意主题色点缀观感）。
+                  color: current == null
+                      ? base
+                      : Color.lerp(base, Color(current), 0.22),
                 ),
                 child: Center(
                   child: Text(
-                    current == null ? '默认底色' : '预览',
-                    style: const TextStyle(
+                    current == null ? '默认紫色' : '预览',
+                    style: TextStyle(
                       fontSize: 12,
-                      color: Colors.white70,
+                      color: HimiText.secondary(context),
                       fontWeight: FontWeight.w600,
                     ),
                   ),
@@ -475,22 +423,22 @@ class _ThemeColorSectionState extends ConsumerState<_ThemeColorSection> {
   }) {
     return InkWell(
       key: key,
-      borderRadius: BorderRadius.circular(12),
+      borderRadius: BorderRadius.circular(UiTokens.radiusMd),
       onTap: onTap,
       child: Container(
         width: 40,
         height: 40,
         decoration: BoxDecoration(
-          color: color ?? Colors.white12,
-          borderRadius: BorderRadius.circular(12),
+          color: color ?? HimiColors.of(context).inputFill,
+          borderRadius: BorderRadius.circular(UiTokens.radiusMd),
           border: Border.all(
-            color: selected ? Colors.white : Colors.white24,
+            color: selected ? HimiText.primary(context) : HimiText.t24(context),
             width: selected ? 2.5 : 1,
           ),
         ),
         child: child ??
             (selected
-                ? const Icon(Icons.check, size: 18, color: Colors.white)
+                ? Icon(Icons.check, size: 18, color: HimiText.primary(context))
                 : null),
       ),
     );
@@ -512,11 +460,11 @@ class _ThemeColorSectionState extends ConsumerState<_ThemeColorSection> {
             width: 36,
             child: Text(
               label,
-              style: const TextStyle(fontSize: 13, color: Colors.white70),
+              style: TextStyle(fontSize: 13, color: HimiText.secondary(context)),
             ),
           ),
           Expanded(
-            child: Slider(
+            child: GlassSlider(
               key: sliderKey,
               value: value.clamp(min, max),
               min: min,
@@ -553,11 +501,11 @@ class _AppIconSection extends ConsumerWidget {
             style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
           ),
         ),
-        const Padding(
+        Padding(
           padding: EdgeInsets.fromLTRB(16, 0, 16, 8),
           child: Text(
             '选择桌面图标外观（Android 首次切换会重启应用，之后切换会刷新界面；若桌面仍未刷新，可重启手机或清除桌面启动器缓存。iOS 会弹系统提示）',
-            style: TextStyle(fontSize: 12, color: Colors.white60, height: 1.4),
+            style: TextStyle(fontSize: 12, color: HimiText.t62(context), height: 1.5),
           ),
         ),
         Padding(
@@ -631,14 +579,14 @@ class _AppIconTile extends StatelessWidget {
                   width: _size,
                   height: _size,
                   decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(16),
+                    borderRadius: BorderRadius.circular(UiTokens.radiusMd),
                     border: Border.all(
-                      color: selected ? accent : Colors.white24,
+                      color: selected ? accent : HimiText.t24(context),
                       width: selected ? 2 : 1,
                     ),
                   ),
                   child: ClipRRect(
-                    borderRadius: BorderRadius.circular(15),
+                    borderRadius: BorderRadius.circular(UiTokens.radiusMd),
                     // 681：按显示尺寸（_size=64）解码
                     child: assetImage(
                       context,
@@ -659,8 +607,8 @@ class _AppIconTile extends StatelessWidget {
                         color: accent,
                         shape: BoxShape.circle,
                       ),
-                      child: const Icon(Icons.check,
-                          size: 12, color: Colors.white),
+                      child: Icon(Icons.check,
+                          size: 12, color: HimiText.primary(context)),
                     ),
                   ),
               ],
@@ -670,7 +618,7 @@ class _AppIconTile extends StatelessWidget {
               option.label,
               style: TextStyle(
                 fontSize: 12,
-                color: selected ? accent : Colors.white70,
+                color: selected ? accent : HimiText.secondary(context),
                 fontWeight: selected ? FontWeight.bold : FontWeight.normal,
               ),
             ),
@@ -679,4 +627,45 @@ class _AppIconTile extends StatelessWidget {
       ),
     );
   }
+}
+
+
+/// 「导航栏样式」选择弹层（698 N15-E）：注册表枚举单选，选中即生效。
+
+_showNavBarStyleSheet(BuildContext context, WidgetRef ref) {
+  showModalBottomSheet<void>(
+    context: context,
+    builder: (sheetContext) => SafeArea(
+      child: Consumer(
+        builder: (context, ref, _) {
+          final current = NavBarStyle.parse(
+            ref.watch(settingsProvider.select((s) => s.navBarStyle)),
+          );
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (final style in NavBarStyle.values)
+                RadioListTile<NavBarStyle>(
+                  value: style,
+                  groupValue: current,
+                  title: Text(style.label),
+                  subtitle: Text(switch (style) {
+                    NavBarStyle.glassCapsule => '液滴安静跟随，可拖动切换标签',
+                    NavBarStyle.fluidGlass => '弹簧过冲 + 液滴拉伸 + 图标弹跳（液态玻璃开关控制双形态）',
+                    NavBarStyle.squircle => '悬浮方块跳槽弹滑 + 图标接力 + 标签胶囊（视频动效）',
+                  }),
+                  onChanged: (v) {
+                    if (v == null) return;
+                    ref
+                        .read(settingsProvider.notifier)
+                        .update(navBarStyle: v.name);
+                    Navigator.of(sheetContext).pop();
+                  },
+                ),
+            ],
+          );
+        },
+      ),
+    ),
+  );
 }

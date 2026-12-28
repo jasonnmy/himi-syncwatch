@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:himi_syncwatch/models/app_settings.dart';
@@ -10,12 +11,12 @@ import 'package:himi_syncwatch/models/emby_server_config.dart';
 import 'package:himi_syncwatch/models/media_counts.dart';
 import 'package:himi_syncwatch/models/media_item.dart';
 import 'package:himi_syncwatch/providers/emby_provider.dart';
+import 'package:himi_syncwatch/providers/hero_ratings_provider.dart';
 import 'package:himi_syncwatch/providers/playback_report_provider.dart';
 import 'package:himi_syncwatch/providers/settings_provider.dart';
 import 'package:himi_syncwatch/screens/home/home_screen.dart';
 import 'package:himi_syncwatch/screens/home/tmdb_home_view.dart';
 import 'package:himi_syncwatch/services/emby_service.dart';
-import 'package:himi_syncwatch/services/poster_palette.dart';
 import 'package:himi_syncwatch/utils/gallery_picker.dart';
 import 'package:himi_syncwatch/widgets/emby_image.dart';
 import 'package:himi_syncwatch/widgets/glass/glass_container.dart';
@@ -23,6 +24,7 @@ import 'package:himi_syncwatch/widgets/home_hero_carousel.dart';
 import 'package:himi_syncwatch/widgets/tv/tv_focusable.dart';
 
 import '../helpers/test_fakes.dart';
+import '../helpers/tintable_finder.dart';
 
 Map<String, dynamic> _sessionJson({
   required String id,
@@ -56,6 +58,7 @@ Future<ProviderContainer> _pumpScreen(
       embyAuthServiceProvider
           .overrideWith((ref) => auth ?? FakeEmbyAuthService()),
       embyServiceProvider.overrideWith((ref) => emby ?? FakeEmbyService()),
+      heroRatingsServiceProvider.overrideWithValue(fakeHeroRatingsService()),
       if (serviceFactory != null)
         embyServiceFactoryProvider.overrideWithValue(serviceFactory),
     ],
@@ -70,22 +73,29 @@ Future<ProviderContainer> _pumpScreen(
       ),
     ),
   );
-  await tester.pumpAndSettle();
-  return container;
+    await tester.pumpAndSettle();
+  // 698 N43：统一消化 hero tone 提取的 2.5s 超时 Timer（fakeAsync pending
+  // 断言防护）。
+  await tester.pump(const Duration(milliseconds: 2600)); return container;
 }
 
-LinearGradient _bgGradient(WidgetTester tester) {
+BoxDecoration _bgDecoration(WidgetTester tester) {
   final container =
       tester.widget<AnimatedContainer>(find.byKey(const Key('homeBackground')));
-  final decoration = container.decoration! as BoxDecoration;
-  return decoration.gradient! as LinearGradient;
+  return container.decoration! as BoxDecoration;
 }
 
 /// 包裹指定图标的玻璃容器（椭圆胶囊）。
-Finder _capsuleOf(IconData icon) => find.ancestor(
-      of: find.byIcon(icon),
-      matching: find.byType(GlassContainer),
-    );
+/// 705：图标换自绘 PNG 后 Material Icon / TintableIcon 双模定位。
+Finder _capsuleOf(IconData icon) {
+  final target = find.byIcon(icon).evaluate().isNotEmpty
+      ? find.byIcon(icon)
+      : findTintableIcon(icon);
+  return find.ancestor(
+    of: target,
+    matching: find.byType(GlassContainer),
+  );
+}
 
 /// 手工构造可被 `RoomCode.decode` 解析的合法房间码（不依赖 token 生成）。
 String _validRoomCode() => 'HIMI:${base64Url.encode(utf8.encode(jsonEncode({
@@ -155,12 +165,12 @@ LibraryFolder _lib(String id, String name) => LibraryFolder(
     );
 
 void main() {
-  testWidgets('无服务器时显示引导到 Emby 服务器标签的空态', (tester) async {
+  testWidgets('无服务器时显示引导到资源标签的空态', (tester) async {
     await _pumpScreen(tester);
 
     expect(find.text('暂无服务器'), findsOneWidget);
     expect(
-      find.text('请到「Emby」标签添加 Emby 服务器'),
+      find.text('请到「资源」标签添加服务器'),
       findsOneWidget,
     );
   });
@@ -313,7 +323,7 @@ void main() {
     expect(container.read(embyConfigProvider)?.serverName, '家庭NAS');
     expect(find.byType(RefreshIndicator), findsOneWidget);
     expect(find.text('重试'), findsNothing);
-    expect(find.byIcon(Icons.search), findsOneWidget);
+    expect(findTintableIcon(Icons.search), findsOneWidget);
   });
 
   testWidgets('TMDB 首页启动时不预加载 Emby 媒体', (tester) async {
@@ -986,6 +996,47 @@ void main() {
     expect(find.text('动画电影'), findsWidgets);
   });
 
+  testWidgets('栏序（698）：「继续观看」在「媒体库」上方', (tester) async {
+    final auth = FakeEmbyAuthService(
+      serverIds: ['s1'],
+      sessions: {
+        's1': _sessionJson(id: 'srv_a', serverId: 's1', serverUrl: 'https://a'),
+      },
+    );
+    final emby = FakeEmbyService(
+      libraries: const [
+        LibraryFolder(
+          id: 'lb1',
+          name: '动画电影',
+          collectionType: 'movies',
+          posterUrl: '',
+        ),
+      ],
+      items: [MediaItem(id: 'm1', name: '影片1', type: 'Movie')],
+      resumeItems: [
+        MediaItem(
+          id: 'r1',
+          name: '续播电影',
+          type: 'Movie',
+          playbackPositionMs: 169000,
+          playedPercentage: 20,
+        ),
+      ],
+    );
+    await _pumpScreen(tester, auth: auth, emby: emby);
+
+    expect(find.text('继续观看'), findsOneWidget);
+    expect(find.text('媒体库'), findsOneWidget);
+
+    final resumeTop = tester.getTopLeft(find.text('继续观看'));
+    final libraryTop = tester.getTopLeft(find.text('媒体库'));
+    expect(
+      resumeTop.dy,
+      lessThan(libraryTop.dy),
+      reason: '698 用户拍板：继续观看栏移到媒体库行上面',
+    );
+  });
+
   testWidgets('TV 焦点框不被裁：首页横条列表全部 Clip.none', (tester) async {
     final auth = FakeEmbyAuthService(
       serverIds: ['s1'],
@@ -1155,35 +1206,36 @@ void main() {
     );
   });
 
-  testWidgets('首页背景为三段渐变容器（默认=应用底色同色三段）', (tester) async {
+  testWidgets('首页背景透明（N44：海报氛围 wash 透出，同源零分割）', (tester) async {
     final container = await _pumpScreen(tester);
 
     final bg = find.byKey(const Key('homeBackground'));
     expect(bg, findsOneWidget);
     expect(container.read(settingsProvider).themeColor, isNull);
 
-    final gradient = _bgGradient(tester);
-    expect(gradient.colors, hasLength(3));
-    expect(
-      gradient.colors.toSet(),
-      {ThemeData.light().scaffoldBackgroundColor},
-    );
+    final deco = _bgDecoration(tester);
+    // N44：页面背景透明——main_shell PosterBackdrop 全屏海报 wash 透出
+    //（首页与轮播同源，交界零分割）。
+    expect(deco.color, Colors.transparent, reason: 'N44 页面背景透明透出 wash');
+    expect(deco.gradient, isNull, reason: 'N44 页面不再自渲染渐变');
   });
 
-  testWidgets('主题色写入后首页背景变为压暗主题色渐变', (tester) async {
-    await _pumpScreen(
+  testWidgets('主题色写入后首页背景透明无强染（N44）', (
       tester,
-      settings: const AppSettings(themeColor: 0xFF6366F1),
-    );
-
-    final gradient = _bgGradient(tester);
-    expect(gradient.colors, hasLength(3));
-    expect(
-      gradient.colors.first,
-      PosterPalette.darkenForPage(const Color(0xFF6366F1)),
-    );
-    expect(gradient.colors.toSet().length, 3);
-  });
+    ) async {
+      await _pumpScreen(
+        tester,
+        settings: const AppSettings(
+            homeCarousel: false, themeColor: 0xFF6750A4),
+      );
+      await tester.pump();
+      final container = tester.widget<AnimatedContainer>(
+          find.byKey(const Key('homeBackground')));
+      final deco = container.decoration as BoxDecoration;
+      // N44：页面背景透明（海报 wash 透出）；主题色不染背景。
+      expect(deco.color, Colors.transparent, reason: 'N44 透明透出 wash');
+      expect(deco.gradient, isNull, reason: '主题色不染背景（无自渲染渐变）');
+    });
 
   testWidgets('首页轮播开启：渲染英雄轮播 + 虚化海报背景，fields 请求 BackdropImageTags',
       (tester) async {
@@ -1200,14 +1252,14 @@ void main() {
           id: 'm1',
           name: '影片1',
           type: 'Movie',
-          backdropWideUrl: 'https://a/1-backdrop.jpg?maxWidth=1600&quality=90',
+          posterUrl: 'https://a/Items/m1/Images/Primary?maxHeight=400&tag=p',
           backdropUrl: 'https://a/1s.jpg',
         ),
         MediaItem(
           id: 'm2',
           name: '影片2',
           type: 'Movie',
-          backdropWideUrl: 'https://a/2-backdrop.jpg?maxWidth=1600&quality=90',
+          posterUrl: 'https://a/Items/m2/Images/Primary?maxHeight=400&tag=p',
           backdropUrl: 'https://a/2s.jpg',
         ),
       ],
@@ -1226,21 +1278,27 @@ void main() {
     expect(
       carousel.items.every(
         (item) =>
-            item.imageUrl!.contains('maxWidth=1600') &&
-            item.imageUrl!.contains('quality=90'),
+            item.imageUrl!.contains('maxHeight=400') &&
+            item.imageUrl!.contains('Primary'),
       ),
       isTrue,
-      reason: '顶部轮播使用服务器 1600 宽/质量 90 背景',
+      reason: '698 N1：顶部轮播使用电影封面（Primary 海报）',
     );
-    expect(find.byKey(const Key('homeAmbientImage')), findsOneWidget,
-        reason: '轮播开启时首页背景改为虚化海报');
-    expect(find.byKey(const Key('homeAmbientSeamLayer')), findsOneWidget,
-        reason: 'v1.2.16 接缝对齐层：与清晰轮播图同裁切 + 镜像延伸，消除分割感');
-    expect(find.byKey(const Key('homeAmbientSeamImage')), findsOneWidget);
+    // 698 N70：blur 氛围层删（黑块根治）——超大光域云雾光场接管。
+    expect(find.byKey(const Key('homeAmbientImage')), findsNothing,
+        reason: 'N70 blur 层删（云雾光场接管）');
+    expect(find.byKey(const Key('homeAmbientSeamLayer')), findsNothing);
     expect(emby.lastGetItemsFields, contains('BackdropImageTags'));
+
+    // 698 N43：消化 hero tone 提取的 2.5s 超时 Timer（fakeAsync pending
+    // 断言）——真实网络/解码在测试环境不返回，timeout 驱动后自然完成。
+    // 698 N48：轮播切页/预取链各挂 2.5s timeout——大泵一次消化所有
+    // pending timer（任何已创建的 timeout 在 10s 内必到期）。
+    await tester.pump(const Duration(seconds: 10));
+    await tester.pump();
   });
 
-  testWidgets('首页轮播关闭：无英雄轮播，仅主题渐变背景', (tester) async {
+  testWidgets('729：TV 模式首页也渲染轮播（宽屏 wide）', (tester) async {
     final auth = FakeEmbyAuthService(
       serverIds: ['s1'],
       sessions: {
@@ -1254,7 +1312,52 @@ void main() {
           id: 'm1',
           name: '影片1',
           type: 'Movie',
-          backdropWideUrl: 'https://a/1-backdrop.jpg?maxWidth=1600&quality=90',
+          posterUrl: 'https://a/Items/m1/Images/Primary?maxHeight=400&tag=p',
+          backdropUrl: 'https://a/1s.jpg',
+        ),
+        MediaItem(
+          id: 'm2',
+          name: '影片2',
+          type: 'Movie',
+          posterUrl: 'https://a/Items/m2/Images/Primary?maxHeight=400&tag=p',
+          backdropUrl: 'https://a/2s.jpg',
+        ),
+      ],
+    );
+    await _pumpScreen(
+      tester,
+      auth: auth,
+      emby: emby,
+      settings: const AppSettings(tvMode: true, homeCarousel: true),
+    );
+
+    final carousel =
+        tester.widget<HomeHeroCarousel>(find.byType(HomeHeroCarousel));
+    expect(carousel.items, isNotEmpty, reason: '729：TV 首页应有轮播候选');
+    expect(carousel.wide, isTrue, reason: '729：TV 走宽屏 16:9 分支');
+    expect(carousel.lean, isTrue, reason: '729：TV 稳妥轻量（无逐帧视差）');
+    expect(carousel.interval, const Duration(seconds: 8),
+        reason: '729：TV 轮播 8s 切换');
+
+    await tester.pump(const Duration(seconds: 10));
+    await tester.pump();
+  });
+
+  testWidgets('首页轮播关闭：无英雄轮播，背景透明透 wash', (tester) async {
+    final auth = FakeEmbyAuthService(
+      serverIds: ['s1'],
+      sessions: {
+        's1': _sessionJson(id: 'srv_a', serverId: 's1', serverUrl: 'https://a'),
+      },
+    );
+    final emby = FakeEmbyService(
+      libraries: [_lib('lib1', '电影库')],
+      items: [
+        MediaItem(
+          id: 'm1',
+          name: '影片1',
+          type: 'Movie',
+          posterUrl: 'https://a/Items/m1/Images/Primary?maxHeight=400&tag=p',
         ),
       ],
     );
@@ -1264,6 +1367,10 @@ void main() {
     expect(find.byKey(const Key('homeAmbientImage')), findsNothing);
     expect(find.byKey(const Key('homeAmbientSeamLayer')), findsNothing);
     expect(find.byKey(const Key('homeBackground')), findsOneWidget);
+
+    // 698 N43：消化 hero tone 提取的 2.5s 超时 Timer（fakeAsync pending
+    // 断言）——真实网络/解码在测试环境不返回，timeout 驱动后自然完成。
+    await tester.pump(const Duration(milliseconds: 2600));
   });
 
   test('轮播接缝对齐层渐隐：接缝(0.5)前全不透明，镜像段渐隐到透明', () {
@@ -1275,7 +1382,7 @@ void main() {
     expect(g.colors[3], Colors.transparent);
   });
 
-  testWidgets('首页轮播满 5 秒自动切到下一页', (tester) async {
+  testWidgets('首页轮播满 8 秒自动切到下一页（792 全平台 8s）', (tester) async {
     final auth = FakeEmbyAuthService(
       serverIds: ['s1'],
       sessions: {
@@ -1289,19 +1396,19 @@ void main() {
           id: 'm1',
           name: '影片1',
           type: 'Movie',
-          backdropWideUrl: 'https://a/1-backdrop.jpg?maxWidth=1600&quality=90',
+          posterUrl: 'https://a/Items/m1/Images/Primary?maxHeight=400&tag=p',
         ),
         MediaItem(
           id: 'm2',
           name: '影片2',
           type: 'Movie',
-          backdropWideUrl: 'https://a/2-backdrop.jpg?maxWidth=1600&quality=90',
+          posterUrl: 'https://a/Items/m2/Images/Primary?maxHeight=400&tag=p',
         ),
         MediaItem(
           id: 'm3',
           name: '影片3',
           type: 'Movie',
-          backdropWideUrl: 'https://a/3-backdrop.jpg?maxWidth=1600&quality=90',
+          posterUrl: 'https://a/Items/m3/Images/Primary?maxHeight=400&tag=p',
         ),
       ],
     );
@@ -1312,17 +1419,30 @@ void main() {
       settings: const AppSettings(homeCarousel: true),
     );
 
+    // 792：非 TV（默认手机/桌面）也是 8s——全平台统一，不再 5s。
+    final carousel =
+        tester.widget<HomeHeroCarousel>(find.byType(HomeHeroCarousel));
+    expect(carousel.interval, const Duration(seconds: 8),
+        reason: '792：非 TV 轮播也统一 8s');
+
     PageController controller() =>
         tester.widget<PageView>(find.byType(PageView)).controller!;
-    expect(controller().page, 0);
+    // 786：_pumpScreen 会推进 2.6s（tone 提取消化），这里以「再等 8s 后
+    // 页码前进」为断言（切页定时器按间隔递增，起点不固定为 0）。
+    // 792：间隔 5s → 8s（全平台统一），泵时长同步放大。
+    final before = controller().page!.round();
 
-    await tester.pump(const Duration(seconds: 5));
+    await tester.pump(const Duration(seconds: 8));
     await tester.pump(const Duration(milliseconds: 500));
-    expect(controller().page, 1, reason: '5 秒后应自动切到第 2 页');
+    expect(controller().page, isNot(before.toDouble()),
+        reason: '满间隔应自动切到下一页');
 
     // 收尾：等下一轮定时器走完并停掉（widget 销毁时 cancel）
-    await tester.pump(const Duration(seconds: 5));
+    await tester.pump(const Duration(seconds: 8));
     await tester.pump(const Duration(milliseconds: 500));
+
+    // 698 N43：切页触发 tone 提取 → 消化其超时 Timer。
+    await tester.pump(const Duration(milliseconds: 2600));
   });
 
   testWidgets('底部统计面板：计数成功时渲染在分类行之后', (tester) async {
@@ -1396,5 +1516,174 @@ void main() {
     expect(find.text('电影'), findsNothing);
     // 内容不受统计失败影响
     expect(find.byKey(const ValueKey('posterCard_m1')), findsOneWidget);
+  });
+
+  group('751 P7′：飞牛库封面横条拼贴（官方 TB 语义）', () {
+    FakeEmbyAuthService _auth() => FakeEmbyAuthService(
+          serverIds: ['s1'],
+          sessions: {
+            's1': _sessionJson(id: 'srv_a', serverId: 's1', serverUrl: 'https://a'),
+          },
+        );
+
+    LibraryFolder _libWith(List<String> urls) => LibraryFolder(
+          id: 'lib1',
+          name: '动画电影',
+          collectionType: 'movie',
+          posterUrl: urls.isNotEmpty ? urls.first : '',
+          posterUrls: urls,
+        );
+
+    Future<void> _pumpLib(WidgetTester tester, List<String> urls) async {
+      await _pumpScreen(
+        tester,
+        auth: _auth(),
+        emby: FakeEmbyService(
+          libraries: [_libWith(urls)],
+          items: [MediaItem(id: 'm1', name: '影片1', type: 'Movie')],
+        ),
+      );
+    }
+
+    testWidgets('3 张 → 3 条横拼（卡片内 3 个图元）', (tester) async {
+      await _pumpLib(tester, ['u0', 'u1', 'u2']);
+
+      final card = find.byKey(const ValueKey('libraryCard_lib1'));
+      expect(card, findsOneWidget);
+      expect(
+        find.descendant(of: card, matching: find.byType(EmbyImage)),
+        findsNWidgets(3),
+      );
+    });
+
+    testWidgets('2 张 → 2 条均分（不再 2×2 补位）', (tester) async {
+      await _pumpLib(tester, ['u0', 'u1']);
+
+      final card = find.byKey(const ValueKey('libraryCard_lib1'));
+      expect(
+        find.descendant(of: card, matching: find.byType(EmbyImage)),
+        findsNWidgets(2),
+      );
+    });
+
+    testWidgets('1 张（Single/去重后单图）→ 单图铺满', (tester) async {
+      await _pumpLib(tester, ['u0']);
+
+      final card = find.byKey(const ValueKey('libraryCard_lib1'));
+      expect(
+        find.descendant(of: card, matching: find.byType(EmbyImage)),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('752 长按库卡片 →「自定义封面」菜单入口', (tester) async {
+      await _pumpLib(tester, ['u0', 'u1', 'u2']);
+
+      await tester.longPress(find.byKey(const ValueKey('libraryCard_lib1')));
+      await tester.pumpAndSettle();
+
+      expect(find.text('自定义封面'), findsOneWidget);
+    });
+  });
+
+  group('755 TV 轮播焦点（可达 / 换页 / 回正）', () {
+    testWidgets('TV：轮播可聚焦，左右键换页，聚焦页面回正', (tester) async {
+      await _pumpScreen(
+        tester,
+        auth: FakeEmbyAuthService(
+          serverIds: ['s1'],
+          sessions: {
+            's1':
+                _sessionJson(id: 'srv_a', serverId: 's1', serverUrl: 'https://a'),
+          },
+        ),
+        settings: const AppSettings(tvMode: true),
+        emby: FakeEmbyService(
+          libraries: [_lib('lib1', '电影')],
+          items: [
+            for (var i = 0; i < 5; i++)
+              // 790：TV/桌面宽图池只认 Backdrop（测试环境跳过探测）。
+              MediaItem(
+                id: 'h$i',
+                name: '片$i',
+                type: 'Movie',
+                posterUrl: 'http://127.0.0.1:1/Items/h$i/Images/Primary?tag=t',
+                backdropUrl:
+                    'http://127.0.0.1:1/Items/h$i/Images/Backdrop?tag=b',
+              ),
+          ],
+        ),
+      );
+
+      final heroFinder = find.byKey(const ValueKey('heroCarouselFocus'));
+      expect(heroFinder, findsOneWidget, reason: 'TV 轮播可聚焦');
+      expect(find.byType(HomeHeroCarousel), findsOneWidget);
+
+      // 模拟页面滚到下方（取竖向 ListView 的 Scrollable）。
+      final states = find
+          .descendant(
+              of: find.byType(Scaffold), matching: find.byType(Scrollable))
+          .evaluate()
+          .map((e) => e.widget is Scrollable
+              ? (e as StatefulElement).state as ScrollableState
+              : null)
+          .whereType<ScrollableState>()
+          .where((st) => st.position.axis == Axis.vertical)
+          .toList();
+      final pos = states.first.position;
+      pos.jumpTo(200.0);
+      await tester.pump();
+      expect(pos.pixels, greaterThan(50), reason: '先滚离顶部');
+
+      // 聚焦轮播 → 页面回正（P3）。
+      final focusNode = tester
+          .widget<Focus>(find
+              .descendant(of: heroFinder, matching: find.byType(Focus))
+              .first)
+          .focusNode!;
+      focusNode.requestFocus();
+      await tester.pump();
+      // Ticker 首帧 elapsed=0：分两帧推进 300ms 回正动画。
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(pos.pixels, lessThan(2), reason: '聚焦后回到顶部，完整轮播可见');
+
+      // 左右键换页（P2）。
+      final ctrl =
+          tester.widget<HomeHeroCarousel>(find.byType(HomeHeroCarousel)).controller;
+      final before = ctrl.page ?? 0;
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump(const Duration(milliseconds: 150));
+      await tester.pump(const Duration(milliseconds: 250));
+      final after = ctrl.page ?? 0;
+      expect(after, greaterThan(before + 0.5), reason: '右键切下一张');
+    });
+
+    testWidgets('非 TV：轮播不加焦点包裹（触屏原交互）', (tester) async {
+      await _pumpScreen(
+        tester,
+        settings: const AppSettings(homeCarousel: true),
+        auth: FakeEmbyAuthService(
+          serverIds: ['s1'],
+          sessions: {
+            's1':
+                _sessionJson(id: 'srv_a', serverId: 's1', serverUrl: 'https://a'),
+          },
+        ),
+        emby: FakeEmbyService(
+          libraries: [_lib('lib1', '电影')],
+          items: [
+            MediaItem(
+              id: 'h0',
+              name: '片',
+              type: 'Movie',
+              posterUrl: 'http://127.0.0.1:1/Items/h0/Images/Primary?tag=t',
+            ),
+          ],
+        ),
+      );
+      expect(find.byKey(const ValueKey('heroCarouselFocus')), findsNothing);
+      expect(find.byType(HomeHeroCarousel), findsOneWidget);
+    });
   });
 }

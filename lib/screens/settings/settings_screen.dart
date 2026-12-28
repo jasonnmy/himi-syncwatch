@@ -1,10 +1,14 @@
 import 'package:flutter/material.dart';
+import 'package:himi_syncwatch/screens/shell/desktop_shell.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:himi_syncwatch/core/ui_tokens.dart';
 import 'package:himi_syncwatch/providers/settings_provider.dart';
 import 'package:himi_syncwatch/screens/settings/settings_common.dart';
 import 'package:himi_syncwatch/widgets/glass/glass_config.dart';
 import 'package:himi_syncwatch/widgets/glass/glass_container.dart';
+import 'package:himi_syncwatch/core/himi_colors.dart';
+import 'package:himi_syncwatch/core/himi_text.dart';
 
 /// 设置主页（690 方案）：**六个分类玻璃卡片**。
 ///
@@ -24,6 +28,10 @@ import 'package:himi_syncwatch/widgets/glass/glass_container.dart';
 class SettingsScreen extends ConsumerWidget {
   const SettingsScreen({super.key});
 
+  /// 722：非 TV 顶栏总高（设置 + SETTINGS 两段）单一真相源——
+  /// AppBar 与 body 避让共用，根治重叠。HIMI 行已按拍板去掉。
+  static const double topBarHeight = 70;
+
   /// 分类定义（key 保持向后兼容，测试依赖）。
   static const _categories = <_CategorySpec>[
     _CategorySpec(
@@ -35,14 +43,14 @@ class SettingsScreen extends ConsumerWidget {
     ),
     _CategorySpec(
       keyName: 'settingsCategoryPlayer',
-      icon: Icons.play_circle_outline,
+      icon: Icons.play_circle_outlined,
       title: '播放器',
       subtitle: '引擎设置、片头片尾、网速、弹幕',
       route: '/settings/player',
     ),
     _CategorySpec(
       keyName: 'settingsCategoryGeneral',
-      icon: Icons.tune,
+      icon: Icons.tune_outlined,
       title: '通用',
       subtitle: 'TV 模式、同步到 TV、顶栏时间、导出日志',
       route: '/settings/general',
@@ -64,28 +72,52 @@ class SettingsScreen extends ConsumerWidget {
     ),
     _CategorySpec(
       keyName: 'settingsCategoryAbout',
-      icon: Icons.info_outline,
+      icon: Icons.info_outlined,
       title: '关于',
       subtitle: '版本信息、检查更新',
       route: '/settings/about',
     ),
   ];
 
+  /// 698 N72：设置子页 push——防重入（静态进行中标记）+ 崩溃兜底
+  ///（Bad state 竞态捕获，防 Windows 闪退）。
+  static bool _pushingCategory = false;
+
+  static void _pushCategory(BuildContext context, String route) {
+    if (_pushingCategory || !context.mounted) return;
+    _pushingCategory = true;
+    // 698 N73：防连点（微任务清——不卡跨测试）；push 同步执行
+    //（中途态已由 _goBranch popUntil 微任务让位根治，无需帧延后）。
+    Future.microtask(() => _pushingCategory = false);
+    try {
+      context.push(route);
+    } catch (e) {
+      // 698 N72：竞态异常兜底（不传播引擎）。
+      debugPrint('N73 设置 push 竞态兜底: $e');
+    }
+  }
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final tvMode = ref.watch(settingsProvider.select((s) => s.tvMode));
+    // 721：HIMI / SETTINGS 副题字色跟随主题色（拍板）。
+    final accent = UiTokens.navAccent(
+        ref.watch(settingsProvider.select((s) => s.themeColor)));
 
     return Scaffold(
       key: const ValueKey('settingsPage'),
       backgroundColor: Colors.transparent,
       extendBodyBehindAppBar: true,
       appBar: AppBar(
-        title: const Text('设置'),
+        title: tvMode ? const Text('设置') : _SettingsHeader(accent: accent),
+        centerTitle: !tvMode,
+        toolbarHeight: tvMode ? kToolbarHeight : SettingsScreen.topBarHeight,
         backgroundColor: Colors.transparent,
         elevation: 0,
         flexibleSpace: const GlassBackdrop(),
       ),
-      body: LayoutBuilder(
+      body: DesktopSafeBody(
+        child: LayoutBuilder(
         builder: (context, constraints) {
           // 690：响应式列数——手机 1 / 平板 2 / 宽屏 3。
           final width = constraints.maxWidth;
@@ -103,7 +135,9 @@ class SettingsScreen extends ConsumerWidget {
           return ListView.builder(
             padding: EdgeInsets.fromLTRB(
               pad,
-              GlassConfig.topInsetOf(context) + 8,
+              tvMode
+                  ? GlassConfig.topInsetOf(context) + 8
+                  : GlassConfig.bodyTopInsetOf(context),
               pad,
               GlassConfig.bottomReserveOf(context),
             ),
@@ -124,8 +158,14 @@ class SettingsScreen extends ConsumerWidget {
                             title: _categories[row * columns + c].title,
                             subtitle: _categories[row * columns + c].subtitle,
                             tvMode: tvMode,
-                            onTap: () => context.push(
-                                _categories[row * columns + c].route),
+                            onTap: () {
+                              // 698 N73：分支切换进行中忽略点击（epoch
+                              // 未稳不 push——中途态跳错根治）。
+                              if (context.mounted) {
+                                _pushCategory(
+                                    context, _categories[row * columns + c].route);
+                              }
+                            },
                           ),
                         )
                       else
@@ -138,7 +178,67 @@ class SettingsScreen extends ConsumerWidget {
             },
           );
         },
-      ),
+      )),
+    );
+  }
+}
+
+/// 722 设置页顶栏（非 TV）：两段式居中——「设置」（白）/「— SETTINGS —」
+/// （主题色 + 两侧细线）。HIMI 行按拍板去掉；副题字色跟随主题色。
+class _SettingsHeader extends StatelessWidget {
+  const _SettingsHeader({required this.accent});
+
+  final Color accent;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          '设置',
+          style: TextStyle(
+            fontSize: 22,
+            fontWeight: FontWeight.bold,
+            letterSpacing: 3,
+            color: HimiText.primary(context),
+            height: 1.2,
+          ),
+        ),
+        const SizedBox(height: 6),
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SizedBox(
+              width: 56,
+              height: 1,
+              child: ColoredBox(
+                    color: HimiColors.of(context).isDark
+                        ? Colors.white30
+                        : HimiColors.of(context).border),
+            ),
+            const SizedBox(width: 10),
+            Text(
+              'SETTINGS',
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+                letterSpacing: 3.5,
+                color: accent,
+              ),
+            ),
+            const SizedBox(width: 10),
+            SizedBox(
+              width: 56,
+              height: 1,
+              child: ColoredBox(
+                    color: HimiColors.of(context).isDark
+                        ? Colors.white30
+                        : HimiColors.of(context).border),
+            ),
+          ],
+        ),
+      ],
     );
   }
 }

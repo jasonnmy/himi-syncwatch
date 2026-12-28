@@ -11,6 +11,7 @@ import 'package:himi_syncwatch/widgets/glass/glass_config.dart';
 import 'package:liquid_glass_widgets/liquid_glass_widgets.dart' as lg;
 
 import '../helpers/test_fakes.dart';
+import 'package:himi_syncwatch/core/himi_colors.dart';
 
 Widget _wrap(Widget child, AppSettings settings) {
   return ProviderScope(
@@ -18,6 +19,7 @@ Widget _wrap(Widget child, AppSettings settings) {
       settingsProvider.overrideWith((ref) => FakeSettingsNotifier(settings)),
     ],
     child: MaterialApp(
+      theme: ThemeData(brightness: Brightness.dark),
       home: Scaffold(body: Center(child: child)),
     ),
   );
@@ -25,7 +27,7 @@ Widget _wrap(Widget child, AppSettings settings) {
 
 void main() {
   group('GlassContainer', () {
-    testWidgets('开启玻璃时渲染包折射玻璃底与子组件', (tester) async {
+    testWidgets('开启玻璃时渲染玻璃底与子组件（桌面=原生磨砂 / 手机=真折射）', (tester) async {
       await tester.pumpWidget(
         _wrap(
           const GlassContainer(child: Text('面板内容')),
@@ -33,10 +35,20 @@ void main() {
         ),
       );
 
-      // 真折射由 liquid_glass_widgets 承担（v1.1.84 起取代 BackdropFilter）
-      expect(find.byType(lg.GlassContainer), findsOneWidget);
+      // 714（W3）：桌面三端改走原生 BackdropFilter 磨砂（v1.6.33 同款，
+      // 零 FragmentProgram 编译）；手机/TV 仍由 liquid_glass_widgets 真折射。
+      final desktopNative = GlassContainer.useDesktopNativeGlass();
+      if (desktopNative) {
+        expect(find.byType(lg.GlassContainer), findsNothing,
+            reason: '桌面端不得再走 1.25.2 折射管线（FXC 编译 ~10 秒）');
+        expect(find.byType(BackdropFilter), findsOneWidget);
+      } else {
+        expect(find.byType(lg.GlassContainer), findsOneWidget);
+      }
       expect(find.text('面板内容'), findsOneWidget);
-      expect(find.byType(ClipRRect), findsOneWidget);
+      // 701：1.25.2 原厂 GlassContainer 内渲染多层 ClipRRect（结构变化）→
+      // 断言「至少存在裁切层」，不再精确 1 个（与旧 1.8.1 的差异）。
+      expect(find.byType(ClipRRect), findsWidgets);
     });
 
     testWidgets('关闭玻璃时降级为约 90% 透明着色底，不渲染任何玻璃层', (tester) async {
@@ -51,14 +63,19 @@ void main() {
       expect(find.byType(lg.GlassContainer), findsNothing);
       expect(find.text('面板内容'), findsOneWidget);
 
-      final decoration = tester.widget<DecoratedBox>(
-        find.descendant(
-          of: find.byType(ClipRRect),
-          matching: find.byType(DecoratedBox),
-        ),
-      );
-      final box = decoration.decoration as BoxDecoration;
-      expect(box.color, GlassConfig.fallbackColor);
+      // 700：ClipRRect 下多一层卡片浮起白纱（kCardLiftVeil）——按
+      // fallbackColor 精确锁定降级底（旧取「第一个 DecoratedBox」会歧义）。
+      final boxes = tester
+          .widgetList<DecoratedBox>(find.descendant(
+            of: find.byType(ClipRRect),
+            matching: find.byType(DecoratedBox),
+          ))
+          .map((d) => d.decoration)
+          .whereType<BoxDecoration>()
+          .toList();
+      final fallback = boxes.where((b) => b.color == GlassConfig.fallbackColor);
+      expect(fallback, hasLength(1), reason: '降级底唯一存在');
+      final box = fallback.single;
       expect(box.color!.a, moreOrLessEquals(0.10, epsilon: 0.01),
           reason: '关闭玻璃后底色约 90% 透明（仅 10% 深色膜），不要黑底');
       expect(box.gradient, isNull);
@@ -127,15 +144,22 @@ void main() {
           .map((d) => d.decoration)
           .whereType<BoxDecoration>()
           .toList();
-      expect(boxes.any((b) => b.border != null), isFalse,
-          reason: '包折射自带菲涅尔边缘，本层白描边压灰观感');
-      expect(
-        tester
-            .widgetList<CustomPaint>(find.byType(CustomPaint))
-            .any((p) => p.foregroundPainter is GlassRimPainter),
-        isFalse,
-        reason: '玻璃开启不再叠 GlassRimPainter 双描边',
-      );
+      // 714（W3）：桌面端走原生 BackdropFilter 磨砂（无包的菲涅尔边缘），
+      // 文本对比度需要本层边线兜底——该断言仅适用于真折射路径。
+      if (!GlassContainer.useDesktopNativeGlass()) {
+        expect(boxes.any((b) => b.border != null), isFalse,
+            reason: '包折射自带菲涅尔边缘，本层白描边压灰观感');
+        expect(
+          tester
+              .widgetList<CustomPaint>(find.byType(CustomPaint))
+              .any((p) => p.foregroundPainter is GlassRimPainter),
+          isFalse,
+          reason: '玻璃开启不再叠 GlassRimPainter 双描边',
+        );
+      } else {
+        // 桌面磨砂：不再有玻璃 shader，白描边作为纹理边界保留/或允许存在。
+        expect(find.byType(BackdropFilter), findsOneWidget);
+      }
     });
 
     testWidgets('纯色降级态保留 rim 边线定界', (tester) async {
@@ -160,20 +184,27 @@ void main() {
   });
 
   group('GlassBackdrop', () {
-    testWidgets('开启玻璃时渲染包真折射玻璃条', (tester) async {
+    testWidgets('开启玻璃时渲染玻璃条（桌面=原生磨砂 / 手机=真折射）', (tester) async {
       await tester.pumpWidget(
         _wrap(
           const GlassBackdrop(),
           const AppSettings(glassUi: true),
         ),
       );
-      expect(find.byType(lg.GlassContainer), findsOneWidget);
       expect(find.byType(ClipRect), findsOneWidget);
-      expect(
-        find.byType(BackdropFilter),
-        findsNothing,
-        reason: 'v1.1.85 起顶栏由包折射管线取代 BackdropFilter',
-      );
+      // 714（W3）：桌面三端回退原生 BackdropFilter 磨砂（零 shader 编译）；
+      // 手机/TV 仍走包真折射管线。
+      if (GlassContainer.useDesktopNativeGlass()) {
+        expect(find.byType(lg.GlassContainer), findsNothing);
+        expect(find.byType(BackdropFilter), findsOneWidget);
+      } else {
+        expect(find.byType(lg.GlassContainer), findsOneWidget);
+        expect(
+          find.byType(BackdropFilter),
+          findsNothing,
+          reason: 'v1.1.85 起顶栏由包折射管线取代 BackdropFilter',
+        );
+      }
     });
 
     testWidgets('关闭玻璃时保留普通磨砂模糊与渐变高光边', (tester) async {
@@ -196,7 +227,7 @@ void main() {
       expect(box.gradient, isA<LinearGradient>());
       expect(
         (box.gradient! as LinearGradient).colors,
-        [GlassConfig.barTintOf(), GlassConfig.barTintSoftOf()],
+        [HimiColors.dark.glassTint, HimiColors.dark.glassTintSoft],
       );
       expect(box.border?.bottom.color, GlassConfig.rimColor);
       expect(box.border?.bottom.width, 1);
@@ -227,13 +258,13 @@ void main() {
       debugDefaultTargetPlatformOverride = null;
     });
 
-    testWidgets('Android 沿用原 tint（约 12%）', (tester) async {
+    testWidgets('Android 沿用新暗色膜（8%，799 与亮色同级）', (tester) async {
       debugDefaultTargetPlatformOverride = TargetPlatform.android;
       await tester.pumpWidget(_wrap(
         const GlassContainer(child: Text('面板内容')),
         const AppSettings(glassUi: true),
       ));
-      expect(midTint(tester), GlassConfig.panelTint);
+      expect(midTint(tester), HimiColors.dark.glassTint);
       debugDefaultTargetPlatformOverride = null;
     });
 
@@ -246,6 +277,34 @@ void main() {
       ));
       expect(midTint(tester), custom);
       debugDefaultTargetPlatformOverride = null;
+    });
+
+    testWidgets('703b solidSurface：玻璃开启也不渲染包折射层（零 shader 实底）',
+        (tester) async {
+      await tester.pumpWidget(_wrap(
+        const GlassContainer(solidSurface: true, child: Text('面板内容')),
+        const AppSettings(glassUi: true),
+      ));
+      expect(find.byType(lg.GlassContainer), findsNothing,
+          reason: '内容层实底 = 零 shader（example 同款配方）');
+      expect(find.text('面板内容'), findsOneWidget);
+      // 无包菲涅尔边 → 本层 rim 描边定界。
+      final hasRim = tester
+          .widgetList<DecoratedBox>(find.byType(DecoratedBox))
+          .any((d) {
+        final box = d.decoration;
+        return box is BoxDecoration && box.border != null;
+      });
+      expect(hasRim, isTrue, reason: '实底态靠 rim 边线定界');
+    });
+
+    testWidgets('703b solidSurface：glassUi 关闭仍走纯色降级', (tester) async {
+      await tester.pumpWidget(_wrap(
+        const GlassContainer(solidSurface: true, child: Text('面板内容')),
+        const AppSettings(glassUi: false),
+      ));
+      expect(find.byType(lg.GlassContainer), findsNothing);
+      expect(find.text('面板内容'), findsOneWidget);
     });
   });
 
@@ -295,6 +354,47 @@ void main() {
       expect(GlassConfig.barTintSoft.a, closeTo(0x12 / 255, 0.001));
       expect(GlassConfig.panelTint.a, lessThan(0.3));
       expect(GlassConfig.barTint.a, lessThan(0.3));
+    });
+  });
+
+  group('802 亮色包内玻璃适度白膜（ios27Light glassColor 53% → 16%）', () {
+    testWidgets('亮色 GlassContainer/GlassBackdrop 显式传低白 settings；暗色保持包默认', (tester) async {
+      GlassContainer.desktopNativeGlassOverride = () => false;
+      addTearDown(() => GlassContainer.desktopNativeGlassOverride = null);
+      Widget host(Brightness b) => ProviderScope(
+            overrides: [
+              settingsProvider.overrideWith((ref) =>
+                  FakeSettingsNotifier(const AppSettings(glassUi: true))),
+            ],
+            child: MaterialApp(
+              theme: ThemeData(brightness: b),
+              home: const Scaffold(
+                body: Column(
+                  children: [
+                    GlassContainer(child: Text('面板')),
+                    SizedBox(height: 40, child: GlassBackdrop()),
+                  ],
+                ),
+              ),
+            ),
+          );
+      await tester.pumpWidget(host(Brightness.light));
+      final lightPkg = tester.widgetList<lg.GlassContainer>(
+          find.byType(lg.GlassContainer)).toList();
+      expect(lightPkg, isNotEmpty);
+      for (final g in lightPkg) {
+        expect(g.settings, isNotNull, reason: '亮色需显式覆盖包内白底');
+        expect(g.settings!.glassColor.a, closeTo(0.16, 0.01),
+            reason: '包内亮色玻璃色 ≤10% 白（默认 53%）');
+      }
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpWidget(host(Brightness.dark));
+      final darkPkg = tester.widgetList<lg.GlassContainer>(
+          find.byType(lg.GlassContainer)).toList();
+      if (darkPkg.isNotEmpty) {
+        expect(darkPkg.every((g) => g.settings == null), isTrue,
+            reason: '暗色沿用包默认主题（零回归）');
+      }
     });
   });
 }

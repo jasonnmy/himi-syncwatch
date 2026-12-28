@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:himi_syncwatch/core/himi_text.dart';
 import 'package:himi_syncwatch/models/media_item.dart';
 import 'package:himi_syncwatch/widgets/glass/glass_container.dart';
 import 'package:himi_syncwatch/widgets/sheet_bottom_safe_area.dart';
 import 'package:himi_syncwatch/widgets/tv/tv_focusable.dart';
+import '../../core/ui_tokens.dart';
 
 /// 打开数字网格选集器（底部玻璃 sheet）。
 ///
@@ -66,8 +68,8 @@ Future<void> showEpisodeNumberPicker(
                       width: 40,
                       height: 4,
                       decoration: BoxDecoration(
-                        color: Colors.white38,
-                        borderRadius: BorderRadius.circular(2),
+                        color: HimiText.t38(context),
+                        borderRadius: BorderRadius.circular(UiTokens.radiusXs),
                       ),
                     ),
                   ),
@@ -85,8 +87,8 @@ Future<void> showEpisodeNumberPicker(
                       const Spacer(),
                       Text(
                         descending ? '倒序' : '正序',
-                        style: const TextStyle(
-                            fontSize: 13, color: Colors.white70),
+                        style: TextStyle(
+                            fontSize: 13, color: HimiText.secondary(context)),
                       ),
                       const SizedBox(width: 4),
                       IconButton(
@@ -126,7 +128,7 @@ Future<void> showEpisodeNumberPicker(
                           key: Key('episodeNumber_${ep.id}'),
                           decoration: BoxDecoration(
                             color: Colors.black.withValues(alpha: 0.35),
-                            borderRadius: BorderRadius.circular(14),
+                            borderRadius: BorderRadius.circular(UiTokens.radiusMd),
                             border: Border.all(
                               color: highlighted ? primary : Colors.transparent,
                               width: 2,
@@ -137,7 +139,7 @@ Future<void> showEpisodeNumberPicker(
                             ep.indexNumber?.toString() ?? '${i + 1}',
                             style: TextStyle(
                               fontSize: 16,
-                              color: highlighted ? primary : Colors.white,
+                              color: highlighted ? primary : HimiText.primary(context),
                               fontWeight: highlighted
                                   ? FontWeight.bold
                                   : FontWeight.normal,

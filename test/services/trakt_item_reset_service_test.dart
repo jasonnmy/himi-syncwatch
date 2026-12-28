@@ -59,7 +59,7 @@ class _FakeEmbyService extends EmbyService {
   final Map<String, int> positionCalls = {};
 
   @override
-  Future<MediaItem?> getItemDetails(String id) async {
+  Future<MediaItem?> getItemDetails(String id, {bool light = false}) async {
     for (final item in items) {
       if (item.id == id) return item;
     }
@@ -81,6 +81,7 @@ class _FakeEmbyService extends EmbyService {
     String? genres,
     String? years,
     String? officialRatings,
+    Map<String, Object?>? filterTags,
   }) async {
     Iterable<MediaItem> source = items;
     if (anyProviderIds != null && anyProviderIds.isNotEmpty) {

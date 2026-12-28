@@ -2,6 +2,9 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data' show Uint8List;
+import 'dart:ui' show FrameTiming;
+import 'package:flutter/scheduler.dart';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
@@ -10,14 +13,21 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:fvp/mdk.dart' as mdk;
 import 'package:himi_syncwatch/player_core/player_core_bridge.dart';
+import 'package:himi_syncwatch/player_core/abstract_player.dart'
+    show DetailedMediaInfoPlayer;
+import 'package:himi_syncwatch/services/emby_user_agent.dart';
+import 'package:himi_syncwatch/services/cache/himi_image_cache_manager.dart';
+import 'package:himi_syncwatch/services/player/playback_recovery.dart';
 import 'package:himi_syncwatch/services/player/player_adapter.dart';
 import 'package:himi_syncwatch/services/player/player_engine.dart';
+import 'package:himi_syncwatch/services/player/player_hotkey_bridge.dart';
 import 'package:himi_syncwatch/services/player/mdk_player_adapter.dart';
 import 'package:himi_syncwatch/services/player/mpv_player_adapter.dart';
 import 'package:himi_syncwatch/services/player/mpv_session_platform.dart';
 import 'package:himi_syncwatch/services/player/room_panel_layout.dart';
 import 'package:himi_syncwatch/services/room/room_exit_request.dart';
 import 'package:himi_syncwatch/services/platform/windows_window_style.dart';
+import 'package:himi_syncwatch/services/window_controls.dart';
 import 'package:himi_syncwatch/services/player/qt_player_adapter.dart';
 import 'package:himi_syncwatch/services/player/qt_player_session.dart';
 import 'package:himi_mpv_android/himi_mpv_android.dart'
@@ -49,6 +59,9 @@ import 'package:himi_syncwatch/providers/settings_provider.dart';
 import 'package:himi_syncwatch/providers/track_provider.dart';
 import 'package:himi_syncwatch/providers/trakt_provider.dart';
 import 'package:himi_syncwatch/services/emby_service.dart';
+import 'package:himi_syncwatch/services/media_auth_headers.dart';
+import 'package:himi_syncwatch/services/local_media_proxy.dart';
+import 'package:himi_syncwatch/services/media_server_service.dart';
 import 'package:himi_syncwatch/services/track_migration.dart';
 import 'package:himi_syncwatch/services/server_route_service.dart';
 import 'package:uuid/uuid.dart';
@@ -76,6 +89,12 @@ import 'package:himi_syncwatch/services/danmaku/danmaku_comment.dart';
 import 'package:himi_syncwatch/screens/player/danmaku_control_sheet.dart';
 import 'package:himi_syncwatch/screens/settings/danmaku_config_screen.dart';
 import 'package:himi_syncwatch/services/danmaku/danmaku_match_memory.dart';
+import 'package:himi_syncwatch/services/player/anime4k/anime4k_catalog.dart';
+import 'package:himi_syncwatch/services/player/anime4k/erika_upscaler_mapping.dart';
+import 'package:himi_syncwatch/services/player/anime4k/anime4k_manager.dart';
+import 'package:himi_syncwatch/services/player/brightness_curve.dart';
+import 'package:himi_syncwatch/services/player/dynamic_brightness/dynamic_brightness_manager.dart';
+import 'package:himi_syncwatch/services/player/dv_fel/dv_fel_manager.dart';
 import 'package:himi_syncwatch/services/danmaku/danmaku_search_controller.dart';
 import 'package:himi_syncwatch/services/danmaku/danmaku_server_pool.dart';
 import 'package:himi_syncwatch/services/danmaku/danmaku_matcher.dart';
@@ -85,6 +104,8 @@ import 'package:himi_syncwatch/utils/playback_gesture.dart';
 import 'package:himi_syncwatch/utils/room_code.dart';
 import 'package:himi_syncwatch/utils/segment_mark_rules.dart';
 import 'package:himi_syncwatch/widgets/emby_image.dart';
+import 'package:himi_syncwatch/core/transitions/crt_transition.dart';
+import 'package:himi_syncwatch/widgets/tintable_icon.dart';
 import 'package:himi_syncwatch/widgets/glass/glass_container.dart';
 import 'package:himi_syncwatch/widgets/glass/glass_config.dart';
 import 'package:himi_syncwatch/widgets/room/room_share_dialog.dart';
@@ -95,7 +116,6 @@ import 'package:himi_syncwatch/screens/player/player_hotkey.dart';
 import 'package:himi_syncwatch/screens/player/player_orientation.dart';
 import 'package:himi_syncwatch/screens/player/player_platform.dart';
 import 'package:himi_syncwatch/screens/player/track_initial_selection.dart';
-import 'package:himi_syncwatch/screens/player/widgets/decode_mode_panel.dart';
 import 'package:himi_syncwatch/screens/player/widgets/display_adjust_panel.dart';
 import 'package:himi_syncwatch/screens/player/widgets/danmaku_overlay.dart';
 import 'package:himi_syncwatch/screens/player/widgets/episode_select_panel.dart';
@@ -104,6 +124,8 @@ import 'package:himi_syncwatch/screens/player/widgets/subtitle_menu_panel.dart';
 import 'package:himi_syncwatch/screens/player/widgets/audio_track_menu_panel.dart';
 import 'package:himi_syncwatch/screens/player/widgets/version_menu_panel.dart';
 import 'package:himi_syncwatch/services/debug/debug_metrics_collector.dart';
+import 'package:himi_syncwatch/services/debug/debug_metrics_source.dart';
+import 'package:himi_syncwatch/services/debug/erika_debug_source.dart';
 import 'package:himi_syncwatch/widgets/debug/playback_debug_panel.dart';
 import 'package:himi_syncwatch/screens/player/widgets/fvp_surface_view.dart';
 import 'package:himi_syncwatch/screens/player/widgets/player_kernel_panel.dart';
@@ -120,6 +142,10 @@ import 'package:himi_syncwatch/screens/player/widgets/seek_time_labels.dart';
 import 'package:himi_syncwatch/screens/player/widgets/subtitle_style_panel.dart';
 import 'package:himi_syncwatch/screens/player/widgets/video_gesture_layer.dart';
 import 'package:himi_syncwatch/screens/player/widgets/letterbox_bars_cover.dart';
+import 'package:himi_syncwatch/screens/player/widgets/player_control_curtain.dart';
+import 'package:himi_syncwatch/screens/player/widgets/player_entrance_transition.dart';
+import 'package:himi_syncwatch/screens/player/widgets/player_glass_tiers.dart';
+import 'package:himi_syncwatch/screens/player/widgets/player_seek_bar_fx.dart';
 import 'package:himi_syncwatch/screens/player/player_lock_controller.dart';
 import 'package:himi_syncwatch/services/subtitle_delay_file.dart';
 import 'package:himi_syncwatch/services/subtitle_style_store.dart';
@@ -147,6 +173,10 @@ import 'package:himi_syncwatch/screens/shell/shell_side_drawer.dart'
     show kShellDesktopBreakpoint;
 import 'package:window_manager/window_manager.dart';
 import 'package:himi_syncwatch/widgets/app_toast.dart';
+import 'package:himi_syncwatch/widgets/media_badge_row.dart';
+import 'package:himi_syncwatch/widgets/video_info_sheet.dart';
+import 'package:himi_syncwatch/services/player/media_info_summary.dart';
+import '../../core/ui_tokens.dart';
 
 /// 兼容 re-export：既有测试/调用方从 player_screen 导入 [EpisodeInfo]。
 export 'package:himi_syncwatch/models/episode_info.dart' show EpisodeInfo;
@@ -281,6 +311,21 @@ class PlayerScreen extends ConsumerStatefulWidget {
   }) =>
       mounted && !switchingEngine;
 
+  /// 700：选集面板只显示**当前集所在季**（飞牛/Emby 通用·拍板）——
+  /// 返回面板显示用的全量下标列表（切换语义不变；未开播 → 全量）。
+  @visibleForTesting
+  static List<int> panelEpisodeIndexes(
+      List<EpisodeInfo> episodes, int currentIndex) {
+    if (currentIndex < 0 || currentIndex >= episodes.length) {
+      return [for (var i = 0; i < episodes.length; i++) i];
+    }
+    final season = episodes[currentIndex].season;
+    return [
+      for (var i = 0; i < episodes.length; i++)
+        if (episodes[i].season == season) i,
+    ];
+  }
+
   /// 字幕样式属性写入序列（纯逻辑，可单测）。
   ///
   /// MDK 的 `subtitle.margin.y` 在字幕垂直居中时无效；PGS 等位图字幕
@@ -297,6 +342,25 @@ class PlayerScreen extends ConsumerStatefulWidget {
         (name: 'subtitle.scale', value: scale.toStringAsFixed(2)),
         (name: 'subtitle.margin.y', value: '$marginY'),
       ];
+
+  /// 字幕延迟是否走「重写文件」慢路径（纯逻辑，可单测）。
+  ///
+  /// 766：引擎级延迟已全覆盖——MPV `sub-delay`（620）/ MDK
+  /// `subtitle.delay`（694）/ Erika `setSubtitleDelay`（0.3.9），
+  /// 三者皆「立即生效、位图字幕有效、零网络、不动 ASS 相对时序」。
+  /// 重写文件（SubtitleShifter + sub-add）仅作**未来无等价属性引擎**的兜底；
+  /// 返回 false 时 [_maybeApplySubtitleDelay] / [_restoreActiveSubtitleSource]
+  /// 直接短路。
+  ///
+  /// 【766 顺带修复】该判据之前缺失：`_maybeApplySubtitleDelay` 在
+  /// `_autoSelectDefaultTracks` / `_restoreSubtitleStyleForContent` /
+  /// `_loadLocalSubtitle` 三个调用点没做引擎分流，MPV/MDK 存延迟 ≠0
+  /// 进内容/切轨时会「原生属性 + 重写轨」**双重偏移**（延迟翻倍）。
+  @visibleForTesting
+  static bool subtitleDelayViaFileRewrite(PlayerEngine engine) =>
+      engine != PlayerEngine.mpv &&
+      engine != PlayerEngine.mdk &&
+      engine != PlayerEngine.erika;
 
   /// 轮询等待 [ready] 为 true（超时返回 false）。
   @visibleForTesting
@@ -531,9 +595,13 @@ class PlayerScreen extends ConsumerStatefulWidget {
     }
   }
 
-  /// 顶栏解码模式按钮是否显示：TV 模式隐藏（解码模式仅走设置页）。
+  /// 顶栏解码模式胶囊是否显示：仅非 TV（TV 的解码胶囊在底栏引擎控件左侧）。
   @visibleForTesting
-  static bool showDecodeButton({required bool tvMode}) => !tvMode;
+  /// 解码胶囊显隐：仅 MPV（694：MDK 硬编码硬解无档位；Erika 无直写档）。
+  /// TV 挂底栏、手机挂顶栏，两侧同此判据。
+  static bool showDecodeButton(
+          {required bool tvMode, required PlayerEngine engine}) =>
+      !tvMode && engine == PlayerEngine.mpv;
 
   /// 位图字幕编码判定（Emby codec 名，大小写不敏感）：PGS/VobSub/DVB。
   /// 位图字幕无法像文本字幕那样被重设样式/缩放/位置。
@@ -621,10 +689,11 @@ class PlayerScreen extends ConsumerStatefulWidget {
 
   /// 播完自动下一集的位置兜底判定（纯函数，供测试）。
   ///
-  /// 仅服务「引擎不上报 end 位」的档位（Erika）：mdk 有
-  /// `MediaStatus.end`，走兜底会把「拖进度条到结尾窗口」误判为播完
-  /// 直接切集（v1.1.238 回归）。
-  /// - [engineEmitsEnd]：引擎自身会上报 end（mdk）→ 兜底恒不触发；
+  /// 766：三引擎现均自会上报 end 位（mdk `MediaStatus.end` / mpv
+  /// `eof-reached` / Erika 0.3.1+ `ended` 事件）→ 兜底默认恒不触发，
+  /// 仅作**未来不上报 end 的引擎**的后备；走兜底会把「拖进度条到结尾
+  /// 窗口」误判为播完直接切集（v1.1.238 回归）。
+  /// - [engineEmitsEnd]：引擎自身会上报 end → 兜底恒不触发；
   /// - [seekCooldownActive]：seek 完成后冷却期内不触发；
   /// - 正在播放且位置进入结尾窗口（距时长 ≤500ms）才触发。
   @visibleForTesting
@@ -636,7 +705,58 @@ class PlayerScreen extends ConsumerStatefulWidget {
     bool seekCooldownActive = false,
   }) {
     if (engineEmitsEnd || seekCooldownActive) return false;
-    return playing && durationMs > 0 && positionMs >= durationMs - 500;
+    if (!playing || durationMs <= 0) return false;
+    // 698 N62 三重防误判（「播到中途自动跳下一集」根治）：
+    // ① duration 合理（>5s——元数据 0/1s 异常不触发）
+    if (durationMs < 5000) return false;
+    // ② 尾部窗口判定（≥ duration-500）
+    if (positionMs < durationMs - 500) return false;
+    // ③ 位置突变过滤：从 <80% 直接跳 ≥99% 视为 seek/异常不触发
+    //（由调用方传 prevPositionMs 时校验——见 _autoNextTick）。
+    return true;
+  }
+
+  /// 710：eof 判「自然播完可跳集」的硬判据（纯函数，供测试）。
+  ///
+  /// 背景（真机 12:04:23 现场）：暂停在片尾附近 + 长时间断流，mpv
+  /// `eof-reached` 翻真 → [EofPolicy] 只看位置就判 finish → 自动跳
+  /// 下一集（用户主诉「突然自动跳下一集」）。三道判据：
+  ///
+  /// 1. **必须正在播放**——暂停中的 eof 一律不采信（断流/挂起假 EOF，
+  ///    不跳集也不动画面）；
+  /// 2. **时长已知时位置必须真到片尾**（≥ duration-2s）——在播但位置
+  ///    远离片尾的 finish = 中途断流假 EOF → 转恢复重载，不跳集；
+  /// 3. 时长未知（duration≤0）且在播 → 无法验位置，按播完处理（否则
+  ///    真播完会永远定格不前进）。
+  @visibleForTesting
+  static bool shouldAdvanceOnEof({
+    required int positionMs,
+    required int durationMs,
+    required bool playing,
+  }) {
+    if (!playing) return false;
+    if (durationMs <= 0) return true;
+    return positionMs >= durationMs - 2000;
+  }
+
+  /// 698 N62：位置突变检测（<80% → ≥99% 突跳 = seek/异常，不跳集）。
+  static bool isPositionJumpSuspect(int prevMs, int curMs, int durationMs) {
+    if (durationMs <= 0 || prevMs <= 0) return false;
+    return prevMs < durationMs * 0.8 && curMs >= durationMs * 0.99;
+  }
+
+  /// 700（补充 B#4）：临近片尾是否预取下一集（纯函数，供测试）。
+  ///
+  /// 距时长 ≤30s 且确有下一集时提前解析下一集取流——点「下一集」/自动续播
+  /// 零等待（尤其飞牛云盘直链需 `play_info` 网络解析，预取收益最大）。
+  @visibleForTesting
+  static bool shouldPrefetchNextEpisode({
+    required int positionMs,
+    required int durationMs,
+    required bool hasNextEpisode,
+  }) {
+    if (!hasNextEpisode || durationMs <= 0) return false;
+    return positionMs >= durationMs - 30000 && positionMs < durationMs;
   }
 
   /// 跳过片尾后是否直接进入下一集（纯函数，供测试）。
@@ -798,6 +918,18 @@ class PlayerScreen extends ConsumerStatefulWidget {
         startedOnce: startedOnce,
         playing: playing,
       );
+
+  /// 700（补充 B#5）：加载状态文案——区分「起播中」（首次起流、数据未到）
+  /// 与「缓冲中」（播放中掉速），减少「假卡」观感。null = 不显示文案。
+  @visibleForTesting
+  static String? loadingLabel({
+    required bool startedOnce,
+    required bool buffering,
+  }) {
+    if (buffering && startedOnce) return '缓冲中…';
+    if (!startedOnce) return '起播中…';
+    return null;
+  }
 
   /// 有效时长：播放器优先，拿不到时回退 Emby 元数据。
   @visibleForTesting
@@ -1004,6 +1136,14 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   /// 上一次推送给原生顶栏的网速文本（变化才重推，避免每秒全量快照）。
   String? _lastNativeNetworkText;
 
+  /// 695：媒体徽章 + 详情条目（进度条上方胶囊行 / 详情面板，仅非房间）。
+  List<String> _mediaBadges = const [];
+
+  /// 695：当前集 Emby 详情（徽章/详情面板主数据源——详情页同源字段）。
+  MediaItem? _currentMediaItem;
+  List<MediaInfoGroup> _mediaInfoGroups = const [];
+  DateTime _lastBadgeRefresh = DateTime.fromMillisecondsSinceEpoch(0);
+
   /// 热键层焦点（PlayerHotkey 外部节点）：控制条隐藏后焦点回落于此，
   /// 遥控器方向键恢复 seek/唤出控制条语义
   final FocusNode _hotkeyFocusNode = FocusNode(debugLabel: 'PlayerHotkey');
@@ -1146,6 +1286,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   Timer? _reportTimer;
   bool _isDraggingSlider = false;
 
+  /// 13b：拖动进度条时的时间气泡是否在显示（放大跟随手指/鼠标，松开淡出）。
+  bool _seekDragBubbleVisible = false;
+
+  /// 13b：拖动中的目标值（毫秒；气泡位置/数值跟随手指）。
+  double _seekDragValueMs = 0;
+
   /// seek 进行中守卫（v1.1.222）：MDK 关键帧 seek 窗口内原生 position
   /// 可能报 0/负值，_positionTimer 若此时写入会把进度条拉回开头，
   /// 后续遥控器 ±N 秒又以被污染的 _position 为基准 → 真实 seek(0)。
@@ -1189,7 +1335,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   // ---- Emby 播放会话上报（续播/自动已观看）----
   /// 本次播放会话 id（切集重生成）。
   String _playSessionId = const Uuid().v4();
-  EmbyService? _reportService;
+  MediaServerService? _reportService;
   String? _reportItemId;
   String? _reportServerConfigId;
   String? _reportMediaSourceId;
@@ -1212,10 +1358,41 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   /// 流中断（invalid/取流失败/缓冲超时）时的退避重载调度。
   final StreamReloadScheduler _streamReload = StreamReloadScheduler();
 
+  /// 699：EOF 恢复策略（真播完/假 EOF 分流 + 快败链，见 [EofRecoveryPolicy]）。
+  final EofRecoveryPolicy _eofPolicy = EofRecoveryPolicy();
+
+  /// 699：EOF 边沿防抖定时器（seek/转码流瞬时假 eof 不采信）。
+  Timer? _eofDebounceTimer;
+
+  /// 699：EOF 边沿到达时的位置（防抖后仍在推进 = 假尖峰）。
+  int _eofEdgePosMs = 0;
+
   /// 缓冲 watchdog：持续 buffering/stalled 超过阈值触发同线路重载。
   /// 仅当期间播放位置停滞（无推进）才判为真卡死；position 持续推进说明
   /// 只是高码率/弱网下的降速播放，不得重载（否则反复清缓冲加剧卡顿）。
   Timer? _stallWatchdogTimer;
+
+  /// 698 N62：STRM 直链回退代理（一次性降级）。
+  bool _strmDirectActive = false;
+  bool _strmProxyRetried = false;
+
+  /// 飞牛云盘直链自愈（方案 C）：流错误触发的「错误→重载」时置 true，
+  /// 让下一次 `resolvePlayTarget` 绕过取流缓存、重新 `POST /stream` 换新链
+  /// （直链预签名 ≈3.5h 过期，过期后 Range 请求 403 → 靠此恢复）。
+  bool _playTargetForceRefresh = false;
+
+  /// 700（补充 B#4）：下一集取流预解析缓存 + 去重（同一集只预取一次）。
+  final Map<int, dynamic> _prefetchedPlayTargets = {};
+  final Set<int> _prefetchedEpisodeIdx = {};
+
+  /// 698 N62：playing 静默检测（位置不动超时 → 重载）。
+  int _silentWatchPosMs = -1;
+  DateTime? _silentSince;
+  int _lastTickPosMs = 0;
+
+  /// 700（补充 A#1）：位置节拍计数——apply 系列（Anime4K/SDR2HDR/DV FEL/
+  /// 音频直通）效果不会 500ms 变化，每 4 拍（2s）跑一次即可，省逐拍开销。
+  int _posTickCount = 0;
 
   /// watchdog 武装时的播放位置（ms）；用于采样时判断是否仍有推进。
   int? _stallWatchdogStartPosMs;
@@ -1335,18 +1512,38 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   /// 【为什么按需创建】引擎切换时 `_player` 会换成新实例，采集器持有
   /// 旧实例会导致指标永远停在切换前。这里每次 `_player` 变化时重建。
   DebugMetricsCollector? _debugCollector;
-  MpvPlayerAdapter? _debugCollectorOwner;
+  Object? _debugCollectorOwner;
 
   /// 取（或按当前引擎重建）调试采集器。
   ///
-  /// 只有 MPV 引擎支持（其余引擎的 `readDebugProperties` 不可用）；
-  /// 非 MPV 时返回 null，面板显示「非 MPV 引擎」。
+  /// 766：MPV 与 Erika 都出面板——Erika（iOS）经 [ErikaDebugSource] 把
+  /// `getDetailedMediaInfoAsync()` 合成属性面（Metal/EDR/PQ 输出实况）；
+  /// 其余引擎（MDK）无对应数据源，返回 null（面板隐藏）。
   DebugMetricsCollector? get _debugMetricsCollector {
     final p = _player;
-    if (p is! MpvPlayerAdapter) return null;
     if (identical(_debugCollectorOwner, p)) return _debugCollector;
+    final DebugMetricsSource source;
+    if (p is MpvPlayerAdapter) {
+      source = p;
+    } else {
+      final DetailedMediaInfoPlayer? info;
+      if (p is PlayerCoreBridge && p.core is DetailedMediaInfoPlayer) {
+        info = p.core as DetailedMediaInfoPlayer;
+      } else if (p is DetailedMediaInfoPlayer) {
+        info = p as DetailedMediaInfoPlayer;
+      } else {
+        info = null;
+      }
+      if (info == null) return null;
+      source = ErikaDebugSource(
+        debugInfo: info.getDetailedMediaInfoAsync,
+        isDvContent: () => _isDvContent,
+        embyDoviProfile: () => _embyDoviProfileFrom(_embyVideoStream),
+        danmakuTotal: () => _danmakuComments.length,
+      );
+    }
     _debugCollectorOwner = p;
-    _debugCollector = DebugMetricsCollector(adapter: p);
+    _debugCollector = DebugMetricsCollector(adapter: source);
     return _debugCollector;
   }
 
@@ -1502,6 +1699,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   /// 修法：退出前先把视频层移出 widget 树（置本标志），等纹理真正
   /// 释放落定，再执行 `Navigator.pop`。
   bool _videoLayerDetached = false;
+
+  /// 694：视频层几何签名（[video-layer] 诊断日志去重用）。
+  String _lastVideoLayerSig = '';
 
   /// 是否已成功起播过（首次获知非零时长置位）：`duration==0` 强制显
   /// 控件的加载兜底只在首次起播前生效，避免播放中重载的 duration 抖动
@@ -2057,6 +2257,21 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   @override
   void initState() {
     super.initState();
+    // 695：Windows 全局键（Space/ESC）桥——注册本页回调供 app 根部的
+    // WindowsGlobalHotkeys 消费（Space=暂停/播放含权限/同步；全屏检测+退全屏）。
+    PlayerHotkeyBridge.togglePlayPause = _handleHotkeyTogglePlayPause;
+    PlayerHotkeyBridge.isWindowFullscreen = () => _isWindowFullscreen;
+    PlayerHotkeyBridge.exitWindowFullscreen = _exitWindowFullscreen;
+    // 698 N12-A：TV 遥控全局兜底——焦点悬空（重载/面板重建拆掉焦点节点）
+    // 时 PlayerHotkey 收不到按键 →「卡住时调不出任何控件」。硬件键盘层
+    // 直接兜底：控件隐藏时 OK/上/下 必达唤出（与焦点无关），并按键留痕
+    //（N12-E：闪退取证看 himi_runtime.log 的最后按键序列）。
+    HardwareKeyboard.instance.addHandler(_tvGlobalKeyGuard);
+    // 695：媒体信息预热——等播放器实例就绪（`_player` 在 initState 后段
+    // 创建）再刷徽章/条目，避免 early access。
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(_refreshMediaInfo(force: true));
+    });
     // 697：**进播放器立刻隐藏系统栏**（横屏/竖屏都要）。
     //
     // 此前只有 `_switchToLandscape()` 里设 `immersiveSticky`——竖屏进入
@@ -2111,12 +2326,20 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       enabled: () => _showControls && mounted,
     );
     FocusManager.instance.addListener(_onPrimaryFocusChanged);
-    // 播放内核：每次进入播放器都从平台默认引擎开始；顶栏切换仅当前
+    // 播放内核：每次进入播放器都从**默认引擎**开始（694：设置可改，写
+    // playerKernel；不被当前平台支持时回退平台默认）。顶栏切换仅当前
     // 播放会话生效，不写回默认设置。剧集切集沿用当前内核。
-    _currentEngine = PlayerEngineFactory.defaultEngine();
+    final initSettings = ref.read(settingsProvider);
+    _currentEngine = PlayerEngineFactory.resolveSelectedEngine(
+        initSettings.playerKernel,
+        tvMode: initSettings.tvMode);
     _player = PlayerEngineFactory.create(
       _currentEngine,
       erikaOutputMode: ErikaOutputMode.auto,
+      erikaBackgroundPlayback: initSettings.erikaBackgroundPlayback,
+      // 823：iOS 网络缓冲（默认 32/64 MB；原生默认仅 2 MiB 会「续播失败」）。
+      erikaReadAheadMb: initSettings.erikaReadAheadMb,
+      erikaBackBufferMb: initSettings.erikaBackBufferMb,
     );
     _attachNativeUiBridge(_player);
     // 强制输出 SDR（BT709）：仅 Android + hdrGlWorkaround 开关（默认开启）。
@@ -2256,12 +2479,43 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     _startOrientationSensor();
 
     if (widget.roomCode != null) {
+      // 811：进房起点——各元素「用户可感知时刻」的 wall-clock 基准。
+      _roomEntryStart = DateTime.now();
+      // 766 取证打点：push→首帧→转场→摆位时间线（残余「卡一会儿」定位）。
+      LogService().log('Room', '[打点] 进房页面 initState（push→此处即路由构建耗时）');
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !_disposed) {
+          LogService().log('Room', '[打点] 进房首帧完成');
+          // 811/812：房间面板首帧可见（用户真正看到房间面板的时刻）。
+          if (!_roomPanelFrameMarked) {
+            _roomPanelFrameMarked = true;
+            _schedulePerceivedMark('房间面板首帧可见');
+          }
+        }
+      });
       // 【613 真机回归：空房间/初始未播放时房间头部三控件不显示】
       // `_roomData` 原在 async 的 `_setupRoomSync()` 里才赋值，而 Flutter
       // 头部条件依赖它 → 初始为 null → 三控件不显示。
       // `RoomCode.decode` 是**纯同步解码**，提前到 initState 即可。
       _roomData = RoomCode.decode(widget.roomCode!);
+      // 812：进房初值即正确——「xx 加入了房间」与「1 人在线」不等 RTM：
+      // 这两项本机就能确定（812 日志实锤：数据 00.7s 就绪但 UI 8.9s 才画，
+      // 首帧直接呈现才是用户体感的「即时播报」）。
+      final me0 = _myUserId;
+      if (me0 != null && me0.isNotEmpty) _onlineUserIds.add(me0);
+      _onlineUserCount = _onlineUserIds.isEmpty ? 1 : _onlineUserIds.length;
+      _addBroadcastMessage('${_audienceName} 加入了房间');
+      if (!_roomOnlineCountMarked) {
+        _roomOnlineCountMarked = true;
+        _schedulePerceivedMark('在线人数首次呈现');
+      }
+      _armRoomFrameGuard('进房初值');
       _setupRoomSync();
+      // 810：进房长帧看门狗（首次开房卡几秒的取证——卡在 build 还是
+      // raster 一眼可辨；玻璃假设已被 808 证伪，需要实测数据）。
+      _startRoomJankWatchdog();
+      // 812：房间帧心跳（帧饿死机制取证 + 自愈）。
+      _startRoomFrameHeartbeat();
       // 房间 UI 的渲染层跟随「引擎 + 输出路径设置」：原生内核开原生房
       // （不等 prepare() 有媒体才开），非原生内核走 Flutter 房。
       // 614：提前打开原生窗口**只在鸿蒙生效**——安卓的 surface 尺寸同步
@@ -2291,8 +2545,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
             try {
               current = await ScreenBrightness().application;
             } catch (_) {}
+            // 803：屏幕读回的是**已应用值**（经感知曲线），滑杆显示要走
+            // 反解，否则「起点 = 当前真实亮度」会偏暗。
             _brightness = PlayerPlatform.initialBrightness(
-              current: current,
+              current: PlayerBrightness.sliderFromApplied(current),
               followSystem: true,
               fallback: kPlayerDefaultBrightness,
             );
@@ -2301,8 +2557,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
             _brightness = kPlayerDefaultBrightness;
             _brightnessNotifier.value = kPlayerDefaultBrightness;
             try {
-              await ScreenBrightness()
-                  .setApplicationScreenBrightness(kPlayerDefaultBrightness);
+              await ScreenBrightness().setApplicationScreenBrightness(
+                PlayerBrightness.curve(kPlayerDefaultBrightness),
+              );
             } catch (_) {}
           }
         }),
@@ -2397,8 +2654,29 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     // 音频硬解接线（1.1.186）：Android 不接线时 mdk 音频默认直接
     // FFmpeg 软解（真机日志确证），EAC3 软解音频钟抖动会让视频按
     // avsync 成簇判迟到丢帧；auto/hw 档优先 AMediaCodec，FFmpeg 兜底。
-    final decoders = DecodeModeService.resolveDecoders(settings.decodeMode);
+    // 694：MDK 硬编码硬解（忽略解码档，用户拍板）。
+    final decoders =
+        DecodeModeService.resolveDecoders(_effectiveDecodeMode(settings.decodeMode));
     _player.videoDecoders = decoders;
+    // 695：缓冲双滑杆（设置→播放器配置→MPV）——
+    // load 前写入（demuxer 选项在媒体打开时生效），覆盖各端 native 硬编码。
+    // 698 N12-D：TV 模式保护上限 200MB/30s——TV 盒低内存，卡住时缓存涨满
+    // 是「遥控闪退」（LMK 低内存杀进程）头号嫌疑；桌面/手机按设置值。
+    final isTvBuf = ref.read(settingsProvider.select((s) => s.tvMode));
+    final bufMb =
+        isTvBuf && settings.mpvMaxBufferMb > 200 ? 200 : settings.mpvMaxBufferMb;
+    final bufSecs = isTvBuf && settings.mpvMaxBufferSecs > 30
+        ? 30
+        : settings.mpvMaxBufferSecs;
+    _player.setProperty('demuxer-max-bytes', '${bufMb * 1024 * 1024}');
+    _player.setProperty(
+        'demuxer-max-back-bytes', '${(bufMb ~/ 2) * 1024 * 1024}');
+    _player.setProperty('cache-secs', '$bufSecs');
+    if (bufMb != settings.mpvMaxBufferMb || bufSecs != settings.mpvMaxBufferSecs) {
+      // TV 保护上限实际生效值取证（用户配置 500 但 TV 上限 200 时看这里）。
+      LogService().log(
+          'Player', 'TV 缓冲保护上限: ${bufMb}MB/${bufSecs}s（设置值已钳制）');
+    }
     final audioDecoders =
         DecodeModeService.resolveAudioDecoders(settings.decodeMode);
     _player.audioDecoders = audioDecoders;
@@ -2521,13 +2799,36 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     );
   }
 
+  /// 700（补充 B#4）：预解析下一集取流（临近片尾触发，续播零等待）。
+  ///
+  /// 只暖 `resolvePlayTarget` 缓存、不切集不改状态；同一集只预取一次。
+  /// 飞牛云盘直链需 `play_info` 网络解析，预取收益最大；失败静默（下次
+  /// 切集仍走正常解析，不受影响）。
+  Future<void> _prefetchNextEpisodeTarget() async {
+    if (!_hasEpisodeList || _isSwitchingMedia) return;
+    final nextIndex = _currentEpisodeIndex + 1;
+    if (nextIndex < 0 || nextIndex >= _episodes.length) return;
+    if (!_prefetchedEpisodeIdx.add(nextIndex)) return; // 已预取过
+    try {
+      final ep = _episodes[nextIndex];
+      final embyService =
+          ref.read(mediaServerForProvider(widget.serverId));
+      final target = await embyService.resolvePlayTarget(
+        ep.id,
+        mediaSourceId: ep.mediaSourceId,
+      );
+      _prefetchedPlayTargets[nextIndex] = target;
+    } catch (_) {
+      // 静默：下次切集走正常解析
+    }
+  }
+
   Future<void> _loadEpisodeStream(
     int episodeIndex, {
     int startMs = 0,
     bool resetBudget = true,
   }) async {
     if (episodeIndex < 0 || episodeIndex >= _episodes.length) return;
-
     final ep = _episodes[episodeIndex];
     final itemId = ep.id;
     final epMediaSourceId = ep.mediaSourceId;
@@ -2580,7 +2881,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     try {
       // 来源服务器（集可能来自其他服务器）
       final epServerId = ep.serverId ?? widget.serverId;
-      final embyService = ref.read(embyServiceForProvider(epServerId));
+      final embyService = ref.read(mediaServerForProvider(epServerId));
       final config = ref.read(embyConfigForProvider(epServerId));
 
       // 第一步：先获取 Emby 详情（获取 DV 信息，用于解码器选择）
@@ -2623,7 +2924,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
             // 多版本切换数据源：全部版本 + 当前生效版本
             _currentMediaSources = details.mediaSources;
             _activeMediaSourceId = source.id.isEmpty ? null : source.id;
+            // 695：徽章/详情面板主数据源（Emby 详情页同源）。
+            _currentMediaItem = details;
           });
+          // 695：预热——详情一到立刻刷徽章/条目（不等 5s 节流节拍）
+          unawaited(_refreshMediaInfo(force: true));
           // 多版本源就绪后同步原生线路面板（Phase 2）。
           _syncNativePanelData();
           await _loadSkipSegments(details);
@@ -2744,6 +3049,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       _videoNativeSize = size;
     });
     _applyVideoAvfilter(size);
+    // 694：尺寸就绪 → 4K 守卫可判定，重放 Anime4K（签名不变化时跳过）。
+    unawaited(_applyAnime4K());
+    unawaited(_applySdrToHdr());
+    unawaited(_applyDvFel());
+    unawaited(_applyAudioPassthrough());
     // 尺寸/媒体信息就绪 → 运行期复核 HDR（自动路由依据）
     _refreshHdrContent();
     _nudgeOverlayRepaint('尺寸变更 ${size.width.toInt()}x${size.height.toInt()}');
@@ -2811,6 +3121,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       if (applySize != null) {
         _videoNativeSize = applySize;
         _applyVideoAvfilter(applySize);
+        // 694：同上，重建后按新尺寸重放 Anime4K。
+        unawaited(_applyAnime4K());
+        unawaited(_applySdrToHdr());
+        unawaited(_applyDvFel());
+        unawaited(_applyAudioPassthrough());
       }
     });
     LogService().log('Diag',
@@ -3011,6 +3326,15 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   /// 判定为 HDR 时回写面板 `_hdrType`（1.1.187）：Emby 误标 SDR 的
   /// strm/重封装项以运行期 colorSpace 为准，保证面板取证与路由一致。
   void _refreshHdrContent() {
+    // 699：Emby DV 标志补设（赋值时机断链修复——详情数据到达后才有
+    // _embyVideoStream，此处统一刷新；_applyDvFel 另有现算双保险）。
+    // dvContent 同补：调试面板「非 DV 内容」误报的根因（只在 _loadStream
+    // 设一次，_embyVideoStream 未就绪时赋 false 后永不补）。
+    final p0 = _player;
+    if (p0 is MpvPlayerAdapter) {
+      p0.embyDoviProfile = _embyDoviProfileFrom(_embyVideoStream);
+      p0.dvContent = _embyVideoStream?.isDolbyVision == true;
+    }
     if (_hdrContent) return;
     var hdr = _embyVideoStream?.isHDR == true ||
         _embyVideoStream?.isDolbyVision == true;
@@ -3077,7 +3401,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       final expNoImage = s.videoDecoderNoImage;
       final expLowLatency = s.videoDecoderLowLatency;
       if (expNoImage || expLowLatency) {
-        var decoders = DecodeModeService.resolveDecoders(s.decodeMode);
+        // 694：MDK 硬编码硬解（忽略解码档，用户拍板）。
+        var decoders = DecodeModeService.resolveDecoders(
+            _effectiveDecodeMode(s.decodeMode));
         if (expNoImage) {
           decoders = PlayerScreen.mergeDecoderListImage(decoders, '0');
           LogService().log('Player',
@@ -3243,7 +3569,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     final mode = _effectiveVideoOutput();
     final loggedMode =
         _currentEngine == PlayerEngine.mpv ? 'mpv:$_mpvActualVideoPath' : mode;
-    LogService().log('Player', '视频输出档位切换 → $loggedMode');
+    final rawOutput = ref.read(settingsProvider).videoOutput;
+    final tvMode = ref.read(settingsProvider).tvMode;
+    // 694 诊断：TV 模式会强制 videoOutput=surfaceView（_applyTvDefaults），
+    // 档位切换连带 _surfaceViewCreated 复位——黑屏排查需看清这条触发链。
+    LogService().log('Player',
+        '视频输出档位切换 → $loggedMode (raw=$rawOutput tvMode=$tvMode surfaceCreated 复位)',
+        sync: true);
     // 档位切换销毁/重建 platform view：绑定标志复位，下次起播重新等待
     _surfaceViewCreated = false;
     if (_usesSurfaceView) {
@@ -3488,6 +3820,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     // 【真机回归】旧实现只 setPreventClose(true) 不注册标记，且误以为
     // onWindowClose 不会触发 → 点 X 直接关掉 Qt 窗、房间悬空。
     RoomExitRequest.attach();
+    // 780：自绘 ✕（进房时序竞态下可能仍在渲染）不发 WM_CLOSE——确定性
+    // 走「退出房间」确认框，不依赖 setPreventClose 的异步时序。
+    WindowControls.onCloseTap = RoomExitRequest.request;
     unawaited(_enablePreventClose());
     RoomExitRequest.seq.addListener(_onRoomExitRequested);
   }
@@ -3510,6 +3845,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   Future<void> _handleRoomExitRequest() async {
     if (_roomExitDialogOpen) return;  // 防重复弹窗
     _roomExitDialogOpen = true;
+    // 813：点击即醒（帧饿死时确认框也立刻弹出）。
+    _wakeOnTap('退出确认');
     try {
       final shouldExit = await _confirmLeaveRoom();
       if (!mounted || _disposed) return;
@@ -3521,9 +3858,14 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       // 确认：先释放关闭拦截（否则主窗永远关不掉），再关 Qt + 退页
       await _releasePreventClose();
       RoomExitRequest.detach();
+      if (WindowControls.onCloseTap == RoomExitRequest.request) {
+        WindowControls.onCloseTap = null;
+      }
       await MpvSessionPlatform.closeQtPlayer();
       if (!mounted || _disposed) return;
       await _safePopPlayerPage();
+      // 780：确认后跳 Flutter 窗口（Qt 窗已关——把主窗拉回前台/正常态）。
+      unawaited(_focusFlutterWindow());
     } finally {
       _roomExitDialogOpen = false;
     }
@@ -3538,11 +3880,209 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     } catch (_) {}
   }
 
+  /// 780：「确认后跳 Flutter 窗口」——Qt 窗关闭后把主窗拉回前台/正常态
+  /// （用户语义：点关闭 → 退出房间确认 → 确认后跳 Flutter 窗口）。
+  Future<void> _focusFlutterWindow() async {
+    if (defaultTargetPlatform != TargetPlatform.windows) return;
+    try {
+      if (await windowManager.isMinimized()) {
+        await windowManager.restore();
+      }
+      await windowManager.show();
+      await windowManager.focus();
+    } catch (e) {
+      LogService().log('Room', '聚焦主窗失败: $e');
+    }
+  }
+
   /// 679：房间并排——主窗进入并排前的 bounds（退房恢复）。
   Rect? _roomRestoreBounds;
 
   /// 677：是否已请求并排布局（收到 `splitLayout` 帧时才应用）。
   bool _roomSplitRequested = false;
+
+  /// 810：进房长帧看门狗（纯观测，仅房间、进房后 5 秒）。
+  void Function(List<FrameTiming>)? _roomJankTimings;
+  DateTime? _roomJankUntil;
+
+  /// 811：进房起点 + 「用户可感知时刻」打点。
+  ///
+  /// 810 日志实测 Flutter 侧全链路 <1s、RoomJank 零命中，说明残余「等几秒」
+  /// 不在 build/raster，也不在 RTM 各段（init 228 + login 411 + sub 171ms）。
+  /// 唯一几秒空洞 = subscribe 后固定 3s 的 whoNow 校准（55.960→58.962）。
+  /// 这些打点记录用户真正看到各元素的 wall-clock，下次日志直接与体感对表。
+  DateTime? _roomEntryStart;
+  bool _roomPanelFrameMarked = false;
+  bool _roomBroadcastMarked = false;
+  bool _roomOnlineCountMarked = false;
+
+  void _markRoomPerceived(String label) {
+    final start = _roomEntryStart;
+    if (start == null) return;
+    final ms = DateTime.now().difference(start).inMilliseconds;
+    LogService().log('Room', '[可感知] $label +${ms}ms');
+    _lastRoomFrameAt = DateTime.now();
+  }
+
+  /// 812：房间帧心跳的最近出帧时刻（timings 回调持续刷新）。
+  DateTime? _lastRoomFrameAt;
+
+  /// 812：帧守卫是否已布防（同一时间只挂一个 500ms 探针）。
+  bool _roomFrameGuardArmed = false;
+
+  /// 812：房间帧心跳定时器（进房 12 秒，每秒一拍）。
+  Timer? _roomFrameHeartbeat;
+
+  /// 812：呈现打点 + 帧守卫合一——postFrame 记录「用户看到」时刻；
+  /// 500ms 仍未出帧即判「帧被饿死」（812 日志实锤：数据 setState 后
+  /// 8.2 秒零帧产出，机制无关兜底），主动敲窗唤醒后再补记。
+  void _schedulePerceivedMark(String label) {
+    var fired = false;
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      if (fired) return;
+      fired = true;
+      if (mounted && !_disposed) _markRoomPerceived(label);
+    });
+    Future<void>.delayed(const Duration(milliseconds: 500), () {
+      if (fired || !mounted || _disposed) return;
+      fired = true;
+      LogService().log(
+          'Room', '[帧饿死] $label 超时 500ms 未出帧——主动唤醒');
+      unawaited(_pokeMainWindow(label));
+      SchedulerBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !_disposed) _markRoomPerceived('$label（唤醒后）');
+      });
+    });
+  }
+
+  /// 812：数据更新后的帧守卫——500ms 内出帧即解除；未出帧 = 引擎饿死
+  /// （`hasScheduledFrame` 仍为 true 却画不出来），主动敲醒。
+  void _armRoomFrameGuard(String reason) {
+    if (_roomFrameGuardArmed) return;
+    _roomFrameGuardArmed = true;
+    var gotFrame = false;
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      gotFrame = true;
+      _roomFrameGuardArmed = false;
+    });
+    Future<void>.delayed(const Duration(milliseconds: 500), () {
+      if (gotFrame || !mounted || _disposed) {
+        _roomFrameGuardArmed = false;
+        return;
+      }
+      _roomFrameGuardArmed = false;
+      LogService().log(
+          'Room', '[帧饿死] $reason 数据更新后 500ms 未出帧——主动唤醒');
+      unawaited(_pokeMainWindow(reason));
+    });
+  }
+
+  /// 812：帧唤醒——「Dart 已请求出帧但引擎不出帧」时主动敲醒。
+  ///
+  /// 双管：`scheduleForcedFrame` 无视 framesEnabled/lifecycle 限制直接
+  /// 向引擎要帧；Windows 再补同值 setSize（触发 WM_SIZE 逼引擎恢复
+  /// 出帧，不改变外观）。机制待 812 帧心跳取证定死，这里先自愈。
+  Future<void> _pokeMainWindow(String reason) async {
+    try {
+      SchedulerBinding.instance.scheduleForcedFrame();
+    } catch (e) {
+      LogService().log('Room', '[帧唤醒] scheduleForcedFrame 失败: $e');
+    }
+    if (defaultTargetPlatform != TargetPlatform.windows) return;
+    try {
+      final size = await windowManager.getSize();
+      await windowManager.setSize(size);
+      LogService().log(
+          'Room',
+          '[帧唤醒] 已敲窗: $reason'
+          '（${size.width.toInt()}x${size.height.toInt()}）');
+    } catch (e) {
+      LogService().log('Room', '[帧唤醒] 敲窗失败: $e');
+    }
+  }
+
+  /// 812：房间帧心跳——进房 12 秒每秒打点「距上帧 / 是否已请求出帧 /
+  /// framesEnabled / 窗口可见性 / 面板态」，下轮日志一眼定死帧饿死机制。
+  ///
+  /// 精确判据：`hasScheduledFrame == true`（Dart 要了帧）但 1s+ 没画
+  /// 出来 = 引擎饿死 → 顺手强制唤醒（自愈）。
+  void _startRoomFrameHeartbeat() {
+    _lastRoomFrameAt = DateTime.now();
+    var ticks = 0;
+    _roomFrameHeartbeat = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted || _disposed) {
+        _roomFrameHeartbeat?.cancel();
+        _roomFrameHeartbeat = null;
+        return;
+      }
+      ticks++;
+      if (ticks > 12) {
+        _roomFrameHeartbeat?.cancel();
+        _roomFrameHeartbeat = null;
+        return;
+      }
+      final last = _lastRoomFrameAt;
+      final gap =
+          last == null ? -1 : DateTime.now().difference(last).inMilliseconds;
+      final scheduled = SchedulerBinding.instance.hasScheduledFrame;
+      final framesOn = SchedulerBinding.instance.framesEnabled;
+      LogService().log(
+          'Room',
+          '[帧心跳#$ticks] 距上帧=${gap}ms 请求出帧=$scheduled '
+          'framesEnabled=$framesOn 面板态=$_roomPanelMode');
+      if (scheduled && gap > 1000) {
+        LogService().log('Room',
+            '[帧饿死] 心跳检出（距上帧 ${gap}ms 已请求出帧）——强制唤醒');
+        unawaited(_pokeMainWindow('心跳#$ticks'));
+      }
+    });
+  }
+
+  /// 813：点击即醒——弹窗/路由 push 前强制出帧。
+  ///
+  /// 812 实锤引擎可能数秒不出帧（帧饿死）；点击后新界面也要等出帧才画。
+  /// 用户刚点过窗口（必然可见），只需 `scheduleForcedFrame` 强制要一帧，
+  /// 不敲窗（同值 setSize 与弹窗布局同时进行会抖）。
+  void _wakeOnTap(String reason) {
+    try {
+      SchedulerBinding.instance.scheduleForcedFrame();
+    } catch (e) {
+      LogService().log('Room', '[帧唤醒] 点击唤醒失败: $e');
+    }
+  }
+
+  /// 813：「点击→界面出现」打点——量化搜索/分享响应（下轮日志直接对表）。
+  void _logClickToShow(String what) {
+    final t0 = DateTime.now();
+    LogService().log('Room', '[可感知] 点击$what');
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      final ms = DateTime.now().difference(t0).inMilliseconds;
+      LogService().log('Room', '[可感知] ${what}界面首帧 +${ms}ms');
+    });
+  }
+
+  void _startRoomJankWatchdog() {
+    _roomJankUntil = DateTime.now().add(const Duration(seconds: 5));
+    _roomJankTimings = (timings) {
+      _lastRoomFrameAt = DateTime.now();
+      final until = _roomJankUntil;
+      if (until == null || DateTime.now().isAfter(until)) return;
+      for (final t in timings) {
+        final build = t.buildDuration.inMilliseconds;
+        final raster = t.rasterDuration.inMilliseconds;
+        if (build > 80 || raster > 80) {
+          final view = WidgetsBinding.instance.platformDispatcher.views.first;
+          final px = view.physicalSize;
+          LogService().log(
+            'RoomJank',
+            '进房长帧 build=${build}ms raster=${raster}ms '
+            '${px.width.toInt()}x${px.height.toInt()}@${view.devicePixelRatio}',
+          );
+        }
+      }
+    };
+    WidgetsBinding.instance.addTimingsCallback(_roomJankTimings!);
+  }
 
   /// 679：退出房间确认框是否已打开（防重复弹窗）。
   bool _roomExitDialogOpen = false;
@@ -3596,6 +4136,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     // Flutter 面板窗仍是原尺寸（截图：两窗错位/堆叠）。
     // 现在预启动成功后立刻摆位，进房第一帧就是「左视频 + 右面板」。
     if (widget.roomCode != null && mounted && !_disposed) {
+      // 796：房间模式**不启用自绘标题栏**（frameless=false → 系统标题栏，
+      // 与 766 完全一致；用户红线「重做时不要动房间模式的标题栏」）。
+      unawaited(WindowControls.setFrameless(false));
       _wireRoomQtAdapter(adapter);
       setState(() {});  // 让 _roomPanelMode 立即生效
     }
@@ -3673,6 +4216,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     // 房间分支在 `_wireRoomQtAdapter` 里接；单人走 Session 接管，需在这里
     // 补上——否则 Windows 单人播完一集就停住（安卓靠 `MediaStatus.end`）。
     adapter.onPlaybackEnded = _handleQtPlaybackEnded;
+    // 803：单人模式同样接亮度滑杆（本地 UI，不依赖页面存活）。
+    _wireQtBrightness(adapter);
 
     // 664：Qt 窗口已出现 → **会话常驻接管 + 主窗口立即回详情页**
     // （用户要求：Qt 窗口一出现，另一个窗口就是详情页）。
@@ -3684,7 +4229,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     final template = mpv is MpvPlayerAdapter
         ? mpv.buildNativePlayerState().toJson()
         : <String, Object?>{};
-    template['brightness'] = _brightnessNotifier.value;
+    // 803：亮度由 Qt 本地持有（mpv 视频亮度），模板不覆盖（否则新会话
+    // 会把用户调好的滑杆拽回 50%）。
+    template.remove('brightness');
     final session = QtPlayerSession.attach(
       adapter: adapter,
       template: template,
@@ -3710,20 +4257,6 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       if (_danmakuOn) unawaited(_loadDanmaku());
       _syncNativePanelData();
     };
-    session.applyBrightness = (v) async {
-      try {
-        await ScreenBrightness().setApplicationScreenBrightness(v);
-      } catch (e) {
-        LogService().log('QtPlayer', '会话亮度设置失败: $e');
-      }
-    };
-    // Qt 亮度滑杆 → 写系统亮度（会话阶段不依赖本页面存活）
-    adapter.onBrightnessChanged = (v) {
-      unawaited(session.applyBrightness?.call(v) ?? Future<void>.value());
-      if (!mounted || _disposed) return;
-      _brightness = v;
-      _brightnessNotifier.value = v;
-    };
     // 【671 B3】不再立即 pop——播放页**隐身存活**（build 门禁
     // SizedBox.shrink + 路由 opaque:false，详情页照常透出，视觉与
     // pop 完全相同、664「另一窗=详情页」不变），弹幕装载/状态推送/
@@ -3742,6 +4275,19 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     return true;
   }
 
+  /// 803：Qt 亮度滑杆 → Dart 状态同步。
+  ///
+  /// 机制在 Qt 进程内（mpv 视频亮度直写），这里只把值同步回
+  /// `_brightnessNotifier`（面板/兼容路径显示一致）——**不写系统亮度**，
+  /// 也**不做失败回退**（mpv 属性恒可用）。
+  void _wireQtBrightness(QtPlayerAdapter adapter) {
+    adapter.onBrightnessChanged = (v) {
+      if (_disposed) return;
+      _brightness = v.clamp(0.0, 1.0);
+      _brightnessNotifier.value = _brightness;
+    };
+  }
+
   // ── 677：房间模式的 Qt 适配器接线 ──────────────────────────
 
   /// 房间模式下把 Qt 适配器接进本页（**不建 QtPlayerSession**）。
@@ -3755,19 +4301,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     if (_roomQtWired) return;
     _roomQtWired = true;
     adapter.onNativeUiCommand = _handleNativeUiCommand;
+    _wireQtBrightness(adapter);
     // 677：观众权限注入（适配器侧最后一道防线）
     adapter.canControlPlayback = _canControlPlayback;
     adapter.onTransportIntent = _handleQtTransportIntent;
-    // 亮度是本地 UI（两端都允许观众调）——房间分支没有 session，
-    // 这里直接写本页状态。
-    adapter.onBrightnessChanged = (v) {
-      if (!mounted || _disposed) return;
-      _brightness = v;
-      _brightnessNotifier.value = v;
-      unawaited(
-        ScreenBrightness().setApplicationScreenBrightness(v).catchError((_) {}),
-      );
-    };
     adapter.onSplitLayout = (layout) {
       unawaited(_applyRoomSplitLayout(layout));
     };
@@ -3775,6 +4312,16 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     adapter.onRaised = () => unawaited(_raisePanelWithQt());
     // 691：Qt 自然播完 → 自动切下一集（对齐安卓 `MediaStatus.end` 链路）
     adapter.onPlaybackEnded = _handleQtPlaybackEnded;
+    // 780：Qt 窗被关（原生 X / Alt+F4 / 进程被杀）在房间态 = 「退出房间」
+    // 语义——弹「退出房间」确认框，确认后退房并跳回 Flutter 窗口。
+    // （旧行为：静默走「回退内置播放器」，房间悬空且无任何提示。）
+    // 确认/解散流程自己关 Qt 时已 detach——hasRoomListener=false 不二次弹框。
+    adapter.onProcessExited = () {
+      if (!mounted || _disposed) return;
+      if (RoomExitRequest.hasRoomListener) {
+        RoomExitRequest.request();
+      }
+    };
     // 679：双向跟随——用户拖/缩 Qt 窗 → 面板窗贴到它右侧、等高
     // 681：记录 Qt 当前宽度（驱动 Qt 跟随时保持不变），并把面板平移过去
     adapter.onWindowMoved = (rect) {
@@ -3794,6 +4341,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     };
     // 房间并排：Qt 算矩形（它有 QScreen，多屏/DPI 都准），Dart 应用面板侧
     unawaited(_enterRoomSplitLayout());
+    // 766：**空房视频窗显示**——Qt 预热是隐藏待命（670 收到 load 才弹出），
+    // 空房永远没有 load → 播放窗不显示（真机回归：只剩面板窗、hostVisible
+    // 恒 false）。进房接线即显示；幂等，且 Qt 侧首次显示走 showWindows
+    // 全套（任务栏条目/overlay），有媒体时与 load 弹出不冲突。
+    adapter.setWindowVisible(true);
   }
 
   /// 677：Qt 播放窗的用户播放控制意图 → 房间命令。
@@ -3883,16 +4435,17 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   /// 由 Qt 的 `raised` 帧触发——用户点了 Qt 视频窗，面板也要跟上来，
   /// 否则会出现「视频在前面、面板在后面」的割裂观感。
   ///
-  /// 【为什么不调 focus()】`focus()` 会把**键盘焦点**抢到面板窗，用户
-  /// 刚点的 Qt 视频窗立刻失活（空格/方向键全失效）。这里只做「提到
-  /// 非置顶层最前」——`show(inactive: true)` 正好是这个语义：显示但
-  /// 不激活。
+  /// 【实际行为注意】`window_manager 0.5.2` 的 Windows 实现**忽略
+  /// `inactive`**：`Show()` 恒 `ShowWindowAsync + SetForegroundWindow`，
+  /// 因此本方法会把焦点抢到面板（`inactive` 参数不生效）。
+  /// 房间并排时两窗相邻，抢焦点可接受；单人模式不再走本方法
+  /// （见 `_safePopPlayerPage`：pop 后显式抬主窗）。
   Future<void> _raisePanelWithQt() async {
     if (!mounted || _disposed) return;
     if (defaultTargetPlatform != TargetPlatform.windows) return;
-    if (widget.roomCode == null) return;
+    // 698 N76：Qt 侧联动信号仅在联动开关（topmost_）开启时发出，单人模式
+    // 不启用该开关且不注册 onRaised——本方法实际只服务房间并排。
     try {
-      // 已可见时 `show()` 仍会抬 z-order；`inactive: true` 保证不抢焦点。
       await windowManager.show(inactive: true);
     } catch (e) {
       LogService().log('Room', '面板联动抬升失败: $e');
@@ -3905,6 +4458,16 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     if (!_roomSplitRequested) return;  // 非房间/未请求
     final qt = MpvSessionPlatform.activeQtAdapter;
     if (qt == null || !qt.isAlive) return;
+    // 766：**摆位延后到首帧+转场之后**——setBounds/FRAMECHANGED 会重建
+    // 窗口渲染 surface，若叠进进场淡入（150ms）与首帧合成，进房会「卡
+    // 一会儿」（真机取证：首帧前 4.4s 空洞）。等首帧落定 + 转场余量再动
+    // 窗口几何。取证打点（push→首帧→摆位）供残余卡顿定位。
+    LogService().log('Room', '[打点] 摆位请求收到，排队等首帧+转场');
+    await WidgetsBinding.instance.endOfFrame;
+    if (!mounted || _disposed) return;
+    await Future<void>.delayed(const Duration(milliseconds: 250));
+    if (!mounted || _disposed) return;
+    LogService().log('Room', '[打点] 摆位开始（首帧+转场后）');
     try {
       if (data['ok'] != true) {
         LogService().log('Room', '工作区放不下双窗并排，退回单窗');
@@ -4137,6 +4700,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   Future<void> _exitRoomSplitLayout() async {
     _roomSplitRequested = false;
     _roomQtWired = false;
+    // 796：退房 → 恢复自绘无边框标题栏（非房间）。
+    unawaited(WindowControls.setFrameless(true));
     final qt = MpvSessionPlatform.activeQtAdapter;
     qt?.setFollowParent(false);
     // 687：退房 → 恢复 Qt 窗的原生标题栏三钮（单人播放需要）。
@@ -4319,13 +4884,27 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   ///
   /// 594：`_resourceGroups` 为空时返回上次非空值（见
   /// [_lastNonEmptyResourceGroups] 注释）。
+  ///
+  /// 700：选集面板只显示**当前集所在季**（飞牛/Emby 通用·拍板）——
+  /// 仅过滤含当前集的资源组，其他资源组不动；`_episodes` 全量索引语义不变。
   List<NativeResourceGroup> _nativeResourceGroups() {
+    final curIdx = _currentEpisodeIndex;
+    final curId = (curIdx >= 0 && curIdx < _episodes.length)
+        ? _episodes[curIdx].id
+        : null;
+    final curSeason =
+        curId != null ? _episodes[curIdx].season : null;
     final groups = _resourceGroups
-        .map((g) => NativeResourceGroup(
+        .map((g) {
+          final groupHasCur = curId != null &&
+              g.seasons.any((s) => s.episodes.any((e) => e.id == curId));
+          return NativeResourceGroup(
               name: g.name,
               isMovie: g.isMovie,
               collapsed: g.collapsed,
               seasons: g.seasons
+                  .where((s) =>
+                      !groupHasCur || s.seasonNumber == curSeason)
                   .map((s) => NativeSeasonGroup(
                         seasonNumber: s.seasonNumber,
                         collapsed: s.collapsed,
@@ -4337,14 +4916,18 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                                 name: e.name,
                                 season: e.season,
                                 number: e.number,
-                                poster: e.poster,
+                                // 700：海报走本机图片代理（原生加载器零鉴权）。
+                                poster: e.poster.isEmpty
+                                    ? ''
+                                    : LocalMediaProxy.instance.image(e.poster),
                                 isPlaying: flatIndex == _currentEpisodeIndex,
                               );
                             })
                             .toList(growable: false),
                       ))
                   .toList(growable: false),
-            ))
+            );
+        })
         .toList(growable: false);
     if (_resourceGroupsCleared) {
       // 用户主动删空：真清空（否则原生永远显示删除前的旧列表）。
@@ -4378,21 +4961,22 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     );
     mpv.nativeDanmakuComments = _danmakuComments;
     mpv.applyNativePanelData(
-      episodes: List<NativeEpisode>.generate(
-        _episodes.length,
-        (i) => NativeEpisode(
-          index: i,
-          title: _episodes[i].name,
-          // 方案 A：给原生加载器带认证。Emby 图片需要 X-Emby-Token 或
-          // api_key 查询参数；原生 NativeLogoLoader 不带认证头，方案 A
-          // 直接在 URL 里带 token（本机内存，不落盘）。
-          poster: _episodes[i].poster.isNotEmpty
-              ? '${_episodes[i].poster}${_episodes[i].poster.contains('?') ? '&' : '?'}api_key=$_currentToken'
-              : '',
-          number: _episodes[i].number,
-        ),
-        growable: false,
-      ),
+      // 700：选集面板只显示**当前集所在季**（飞牛/Emby 通用·拍板）；
+      // index 保持 `_episodes` 全量下标（切换语义不变）。
+      episodes: [
+        for (final i in _panelEpisodeIndexes())
+          NativeEpisode(
+            index: i,
+            title: _episodes[i].name,
+            // 700（U2·④）：海报走**本机图片代理**（URL 自带通行）——原生
+            // 加载器无法带鉴权头，旧「方案 A」URL 拼 api_key 对飞牛 Authx
+            // 签名有害且服务器不认；代理注入鉴权头转发，三端统一稳定。
+            poster: _episodes[i].poster.isNotEmpty
+                ? LocalMediaProxy.instance.image(_episodes[i].poster)
+                : '',
+            number: _episodes[i].number,
+          ),
+      ],
       versions: List<NativeVersion>.generate(
         _currentMediaSources.length,
         (i) => NativeVersion(index: i, title: _currentMediaSources[i].name),
@@ -4404,6 +4988,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         title: _currentEpisodeTitle,
         logoUrl: isRoom ? null : widget.logoUrl,
         networkSpeedText: networkText,
+        mediaInfoJson: _mediaInfoJson,
         clockFormat: settings.topBarClockFormat.storageValue,
         glassUi: settings.glassUi,
         engineLabel: _currentEngine.shortLabel,
@@ -4427,6 +5012,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         danmakuSearching: _dmSearching,
         danmakuSearchError: _dmSearchError,
         danmakuSearchKeyword: _danmakuSearchKeyword() ?? '',
+        anime4kStatus: _anime4kStatus,
+        anime4kEnabled: ref.read(settingsProvider).anime4kEnabled,
+        sdrToHdrStatus: _sdrToHdrStatus,
+        dynamicBrightnessStatus: _dynamicBrightnessStatus,
+        dvFelStatus: _dvFelStatus,
         danmakuSpeed: settings.danmakuSpeed,
         danmakuFontSize: settings.danmakuFontSize,
         danmakuColorMode: settings.danmakuColorMode,
@@ -4483,8 +5073,6 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     //
     // Qt 侧消费的是同一份 `NativePlayerState`（87 字段），与安卓/鸿蒙
     // 原生 UI 一致。这里额外附带 `playUrl`，Qt 据此决定是否需要 loadfile。
-    // 660：补充 `brightness`（在 _brightnessNotifier，不在 adapter）和
-    // `logoUrl`（已在 NativePlayerState，但需确认传入）。
     final qt = MpvSessionPlatform.activeQtAdapter;
     if (qt != null && !qt.isDisposed) {
       // 【窗口 697 回归：Windows 弹幕一直是 0 个】
@@ -4497,7 +5085,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       stateJson['durationMs'] = qt.duration;
       stateJson['paused'] = qt.state != AdapterPlaybackState.playing;
       stateJson['speed'] = qt.playbackRate;
-      stateJson['brightness'] = _brightnessNotifier.value;
+      // 803：亮度是 **Qt 本地状态**（mpv 视频亮度，用户拖滑杆/QML 滚轮
+      // 改的就是它）。空闲引擎快照里的 brightness 恒为默认 0.5，不剔掉会
+      // 在每次状态推送时把滑杆拽回 50%（与音量/位置同类的「镜像拽回」坑）。
+      stateJson.remove('brightness');
       // 681：Qt 接管时 `_player` 是**空闲引擎**（`_prepared` 恒 false），
       // 直接用会让 Qt 的占位层「请从资源面板选择要播放的内容」永远显示
       // ——即使 mpv 正在播。改用 Qt 的真实播放态判断。
@@ -4507,6 +5098,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       // `stopPlayback()` 回传的 `paused:true` 会把状态翻成 `paused`
       // → 删空资源后仍判「有内容」→ 占位文字不显示（真机回归）。
       stateJson['playerReady'] = qt.isAlive && qt.hasMedia;
+      // 700：图片鉴权 token（QML 图片拦截器注入请求头；选集面板封面）。
+      stateJson['imageToken'] = MpvSessionPlatform.imageAuthToken;
       qt.pushNativeState(
         stateJson,
         playUrl: _currentPlayUrl,
@@ -4517,9 +5110,368 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   /// 699：上一次轻量弹幕推送的内容签名（去重，避免 500ms 白推）。
   String _lastQtDanmakuSig = '';
 
+  /// 696：Qt 弹幕增量推送状态——只发没见过的条目（key = timeMs:text），
+  /// 换源/屏蔽规则/大跨度 seek 时清空重发（reset）。
+  final Set<String> _qtDanmakuPushedKeys = <String>{};
+  int _qtDanmakuGen = -1;
+  String _qtDanmakuFilterSig = '';
+  int _qtDanmakuLastPosMs = 0;
+
   /// 694 M3：弹幕弹窗共用控制器（Flutter sheet / QML / Android 面板）。
   DanmakuSearchController? _dmPanelController;
   String _dmPanelSignature = '';
+
+  /// 694：Anime4K 状态行（调试面板显示）与应用签名（变化才重放）。
+  String _anime4kStatus = '关';
+
+  // ── 698/699：SDR→HDR 增强状态（调试面板两行：直出 / 动态亮度增强）──
+  String _sdrToHdrStatus = '关';
+  String _dynamicBrightnessStatus = '关';
+
+  /// 699：DV P7 FEL 增强层合成状态（调试面板行）。
+  String _dvFelStatus = '— 非 P7';
+
+  /// 699：P7 判定重放（属性/轨晚到时补判）。
+  Timer? _dvFelRetryTimer;
+  int _dvFelRetryCount = 0;
+
+  /// 699：**活干完**（EL 轨识别 + 双下发完成）→ 停止补扫/短路 tick。
+  bool _dvFelResolved = false;
+
+  /// 699：已下发的开关态（tick 短路判据）。
+  bool? _dvFelAppliedSwitch;
+
+  /// 698：应用 SDR→HDR 增强（① 直出 mpv 属性 + ② 上映射着色器）。
+  /// 调用时机同 [_applyAnime4K]（初始化 / 尺寸就绪 / 设置变更）。
+  /// 699：杜比视界 P7 FEL 增强层合成——开关下发（EL dependent 轨选中/取消）
+  /// + 生效状态（调试面板）。
+  ///
+  /// 机制见 [DvFelGuard]：mpv 0.42 `dovi_split` 拆出虚拟 EL dependent 轨，
+  /// 开关 = `track-list/N/selected`。字段名均走标量子属性（鸿蒙 MpvLib 不
+  /// 支持 NODE）。
+  ///
+  /// 【判据优先级（源码实证定案）】
+  /// 1. **EL dependent 轨**（码流层提取，恒有值——dovi_split BSF 产物，
+  ///    本身就是交织 P7 铁证）；
+  /// 2. **轨级 profile**（`track-list/N/dolby-vision-profile`——BL 的
+  ///    值来自 MKV dvcC/dvvC box，封装缺失时 `unavailable` 读空，
+  ///    EL 轨恒有；故扫**所有**轨）；
+  /// 3. **Emby 元数据现算**（`ExtendedVideoSubType=DoviProfile76` 等——
+  ///    不读适配器缓存，直接 `_embyVideoStream` 现取，免疫赋值时机断链）。
+  ///
+  /// 【EL 轨可见性】`show-dependent-tracks=no`（默认）时 dependent 轨
+  /// 被 `track_is_visible` 过滤出 track-list——扫描前必须先开（699 修
+  /// 「资源是 P7 却显示非 P7」的主犯）。
+  Future<void> _applyDvFel() async {
+    final settings = ref.read(settingsProvider);
+    // 699 tick 减耗：**活干完**（EL 识别 + 双下发）且开关态一致 → 短路
+    // （500ms tick 会配对调用本函数；短路后零 IPC）。注意终止条件是
+    // 「resolved」不是「P7 判定命中」——emby 兜底会早于 mpv 轨就绪命中，
+    // 以判定为终止会把补扫掐死在 tracks=0 的窗口（真机回归）。
+    if (_dvFelResolved && _dvFelAppliedSwitch == settings.dvFel) return;
+    // EL dependent 轨默认隐藏（track_is_visible 过滤）——先显形再扫描。
+    await _setMpvProperty('show-dependent-tracks', 'yes');
+    // 当前播放轨 id（= BL；判 EL 用「非当前轨」——mpv 会把 EL 连带自动
+    // 选中，旧 `!selected` 判据把真 EL 排除（三端「未合成」真因））。
+    final curIdStr = await _readMpvProperty('current-tracks/video/id');
+    final curId = int.tryParse(curIdStr?.trim() ?? '') ?? -1;
+    // 轨扫描（EL dependent 轨 = dovi_split 产物；也是开关下发目标）。
+    final tracks = <DvFelTrack>[];
+    for (var n = 0; n < DvFelGuard.maxScanTracks; n++) {
+      final type = await _readMpvProperty('track-list/$n/type');
+      if (type == null || type.isEmpty) break;
+      if (type != 'video') continue;
+      final dep = await _readMpvProperty('track-list/$n/dependent');
+      final sel = await _readMpvProperty('track-list/$n/selected');
+      final prof =
+          await _readMpvProperty('track-list/$n/dolby-vision-profile');
+      final img = await _readMpvProperty('track-list/$n/image');
+      final art = await _readMpvProperty('track-list/$n/albumart');
+      final title = await _readMpvProperty('track-list/$n/title');
+      final idStr = await _readMpvProperty('track-list/$n/id');
+      final id = int.tryParse(idStr?.trim() ?? '') ?? -2;
+      // 700 合成态取证：decoder 非空 = 该轨真在解码（EL 轨 = 真合成证据）。
+      final dec = await _readMpvProperty('track-list/$n/decoder');
+      tracks.add(DvFelTrack(
+        index: n,
+        dependent: DvFelGuard.parseFlag(dep),
+        selected: DvFelGuard.parseFlag(sel),
+        dolbyVisionProfile: int.tryParse(prof?.trim() ?? '') ?? 0,
+        image: DvFelGuard.parseFlag(img),
+        albumart: DvFelGuard.parseFlag(art),
+        title: title ?? '',
+        isCurrent: id == curId && curId >= 0,
+        decoder: dec ?? '',
+      ));
+    }
+    final elIndex = DvFelGuard.findElTrackIndex(tracks);
+    final anyTrackProfile7 =
+        tracks.any((t) => t.dolbyVisionProfile == 7);
+    // Emby 兜底**现算**（699：embyDoviProfile 适配器缓存受赋值时机断链，
+    // 实测 PlaybackInfo 带 ExtendedVideoSubType 但缓存恒 0——现取免疫）。
+    final embyProfile = _embyDoviProfileFrom(_embyVideoStream);
+    final profileStr =
+        await _readMpvProperty('current-tracks/video/dolby-vision-profile');
+    final judged = DvFelGuard.judgeP7(
+      mpvProfileStr: profileStr,
+      embyProfile: embyProfile,
+      elTrackPresent: elIndex != null,
+      anyTrackProfile7: anyTrackProfile7,
+    );
+    String status;
+    if (!judged.isP7) {
+      // 附三源诊断值（真机一眼定案：mpv:0 轨:无 Emby:0 之类）。
+      status = '${DvFelGuard.statusLabel(DvFelState.notP7)}'
+          '（${DvFelGuard.diagnose(mpvProfileStr: profileStr, embyProfile: embyProfile, elTrackPresent: elIndex != null)}）';
+    } else if (MpvSessionPlatform.isOhos) {
+      // 【700 拍板】鸿蒙 EL 链路撤下等上游——内核默认不编 dovi_split
+      //（build_ohos.sh OHOS_ENABLE_DV_EL=1 才编），EL 轨/EL 解码器一律
+      // 不建、不下发 vf/selected，只播基础层（天然不冻结）。
+      status = '— 鸿蒙 EL 等上游（现播基础层）';
+      _dvFelResolved = true;
+    } else if (elIndex == null) {
+      // 声明/实测 P7 但流里无增强层（转码剥掉 / 旧内核不拆 / BSF 缺失）。
+      status = DvFelGuard.statusLabel(
+          DvFelState.engineUnsupported, judged.source);
+    } else {
+      // 【双管齐下（699）】一个管「混不混」、一个管「干不干活」：
+      // - vf=format=enhancement-layer：合成层丢弃增强层帧（开关关时
+      //   画面确定只用基础层）；
+      // - track-list/N/selected：EL 轨踢出解码/拉流（开关关时
+      //   码率与解码负载减半——弱网卡顿主因之一）。
+      await _setMpvProperty(
+          'vf', DvFelGuard.enhancementVf(settings.dvFel));
+      await _setMpvProperty(
+          'track-list/$elIndex/selected', settings.dvFel ? 'yes' : 'no');
+      var vo = await _readMpvProperty('current-vo') ?? '';
+      // 699：vo 读空兜底——Android surface 档/鸿蒙/Win Qt 均为 gpu-next
+      //（texture 档为 gpu）。读空不再误报「vo 非 gpu-next」。
+      if (vo.isEmpty) {
+        vo = (defaultTargetPlatform == TargetPlatform.windows ||
+                defaultTargetPlatform == TargetPlatform.android)
+            ? 'gpu-next(兜底)'
+            : 'gpu-next(兜底)';
+      }
+      // 【700 合成态取证】EL 轨 decoder 非空才算真合成——resolve 的
+      // elDecoding 输入；「✓ 已合成」不再盲信（开而 EL 没解码 → elIdle）。
+      //（本分支 elIndex 已判非空。）
+      final elDecoding = tracks
+          .where((t) => t.index == elIndex)
+          .firstOrNull
+          ?.decoder
+          .isNotEmpty ??
+          false;
+      status = DvFelGuard.statusLabel(
+        DvFelGuard.resolve(
+          enabled: settings.dvFel,
+          isP7: true,
+          gpuNext: vo.contains('gpu-next'),
+          elTrackIndex: elIndex,
+          elDecoding: elDecoding,
+        ),
+        judged.source,
+      );
+      // 「活干完」= EL 轨识别 + 双下发完成（这才终止补扫——P7 判定命中
+      // 不等于完成，emby 兜底会早于 mpv 轨就绪命中，见 12:59 日志回归）。
+      // 【700】开关开还要 EL 解码器真跑起来才算完（elIdle 继续补扫——
+      // 解码器创建晚于轨就绪，起播头几秒 elIdle 是正常的）；开关关 =
+      // 双下发完成即完。
+      _dvFelResolved = !settings.dvFel || elDecoding;
+    }
+    if (_dvFelStatus != status) {
+      _dvFelStatus = status;
+      if (mounted && !_disposed) _syncNativePanelData();
+    }
+    // 699 诊断增强：每轨明细 + 显形开关读回 + vo 原文（异常一次定案）。
+    final showDep = await _readMpvProperty('show-dependent-tracks');
+    final voRaw = await _readMpvProperty('current-vo') ?? '';
+    final trackDump = tracks
+        .map((t) =>
+            '${t.index}{dep=${t.dependent ? 1 : 0} sel=${t.selected ? 1 : 0} '
+            'prof=${t.dolbyVisionProfile} img=${t.image ? 1 : 0} '
+            'cur=${t.isCurrent ? 1 : 0} dec=${t.decoder.isEmpty ? 0 : 1} '
+            '"${t.title}"}')
+        .join(' ');
+    // WARN 捕获：mpv 侧 'dovi_split' BSF not available / Profile 7 splitter
+    // 等关键警告是 EL 轨不创建的一锤定音证据（699 安卓真因即此类）——
+    // 适配器 ring 里捞出来拼进本行，免翻全量日志。
+    final mpvWarn = (_player is MpvPlayerAdapter)
+        ? (_player as MpvPlayerAdapter)
+            .recentMpvErrors()
+            .where((e) =>
+                e.contains('dovi') ||
+                e.contains('Dolby') ||
+                e.contains('BSF') ||
+                e.contains('enhancement'))
+            .join(' | ')
+        : '';
+    LogService().log('DV-FEL',
+        'status=$status (dvFel=${settings.dvFel}, profile=${profileStr ?? '-'}, tracks=${tracks.length}, el=$elIndex, emby=$embyProfile, showDep=${showDep == null ? '读取失败' : (showDep.isEmpty ? '空(疑bool串化失败)' : showDep)}, vo=$voRaw) tracks=[$trackDump]${mpvWarn.isEmpty ? '' : ' mpvWarn=[$mpvWarn]'}');
+    _dvFelAppliedSwitch = settings.dvFel;
+    _armDvFelRetry();
+  }
+
+  /// 699：补扫重放（属性/轨起播后才就绪）——未 resolved 前每 2s 重判，
+  /// EL 识别+下发完成或超限（约 30s）即停；换媒由 [_loadStream] 清零重启。
+  void _armDvFelRetry() {
+    if (_dvFelResolved) return;
+    if (_dvFelRetryCount >= 15) return;
+    _dvFelRetryTimer?.cancel();
+    _dvFelRetryTimer = Timer(const Duration(seconds: 2), () {
+      _dvFelRetryTimer = null;
+      if (!mounted || _disposed) return;
+      _dvFelRetryCount++;
+      unawaited(_applyDvFel());
+    });
+  }
+
+  /// 已下发的音频直通组合（签名短路）。
+  String? _audioPassthroughSig;
+
+  /// 【700 鸿蒙直通喂法·验证期开关】ao_ohaudio 的 `ohaudio-passthrough-mode`：
+  /// 2 = 裸 E-AC-3 帧（剥 IEC61937 burst 头；Android ENCODING_E_AC3 同款
+  /// 语义，**默认/首选**）；1 = IEC61937 封装原样喂。
+  /// 全 GitHub 无 OH Audio E_AC3 公开用例，两种喂法需真机点灯验证——
+  /// 构建时 `--dart-define=OHOS_PT_MODE=1` 切换（验过即定稿，届时删开关）。
+  static const int kOhosPtFeedMode =
+      int.fromEnvironment('OHOS_PT_MODE', defaultValue: 2);
+
+  /// 音频直通下发（bitstream passthrough）。
+  ///
+  /// 【机制】mpv `audio-spdif`：列出走 IEC61937 直通的编码（不解码直发
+  /// 功放）；`af=lavcac3enc`：多声道 PCM 转 AC3 640k 透传（兜底开关）。
+  /// mpv 自带回落：直通建不出音频输出 → 自动退回 PCM 不哑。
+  /// 【鸿蒙】系统仅 E_AC3 接口（API 19+）：只列 eac3；AC3 内容经
+  /// E-AC3 兼容通路（Kodi 技巧，ao 侧处理）。
+  /// 【iOS】Erika 引擎无 mpv 通路 → 静默跳过。
+  Future<void> _applyAudioPassthrough() async {
+    final settings = ref.read(settingsProvider);
+    final on = settings.audioPassthrough;
+    final fallback = on && settings.audioPassthroughFallback;
+    final ohos = MpvSessionPlatform.isOhos;
+    final sig = '$on/$fallback/$ohos';
+    if (_audioPassthroughSig == sig) return;
+    // iOS（Erika）无 mpv → 标记后跳过（不算未完成）。
+    if (defaultTargetPlatform == TargetPlatform.iOS) {
+      _audioPassthroughSig = sig;
+      return;
+    }
+    _audioPassthroughSig = sig;
+    // 直通编码清单：鸿蒙限 eac3（系统唯一压缩接口）；其余端全格式。
+    final spdif = on ? (ohos ? 'ac3,eac3' : 'ac3,eac3,dts,dts-hd,truehd') : '';
+    await _setMpvProperty('audio-spdif', spdif);
+    // 兜底：多声道 PCM（≥3 声道）转码透传。鸿蒙转 eac3（系统接口）。
+    final af = fallback
+        ? (ohos ? 'lavcac3enc=encoder=eac3' : 'lavcac3enc')
+        : '';
+    await _setMpvProperty('af', af);
+    // 【700 鸿蒙】喂法开关（ao init 时读取；换媒/重进生效）。
+    if (ohos) {
+      await _setMpvProperty('ohaudio-passthrough-mode', '$kOhosPtFeedMode');
+    }
+    LogService().log('Audio',
+        '直通: on=$on 兜底=$fallback spdif=${spdif.isEmpty ? '(关)' : spdif} af=${af.isEmpty ? '(无)' : af}${ohos ? ' 喂法=$kOhosPtFeedMode' : ''}');
+  }
+
+  /// 699 卡顿归因：开始缓冲时记录「码率 vs 网速」（网络不足明示）。
+  Future<void> _logStallAttribution() async {
+    final rateBps = await _readVideoStreamRate();
+    final kbps = _mediaBitrate > 0 ? _mediaBitrate : _videoBitrate;
+    LogService().log('Diag',
+        stallAttribution(kbps: kbps, rateKbps: rateBps == null ? null : (rateBps * 8 / 1000).round()));
+  }
+
+  Future<void> _applySdrToHdr() async {
+    final settings = ref.read(settingsProvider);
+    final mpv = _player;
+    final isHdrContent = mpv is MpvPlayerAdapter ? mpv.isHdrContent : false;
+    // iOS（Erika，非 mpv）无 mpv 通路 → 静默跳过。
+    final isIos = defaultTargetPlatform == TargetPlatform.iOS;
+    // 显示 HDR 能力：mpv 适配器回读；未知时保守按「不支持」（静默跳过）。
+    bool displayHdr = false;
+    if (mpv is MpvPlayerAdapter) {
+      displayHdr = mpv.mpvDisplayHdr ?? false;
+    }
+    final directOn = settings.sdrToHdr;
+
+    // ① 直出：写 mpv target-trc=pq + target-peak（守卫：非 HDR 屏 / 片源 HDR / iOS）。
+    final directSkip = SdrToHdrDirectGuard.check(
+      directOn: directOn,
+      displayHdr: displayHdr,
+      isHdrContent: isHdrContent,
+    );
+    String directStatus;
+    if (isIos) {
+      directStatus = '跳过：iOS 无 mpv';
+    } else if (directSkip != SdrToHdrDirectSkipReason.none) {
+      directStatus = directSkip.label;
+    } else {
+      directStatus = '✓ 直出 ${settings.sdrToHdrTargetNits}nits';
+      final mpvAdapter = mpv;
+      if (mpvAdapter is MpvPlayerAdapter) {
+        mpvAdapter.setSdrToHdr(
+          enabled: true,
+          targetNits: settings.sdrToHdrTargetNits,
+        );
+      }
+    }
+    // 关闭直出时回退 SDR 输出。
+    if (!directOn && !isIos && mpv is MpvPlayerAdapter) {
+      mpv.setSdrToHdr(enabled: false);
+    }
+
+    // ② 动态亮度增强（单选，与 Anime4K 互斥；699 起与开关①解耦）。
+    //
+    // 【生效判定（699 定稿）】跟随「输出是否 HDR」：HDR 片源（自动直出）
+    // 或开开关①（SDR 转 HDR 直出）→ 生效；SDR 输出**不应用**（抬升的
+    // 高光装不下、裁切发白，不是增强）。
+    final hdrOutput = isHdrContent || directOn;
+    String dynStatus;
+    if (!settings.dynamicBrightness) {
+      // 未选中：glsl-shaders 槽位归 Anime4K/off 管，这里**绝不碰**链
+      //（旧实现在 `off` 时也清链，会误删 Anime4K 的链——竞态）。
+      dynStatus = '关';
+    } else if (isIos) {
+      dynStatus = '跳过：iOS 无 mpv';
+      await _setMpvProperty('glsl-shaders', '');
+    } else {
+      final skip = DynamicBrightnessGuard.check(
+        enabled: true,
+        displayHdr: displayHdr,
+        hdrOutput: hdrOutput,
+      );
+      if (skip != DynamicBrightnessSkipReason.none) {
+        dynStatus = skip.label;
+        // 选了但守卫拦截 → 清空链（避免残留；Anime4K 已因单选跳过）。
+        await _setMpvProperty('glsl-shaders', '');
+      } else {
+        final result = await DynamicBrightnessPipeline.apply(
+          enabled: true,
+          displayHdr: displayHdr,
+          hdrOutput: hdrOutput,
+          setProperty: _setMpvProperty,
+          readProperty: _readMpvProperty,
+          recentErrors: _recentMpvErrors,
+        );
+        dynStatus = result.statusLabel;
+        if (!result.applied) {
+          await _setMpvProperty('glsl-shaders', '');
+        }
+      }
+    }
+
+    if (_sdrToHdrStatus != directStatus) {
+      _sdrToHdrStatus = directStatus;
+      if (mounted && !_disposed) _syncNativePanelData();
+    }
+    if (_dynamicBrightnessStatus != dynStatus) {
+      _dynamicBrightnessStatus = dynStatus;
+      if (mounted && !_disposed) _syncNativePanelData();
+    }
+    LogService().log('SDR→HDR',
+        '直出=$directStatus | 动态亮度增强=$dynStatus (display=$displayHdr)');
+  }
+  String _anime4kSig = '';
 
   /// 弹幕弹窗状态镜像（进 NativePlayerUiExtras 快照，原生壳只读渲染）。
   String _dmBindingLabel = '未匹配';
@@ -4536,7 +5488,16 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   /// 与 [_syncNativePanelData] 的区别：这里**不重建**剧集/版本/轨道列表，
   /// 只把当前弹幕窗口 + 统计塞进一份最小快照，成本与播放位置成正比而非
   /// 与剧集数量成正比。
+  ///
+  /// 696：**增量推送**——只发没见过的条目（key = timeMs:text 去重），不再
+  /// 整窗每 500ms 全量重推（QVariantList 全量重建 + QML 全量 reindex =
+  /// 「一顿一顿」的 2Hz GC 节律源）。换集/屏蔽规则变化 → reset 全量重发
+  /// + QML 清缓存（旧集弹幕不串场）；回跳 seek → 只清已推集合并重发
+  /// （QML 飞行缓存保留，行号不跳）。
   void _pushQtDanmakuTick() {
+    // 698 N62：弹幕开关门控——关闭时不推（Windows「关了弹幕还在显示」
+    // 根因：tick 无门控，QML 收到推送就渲染）。
+    if (!_danmakuOn) return;
     final mpv = _player;
     final qt = MpvSessionPlatform.activeQtAdapter;
     if (mpv is! MpvPlayerAdapter || qt == null || qt.isDisposed || _disposed) {
@@ -4545,17 +5506,48 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     final posMs = qt.position;
     final window = mpv.buildDanmakuWindowFor(posMs);
     final stats = mpv.danmakuStats;
-    // 【必须按「内容是否变化」去重，不能按「是否为空」提前 return】
-    // 窗口从非空变空（弹幕全过期 / 关弹幕）时也要推一次空列表，
-    // 否则 Qt 侧会保留上一批弹幕节点继续显示。
-    final sig = '${window.length}|${window.isEmpty ? '' : window.first.timeMs}'
-        '|${window.isEmpty ? '' : window.last.timeMs}'
-        '|${stats.total}|${stats.onscreen}|${stats.blocked}';
-    if (sig == _lastQtDanmakuSig) return;
-    _lastQtDanmakuSig = sig;
+    final filterSig = mpv.danmakuFilterSig;
+    // reset（换源/换屏蔽规则）→ Qt 侧清缓存；回跳 seek → 只重发（行号稳定）。
+    final reset = mpv.danmakuGeneration != _qtDanmakuGen ||
+        filterSig != _qtDanmakuFilterSig;
+    if (reset || posMs + 1000 < _qtDanmakuLastPosMs) {
+      _qtDanmakuPushedKeys.clear();
+    }
+    _qtDanmakuGen = mpv.danmakuGeneration;
+    _qtDanmakuFilterSig = filterSig;
+    _qtDanmakuLastPosMs = posMs;
+    // 集合粗上限：清空无害（重复条目 QML reindex 去重、过期条目
+    // syncFlying 自然淘汰）。
+    if (_qtDanmakuPushedKeys.length > 4000) _qtDanmakuPushedKeys.clear();
+    final fresh = <NativeDanmakuItem>[];
+    for (final e in window) {
+      if (!_qtDanmakuPushedKeys.add('${e.timeMs}:${e.text}')) continue;
+      // 710：首推/reset 过滤已飞太久的过期条目——弹幕加载晚（真机：开播
+      // 67s 才 loaded）或 reset 重推时，窗口里含 timeMs < pos-1s 的在飞
+      // 条目，Qt 侧按 elapsed 算 x → 直接落在屏幕中段「凭空蹦出」。
+      // 丢掉这些条目（只丢 >1s 的，1s 内的仍在右边缘附近，从右进自然）。
+      if (reset && e.timeMs < posMs - 1000) continue;
+      fresh.add(e);
+    }
+    if (fresh.isEmpty && !reset) {
+      // 条目无新增：只推统计（「在屏」等仍要跟手），全都没变才跳过。
+      final sig = '${stats.total}|${stats.onscreen}|${stats.blocked}';
+      if (sig == _lastQtDanmakuSig) return;
+      _lastQtDanmakuSig = sig;
+      qt.pushStatePatch(
+        <String, Object?>{
+          'danmakuTotal': stats.total,
+          'danmakuBlocked': stats.blocked,
+          'danmakuOnscreen': stats.onscreen,
+        },
+      );
+      return;
+    }
+    _lastQtDanmakuSig = '${stats.total}|${stats.onscreen}|${stats.blocked}';
     qt.pushNativeState(
       <String, Object?>{
-        'danmakuItems': window.map((e) => e.toJson()).toList(growable: false),
+        if (reset) 'danmakuReset': true,
+        'danmakuItems': fresh.map((e) => e.toJson()).toList(growable: false),
         'danmakuTotal': stats.total,
         'danmakuBlocked': stats.blocked,
         'danmakuOnscreen': stats.onscreen,
@@ -4589,6 +5581,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         if (shouldPop) {
           await _safePopPlayerPage();
           await MpvSessionPlatform.closeQtPlayer();
+          // 780：确认后跳 Flutter 窗口（Qt 窗已关——主窗拉回前台）。
+          unawaited(_focusFlutterWindow());
         } else {
           // 取消：把 Qt 播放窗拉回最前（否则焦点还在面板上）
           MpvSessionPlatform.activeQtAdapter?.focus();
@@ -4628,6 +5622,16 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         }
       case ToggleDanmaku():
         _toggleDanmaku();
+      case ToggleAnime4K():
+        // 694：调试面板隐藏开关（真机验证入口；设置页开关是正式入口）。
+        final cur = ref.read(settingsProvider).anime4kEnabled;
+        LogService().log('Anime4K', 'toggle cmd received, cur=$cur -> ${!cur}');
+        unawaited(ref
+            .read(settingsProvider.notifier)
+            .update(anime4kEnabled: !cur));
+        unawaited(_applyAnime4K(force: true));
+        unawaited(_applySdrToHdr());
+        unawaited(_applyDvFel());
       case SearchDanmaku(:final keyword):
         unawaited(_searchDanmakuFromPanel(keyword));
       case BindDanmaku(:final episodeId):
@@ -4787,7 +5791,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     // 原生 UI 桥先拆除：监听器随旧适配器销毁（在其 dispose 释放
     // ValueNotifier 之前 removeListener，避免对已释放对象操作）。
     _detachNativeUiBridge(old);
-    LogService().log('Player', '[dispose-old] 开始 type=${old.runtimeType}');
+    LogService().log('Player', '[dispose-old] 开始 type=${old.runtimeType}', sync: true);
     if (old is AsyncDisposablePlayer) {
       final disposable = old as AsyncDisposablePlayer;
       try {
@@ -4797,19 +5801,19 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         // 后台销毁 → 与新建的 gpu-next 渲染上下文抢同一 HWND/驱动资源。
         await disposable.disposeAsync().timeout(const Duration(seconds: 4));
       } catch (e) {
-        LogService().log('Player', '[dispose-old] disposeAsync 异常: $e');
+        LogService().log('Player', '[dispose-old] disposeAsync 异常: $e', sync: true);
       }
-      LogService().log('Player', '[dispose-old] disposeAsync 完成');
+      LogService().log('Player', '[dispose-old] disposeAsync 完成', sync: true);
       await Future<void>.delayed(const Duration(milliseconds: 150));
     } else {
       try {
         old.dispose();
       } catch (e) {
-        LogService().log('Player', '[dispose-old] dispose 异常: $e');
+        LogService().log('Player', '[dispose-old] dispose 异常: $e', sync: true);
       }
       await Future<void>.delayed(const Duration(milliseconds: 400));
     }
-    LogService().log('Player', '[dispose-old] 结束');
+    LogService().log('Player', '[dispose-old] 结束', sync: true);
     // 复位 per-player 去重态：确保新引擎一定重写 audio.avfilter/后端
     _lastAudioFilter = null;
     _lastAudioFilterCodec = '';
@@ -4823,12 +5827,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         '内容路由重建引擎: ${_currentEngine.label} → ${engine.label} (erikaMode=$outputMode)');
     // 645：分步日志。上次崩溃前只有「内容路由重建引擎」一行，无法判断
     // 崩在哪一步。这里每步都落盘（同步写），崩溃现场可精确到行。
-    LogService().log('Player', '[rebuild] 1/7 停旧引擎');
+    LogService().log('Player', '[rebuild] 1/7 停旧引擎', sync: true);
     // 先停旧引擎（原生视图还在渲染时摘掉会访问已分离 surface → 卡顿/崩溃）
     try {
       _player.state = AdapterPlaybackState.stopped;
     } catch (_) {}
-    LogService().log('Player', '[rebuild] 2/7 取消订阅');
+    LogService().log('Player', '[rebuild] 2/7 取消订阅', sync: true);
     _stateSub?.cancel();
     _statusSub?.cancel();
     _eventSub?.cancel();
@@ -4844,24 +5848,41 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     _skipPromptTimer?.cancel();
     _skipPromptTimer = null;
     _skipPromptSegment = null;
-    // 停后再卸载旧视频视图（避免旧 widget 访问已释放播放器）
-    LogService().log('Player', '[rebuild] 3/7 隐藏视频层');
+    // 694 三段式释放（真机「MDK→MPV 仍闪退」定稿）：先**静止**渲染线程
+    //（stop 发出即走，waitFor 真等停转）→ 再卸视频视图（渲染已静止，
+    // surface 销毁安全）→ 最后删除（await disposeAsync：纹理→delete→
+    // settle，无视图、无并发）。旧「先删后卸」与「先卸后删」各有 UAF
+    // 相撞面（两种顺序真机都崩过），三段式把两个面同时消除。
+    LogService().log('Player', '[rebuild] 3/8 静止旧引擎', sync: true);
+    final oldEngine = _player;
+    if (oldEngine is PlayerQuiesceable) {
+      await (oldEngine as PlayerQuiesceable).quiesce();
+    }
+    if (!mounted || _disposed) return;
+    LogService().log('Player', '[rebuild] 4/8 隐藏视频层', sync: true);
     setState(() => _switchingEngine = true);
     await WidgetsBinding.instance.endOfFrame;
     if (!mounted || _disposed) return;
-    LogService().log('Player', '[rebuild] 4/7 释放旧引擎');
+    LogService().log('Player', '[rebuild] 5/8 释放旧引擎', sync: true);
     await _disposeOldEngine();
     if (!mounted || _disposed) return;
-    LogService().log('Player', '[rebuild] 5/7 创建新引擎');
+    LogService().log('Player', '[rebuild] 6/8 创建新引擎', sync: true);
     // 原子赋值：_currentEngine 与 _player 紧邻同步更新（中间无 await），避免帧内错配。
     _currentEngine = engine;
-    _player = PlayerEngineFactory.create(engine, erikaOutputMode: outputMode);
+    _player = PlayerEngineFactory.create(
+      engine,
+      erikaOutputMode: outputMode,
+      erikaBackgroundPlayback:
+          ref.read(settingsProvider).erikaBackgroundPlayback,
+      erikaReadAheadMb: ref.read(settingsProvider).erikaReadAheadMb,
+      erikaBackBufferMb: ref.read(settingsProvider).erikaBackBufferMb,
+    );
     _attachNativeUiBridge(_player);
     _switchingEngine = false;
-    LogService().log('Player', '[rebuild] 6/7 初始化属性');
+    LogService().log('Player', '[rebuild] 7/8 初始化属性', sync: true);
     await _initPlayerProperties();
     if (!mounted || _disposed) return;
-    LogService().log('Player', '[rebuild] 7/7 完成');
+    LogService().log('Player', '[rebuild] 8/8 完成', sync: true);
     // _initPlayerProperties 不覆盖的三项（initState 单独写、重建后会丢）：
     // 字幕属性 / 音频后端 / 音频滤镜策略（_disposeOldEngine 已复位去重态，
     // 此处重写保证新引擎与起播一致）。
@@ -4872,6 +5893,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       _player.setProperty('subtitle.shadow', '1');
     }
     _applySubtitleStyle();
+    // 694 S2：引擎属性就绪后应用 Anime4K（初值；尺寸就绪后会签名重放）。
+    unawaited(_applyAnime4K());
+    unawaited(_applySdrToHdr());
+    unawaited(_applyDvFel());
+    unawaited(_applyAudioPassthrough());
     final renderer = AppSettings.effectiveAudioRenderer(
         ref.read(settingsProvider).audioRenderer);
     if (renderer != 'auto') {
@@ -4879,7 +5905,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     }
     _applyAudioFilterPolicy(codec: _currentAudioCodec());
     _setupPlayerListeners();
-    if (engine == PlayerEngine.erika) _applyErikaDanmaku();
+    if (engine == PlayerEngine.erika) {
+      _applyErikaDanmaku();
+      // 766：Erika 档推 Now Playing（锁屏/控制中心元数据 + 上/下集按钮）。
+      unawaited(_pushNowPlayingInfo());
+    }
   }
 
   /// 加载流并返回 texture 是否就绪
@@ -4895,6 +5925,20 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     int? fallbackDurationMs,
   }) async {
     _fallbackDurationMs = fallbackDurationMs ?? 0;
+    // 699：换媒/手动加载清 EOF 快败链（重载恢复链**不**重置——
+    // 由 _streamReload.inFlight 区分：恢复重载走 beginFlight 后才进来）。
+    if (!_streamReload.inFlight) _eofPolicy.reset();
+    // 700 面包屑：重载路径进 _loadStream 同步落盘（崩溃链定位）。
+    if (_streamReload.inFlight) {
+      LogService().log('Player', '重载进 _loadStream', sync: true);
+    }
+    // 699：换媒重启 P7 判定重放。
+    _dvFelRetryCount = 0;
+    _dvFelResolved = false;
+    _dvFelAppliedSwitch = null;
+    _audioPassthroughSig = null;
+    _dvFelRetryTimer?.cancel();
+    _dvFelRetryTimer = null;
     if (!mounted) return false;
     _beginSkipPromptSuppression();
     // 会话级 EGL 守卫基准（v1.2.14）：本次流加载前的检测器状态快照。
@@ -4908,15 +5952,24 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     unawaited(_restoreSubtitleStyleForContent());
     try {
       if (!mounted) return false;
-      final embyService = ref.read(embyServiceForProvider(effectiveServerId));
+      final embyService = ref.read(mediaServerForProvider(effectiveServerId));
       final config = ref.read(embyConfigForProvider(effectiveServerId));
       final token = config?.accessToken ?? '';
 
-      final proxyUrl = embyService.getStreamUrl(
+      // 700：适配层取流解析（Emby 同步拼 URL；飞牛需 play_info 解析
+      // media_guid）→ URL + 鉴权头一次性拿到，后续各注入点复用。
+      // 飞牛云盘直链过期自愈：流错误重载时 _playTargetForceRefresh=true →
+      // 强制重签直链（Emby 忽略该参数）。
+      final forcePlayTargetRefresh = _playTargetForceRefresh;
+      _playTargetForceRefresh = false;
+      final playTarget = await embyService.resolvePlayTarget(
         targetItemId,
         mediaSourceId: effectiveMediaSourceId,
         subtitleStreamIndex: subtitleStreamIndex,
+        forceRefresh: forcePlayTargetRefresh,
       );
+      final proxyUrl = playTarget.url;
+      final streamHeaders = playTarget.headers;
 
       // 播放会话上报上下文（切集重生成 sessionId、重置 start 标记）
       _reportService = embyService;
@@ -4945,15 +5998,55 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       if (sourceRuntimeMs > 0) {
         _fallbackDurationMs = sourceRuntimeMs;
       }
-      final streamUrl = strmEnabled
+      // 698 N62：回退重试时跳过直链（_strmProxyRetried → 强制代理）。
+      final streamUrl = (strmEnabled && !_strmProxyRetried)
           ? resolveStrmDirectUrl(source: source, proxyUrl: proxyUrl)
           : proxyUrl;
+      _strmDirectActive = strmEnabled && streamUrl != proxyUrl;
       if (strmEnabled && streamUrl != proxyUrl) {
         LogService().log('Player', 'STRM 直链播放: $streamUrl');
       }
 
+      // 700：本机播放地址 = 云盘续签 302（`/go`，过期后 mpv 重连自动换链）
+      // 优先；房间广播仍用 [streamUrl] 原始直链（观众设备各自解析/续签）。
+      //
+      // 824：多线程加速——仅对开启该开关的服务器改写为本地代理 URL，
+      // 后台 2+1 条长连接并发拉取（避开单连接限速）。开关关闭时完全不变。
+      var localPlayUrl = playTarget.renewUrl ?? streamUrl;
+      if (config?.multiConnEnabled == true) {
+        final base = LocalMediaProxy.instance.baseUrl;
+        final mcStatus = LocalMediaProxy.instance.multiConnStatus;
+        // 824：403 风控降级后自动回退直连（下次起播不再走代理）。
+        final mcDegraded = mcStatus.contains('降级');
+        if (base != null && !mcDegraded) {
+          localPlayUrl = '$base/stream'
+              '?u=${Uri.encodeQueryComponent(streamUrl)}'
+              '&t=${Uri.encodeQueryComponent(token)}'
+              '&blockMb=${config?.multiConnBlockMb ?? 256}';
+          LogService().log(
+            'Player',
+            '多线程加速：走本地代理（${config?.multiConnBlockMb ?? 256}MB 块）',
+          );
+        } else if (mcDegraded) {
+          LogService().log(
+            'Player',
+            '多线程加速已降级（403 风控），本次走直连',
+          );
+        }
+      }
+
+      // 826：切集/换源前释放上一份多线程流（关闭其 3 条长连接，防泄漏）。
+      if (_currentPlayUrl.isNotEmpty && _currentPlayUrl != streamUrl) {
+        LocalMediaProxy.instance.releaseMultiConnection(_currentPlayUrl);
+      }
       _currentPlayUrl = streamUrl;
       _currentToken = token;
+      // 700：原生面板图片鉴权 token（选集封面请求头注入；随状态帧下发）
+      // + 本机代理 token（图片鉴权转发/房间观众兜底）。
+      MpvSessionPlatform.imageAuthToken = token;
+      LocalMediaProxy.instance.setRoomToken(token);
+      // 698 N72：当前播放资源 id 写入（详情页同资源按钮禁用消费）。
+      ref.read(currentPlayingItemIdProvider.notifier).state = targetItemId;
 
       // 重置进度（与首次播放状态一致）；续播目标先占位，避免 UI 跳 0。
       _position = Duration(milliseconds: startMs > 0 ? startMs : 0);
@@ -4973,8 +6066,25 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
 
       // 设置媒体并准备播放（native 调用前必须 mounted）
       if (!mounted) return false;
-      if (token.isNotEmpty) {
-        _player.setHttpHeaders({'X-Emby-Token': token});
+      if (streamHeaders.isNotEmpty) {
+        _player.setHttpHeaders(streamHeaders);
+      }
+      // 698 N62：STRM 直链补 UA/referer（网盘 CDN 拒非浏览器 UA 的 403
+      // 根治）——直链与代理链都带（代理忽略无害）。
+      if (strmEnabled && streamUrl != proxyUrl) {
+        _player.setHttpHeaders({
+          ...streamHeaders,
+          'User-Agent':
+              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+                  '(KHTML, like Gecko) Chrome/120.0 Safari/537.36',
+          'Referer': Uri.parse(streamUrl).origin,
+        });
+      }
+      // 698 N62：字幕互斥提示（开关开但本次内嵌字幕请求禁用了直链）。
+      if ((config?.strmDirectPlay ?? false) &&
+          subtitleStreamIndex != null &&
+          mounted) {
+        showAppToast(context, '内嵌字幕播放走服务器代理（直链不支持内嵌字幕）');
       }
 
       // HDR image=0 实验（1.1.190 官方 setDecoders 方式）：Emby 元数据
@@ -5037,32 +6147,41 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
           MpvSessionPlatform.qtPlayerEnabled) {
         final mpv = _player is MpvPlayerAdapter ? _player as MpvPlayerAdapter : null;
         final tookOver = await _startQtPlayer(
-          url: streamUrl,
+          url: localPlayUrl,
           hdr: mpv?.isHdrContent ?? false,
           hlg: mpv?.isHlgContent ?? false,
           dv: mpv?.isDvContent ?? false,
-          headers: token.isNotEmpty ? {'X-Emby-Token': token} : const {},
+          headers: {
+            ...streamHeaders,
+            // 699：UA 白名单网关拦截（每服务器自定义 UA）。
+            'User-Agent': resolveEmbyUserAgent(
+                ref.read(embyConfigForProvider(serverId))?.userAgent),
+          },
           startMs: startMs,
           // 664：会话阶段的切集/切版本解析（纯数据闭包：捕获服务实例
           // 与字段读取，pop 后 State 销毁也能安全执行）。
           resolveEpisode: (i) async {
             if (i < 0 || i >= _episodes.length) return null;
             final item = _episodes[i];
+            final t = await embyService.resolvePlayTarget(item.id);
             return QtMediaTarget(
-              url: embyService.getStreamUrl(item.id),
-              headers: token.isNotEmpty ? {'X-Emby-Token': token} : const {},
+              // 700：云盘续签 302 优先（过期自动换链）。
+              url: t.renewUrl ?? t.url,
+              headers: t.headers,
               title: item.name,
             );
           },
           resolveVersion: (i) async {
             if (i < 0 || i >= _currentMediaSources.length) return null;
             final src = _currentMediaSources[i];
+            final t = await embyService.resolvePlayTarget(
+              targetItemId,
+              mediaSourceId: src.id,
+            );
             return QtMediaTarget(
-              url: embyService.getStreamUrl(
-                targetItemId,
-                mediaSourceId: src.id,
-              ),
-              headers: token.isNotEmpty ? {'X-Emby-Token': token} : const {},
+              // 700：云盘续签 302 优先（过期自动换链）。
+              url: t.renewUrl ?? t.url,
+              headers: t.headers,
               title: _currentEpisodeTitle,
             );
           },
@@ -5097,7 +6216,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         }
       }
 
-      _player.media = streamUrl;
+      // 699：UA 白名单网关拦截（每服务器自定义 UA，load 前生效）。
+      _applyPlaybackUserAgent(resolveEmbyUserAgent(
+          ref.read(embyConfigForProvider(serverId))?.userAgent));
+      _player.media = localPlayUrl;
       await _player.prepare(startMs: startMs);
       // prepare 期间可能已 dispose：必须先复查再触碰 player。
       if (!mounted || _disposed) return false;
@@ -5142,6 +6264,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       }
       // 起播渐入恢复用户音量（未渐出/已在目标音量时内部直接跳过）
       await _fadeInForSwitch();
+      // 818：打开失败兜底——某些服务器（如强制校验 MediaSourceId 的公益服）
+      // 会让 mpv 报 `HTTP error 400 / Failed to open`，Dart 侧 prepare 仍会
+      // 返回成功，表现为「一直转圈后退出播放器」。这里用「一段时间内既没
+      // 时长也没画面尺寸」作为打开失败判据，明确提示并退出，避免无限转圈。
+      _scheduleStreamOpenWatchdog(localPlayUrl);
       // Emby 播放会话开始上报（单人/房主）
       unawaited(_reportStart());
       Future.delayed(const Duration(seconds: 2), () async {
@@ -5157,10 +6284,32 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
 
       // 加载成功：复位同线路重载预算（v1.1.245）
       _streamReload.reset();
+      _strmProxyRetried = false;
+
+      // 700：换链自愈成功 → 广播新链（房间观众此前拿到的旧链已失效；
+      // 房主重签后 syncPlay 带新 URL，观众 shouldStartAudiencePlay 换播）。
+      if (forcePlayTargetRefresh && widget.roomCode != null && _isHost) {
+        unawaited(_renewAndBroadcastPlayLink());
+      }
 
       return _videoOutputReady();
     } catch (e) {
       LogService().log('Player', '加载流失败: $e');
+      // 698 N62：STRM 直链失败自动回退代理（403/超时无感降级重试一次
+      // ——递归重载：_strmProxyRetried 标记让取流强制走代理）。
+      if (_strmDirectActive && !_strmProxyRetried) {
+        _strmProxyRetried = true;
+        LogService().log('Player', 'STRM 直链失败 → 回退代理重试');
+        _isSwitchingMedia = false;
+        _abandonQtTakeover();
+        return _loadStream(
+          itemId: itemId,
+          subtitleStreamIndex: subtitleStreamIndex,
+          mediaSourceId: mediaSourceId,
+          serverId: serverId,
+          startMs: startMs,
+        );
+      }
       // 669 B4：Qt 接管落空（未走到交接）——恢复 Flutter 播放页 UI。
       _abandonQtTakeover();
       _isSwitchingMedia = false;
@@ -5198,6 +6347,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   }) async {
     if (!mounted) return;
 
+    // 700：URL 形态防御——非 http(s) 的 playUrl 一律拒进 native（空串/脏
+    // 数据直接喂 mpv 有崩溃风险，真机「观众播放闪退」防御面之一）。
+    if (!playUrl.startsWith('http://') && !playUrl.startsWith('https://')) {
+      LogService().log('Sync', '忽略非法 playUrl（非 http(s)）: "$playUrl"');
+      return;
+    }
+
     // 同 URL 单飞：丢弃并发重复调用（roomInfo+syncPlay+requestRoomInfo 响应
     // 可能对同一 URL 先后/并发触发），避免并发 media=/prepare/纹理/引擎重建。
     if (playUrl == _inFlightPlayUrl) {
@@ -5213,6 +6369,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     // 使 roomInfo 的 `playUrl != _currentPlayUrl` 去重立即生效。
     _currentPlayUrl = playUrl;
     _currentToken = token;
+    // 700：原生面板图片鉴权 token（随状态帧下发）+ 本机代理 token 入池
+    // （观众链路：roomInfo 的 token 即鉴权来源，先于任何面板推送就绪）。
+    MpvSessionPlatform.imageAuthToken = token;
+    LocalMediaProxy.instance.setRoomToken(token);
     _isSyncing = true;
     // 弹幕与媒体并行（对齐 Flutter perf「提前并行拉取弹幕」2e82103）：集索引
     // 就绪即拉取，不等 _isPlayerReady——旧实现等媒体加载完成才拉，慢流下
@@ -5230,6 +6390,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       // 检查是否已被更新的请求抢占
       if (requestId != _playRequestId || !mounted) return;
 
+      // 699：UA 白名单网关拦截（房间观众取流同链路）。
+      _applyPlaybackUserAgent(
+          resolveEmbyUserAgent(ref.read(embyConfigProvider)?.userAgent));
       // 切换视频前重置进度（与首次播放状态一致）
       _position = Duration.zero;
       _positionNotifier.value = Duration.zero;
@@ -5248,7 +6411,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
 
       // 设置媒体并准备播放
       if (token.isNotEmpty) {
-        _player.setHttpHeaders({'X-Emby-Token': token});
+        _player.setHttpHeaders(mediaAuthHeaders(playUrl, token));
       }
 
       // 656：Windows 独立 Qt 播放器窗口（带完整控件）。
@@ -5262,7 +6425,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
           hdr: mpv?.isHdrContent ?? false,
           hlg: mpv?.isHlgContent ?? false,
           dv: mpv?.isDvContent ?? false,
-          headers: token.isNotEmpty ? {'X-Emby-Token': token} : const {},
+          headers: mediaAuthHeaders(playUrl, token),
           startMs: (position * 1000).round(),
         );
         if (tookOver) {
@@ -5403,6 +6566,39 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     }
   }
 
+  /// 818：流打开失败看门狗（见调用点说明）。
+  ///
+  /// 判据：起播后 15s 内**既无时长也无画面尺寸**（`_hasStartedPlayback`
+  /// 仍 false 且 `_videoNativeSize == null`）→ 判定该 URL 打不开。
+  /// 提示后回详情页（与用户手动返回一致），不做无限转圈。
+  ///
+  /// 【为什么用 Timer 而非 Future.delayed】测试里页面销毁后未取消的延时
+  /// 会让 `AutomatedTestWidgetsFlutterBinding` 报「A Timer is still pending」；
+  /// Timer 可在 dispose 里 cancel，且能避免销毁后回调。
+  Timer? _streamOpenWatchdogTimer;
+
+  void _scheduleStreamOpenWatchdog(String url) {
+    _streamOpenWatchdogTimer?.cancel();
+    final expectedUrl = url;
+    // 826：多线程代理模式下首片要等 256MB 长连接读到 4MB（弱网 10s+），
+    // 15s 会误判「打不开」。放宽到 45s；代理自身失败会回 502 提前暴露。
+    _streamOpenWatchdogTimer = Timer(const Duration(seconds: 45), () async {
+      _streamOpenWatchdogTimer = null;
+      if (!mounted || _disposed) return;
+      // 已切到别的源/集：本次看门狗作废。
+      if (_currentPlayUrl != expectedUrl && _currentPlayUrl.isNotEmpty) return;
+      if (_hasStartedPlayback || _videoNativeSize != null) return;
+      LogService().log(
+        'Player',
+        '打开失败兜底：15s 内无画面/时长，判定该源打不开 url=$expectedUrl',
+        sync: true,
+      );
+      showAppToast(context, '该服务器未返回可播放的媒体流（请检查媒体源/线路）',
+          duration: const Duration(seconds: 4));
+      await _safePopPlayerPage();
+    });
+  }
+
   void _syncDurationFromPlayer() {
     final next = Duration(
       milliseconds: PlayerScreen.effectiveDurationMs(
@@ -5498,31 +6694,46 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
 
       // 检查是否播放结束
       if (event.newValue.test(AdapterMediaStatus.end)) {
-        // mdk keyframe seek 窗口会误报 end 位（拖进度条误切集）：
-        // seek/拖动中或位置远离结尾的 end 一律忽略。
-        final seekAt = _lastSeekCompletedAt;
-        final seekInProgress = _isSeekingPlayback ||
-            _isDraggingSlider ||
-            (seekAt != null &&
-                DateTime.now().difference(seekAt) <
-                    PlayerScreen.autoNextSeekCooldown);
-        if (PlayerScreen.shouldHandleEngineEnd(
-          seekInProgress: seekInProgress,
-          // 694：读真实引擎位置（Windows Qt 接管时 `_player.position`
-          // 恒 0，会把「远离结尾」判定带偏）。
-          positionMs: _reportPosition,
-          durationMs: _duration.inMilliseconds,
-        )) {
-          unawaited(_handleEpisodeFinished(
-            completedAtMs:
-                _duration.inMilliseconds > 0 ? _duration.inMilliseconds : null,
-          ));
+        // 699：mpv `eof-reached` → 统一走恢复策略（真播完/假 EOF 分流 +
+        // 自动重载恢复，见 [EofRecoveryPolicy]）。
+        //
+        // 【为什么单独分 mpv】旧实现「时长未知/位置远离结尾一律忽略」
+        // 把**假 EOF（流中断）也吞了** → 画面永久定格（真机日志
+        // 16:37:44 现场，「重新播放才可以」）。mdk 保持原判据——它的
+        // keyframe seek 窗口会误报 end 位，且流中断走 invalid/stalled
+        // 重载链（_maybeStreamReload），不走 eof。
+        if (_currentEngine == PlayerEngine.mpv) {
+          _onEngineEofEdge('mpv');
+        } else {
+          // mdk keyframe seek 窗口会误报 end 位（拖进度条误切集）：
+          // seek/拖动中或位置远离结尾的 end 一律忽略。
+          final seekAt = _lastSeekCompletedAt;
+          final seekInProgress = _isSeekingPlayback ||
+              _isDraggingSlider ||
+              (seekAt != null &&
+                  DateTime.now().difference(seekAt) <
+                      PlayerScreen.autoNextSeekCooldown);
+          if (PlayerScreen.shouldHandleEngineEnd(
+            seekInProgress: seekInProgress,
+            // 694：读真实引擎位置（Windows Qt 接管时 `_player.position`
+            // 恒 0，会把「远离结尾」判定带偏）。
+            positionMs: _reportPosition,
+            durationMs: _duration.inMilliseconds,
+          )) {
+            unawaited(_handleEpisodeFinished(
+              completedAtMs: _duration.inMilliseconds > 0
+                  ? _duration.inMilliseconds
+                  : null,
+            ));
+          }
         }
       }
 
       // 播放错误处理
       if (event.newValue.test(AdapterMediaStatus.invalid)) {
-        LogService().log('Player', '播放错误: ${event.newValue}');
+        // 700 面包屑：流失败→重载→teardown 是闪退嫌疑链，每步 sync 落盘
+        //（native 崩溃不等异步 flush——最后一行即崩溃前最后动作）。
+        LogService().log('Player', '播放错误: ${event.newValue}', sync: true);
         _addBroadcastMessage('播放出错');
         // 视频流同线路自动重载（v1.1.245）：invalid 按退避重载当前流
         final willSchedule = _streamReload.canSchedule;
@@ -5541,7 +6752,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       final isBuffering = event.newValue.test(AdapterMediaStatus.buffering);
       if (!wasBuffering && isBuffering) {
         _diag.onStallStart('buffering');
-        LogService().log('Diag', '开始缓冲');
+        // 699 卡顿归因：缓冲时顺带比对「片源码率 vs 视频流实测网速」——
+        // 网速 < 码率 1.2 倍即明示网络不足（软件补不了带宽；单轨交织 P7
+        // 的 86Mbps 是全量双层码流，踢 EL 只省解码不省流量）。
+        unawaited(_logStallAttribution());
         _startStallWatchdog();
       }
       final isRecovered = !event.newValue.test(AdapterMediaStatus.buffering) &&
@@ -5584,6 +6798,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
             LogService().log('Diag',
                 '${event.category} 错误: ${event.detail} (${event.error})');
           }
+        case 'erika.systemMediaNavigation':
+          // 766：锁屏/控制中心上一集/下一集按钮（detail = previous/next）。
+          _onSystemMediaNavigation(event.detail);
       }
     });
 
@@ -5592,6 +6809,17 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       if (!mounted) {
         timer.cancel();
         return;
+      }
+      // 694：Anime4K 签名检查（设置/尺寸/HDR 变化才重放，纯字符串比较）。
+      // 700（补充 A#1）：apply 系列每 4 拍（2s）跑一次——效果不会 500ms 变化，
+      // 各函数内部虽有签名短路，仍省逐拍调用/字符串比较开销（4 倍降频）。
+      if (_posTickCount++ % 4 == 0) {
+        unawaited(_applyAnime4K());
+        unawaited(_applySdrToHdr());
+        unawaited(_applyDvFel());
+        unawaited(_applyAudioPassthrough());
+        // 695：媒体徽章 + 详情条目刷新（内部 5s 节流；仅非房间）。
+        unawaited(_refreshMediaInfo());
       }
       // 冻结兜底（v1.1.69 F-h；v1.2.14 修条件漏洞）：直写档（故障直写 /
       // 手动 surfaceViewDirect）下 fvp 未装 render callback，mdk renderer
@@ -5616,12 +6844,27 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       // 原生负值防御：seek 窗口/异常时 mdk position 可能返回 -1 等，
       // 不写入（跳过本 tick，等 seek 完成后回读同步）。
       if (pos < 0) return;
+      // 699：Qt 接管时无引擎事件驱动时长同步（`_setupPlayerListeners`
+      // 挂在空闲引擎上永不触发），`_duration` 恒 0 → 自动下一集与假 EOF
+      // 分流全部失效（「时长未知」恒真，真机日志 16:37:44 现场）。
+      // 按 tick 补同步（`_syncDurationFromPlayer` 取到即停，代价可忽略）。
+      if (_duration.inMilliseconds <= 0) _syncDurationFromPlayer();
       if (pos > 0) _markPlaybackStarted();
       if (pos != _positionNotifier.value.inMilliseconds) {
         _position = Duration(milliseconds: pos);
         _positionNotifier.value = _position;
       }
       _evaluateSkipPrompt(pos);
+      // 700（补充 B#4）：临近片尾（≤30s）预取下一集取流——续播零等待
+      //（飞牛云盘直链需 `play_info` 解析，预取收益最大）。
+      if (PlayerScreen.shouldPrefetchNextEpisode(
+        positionMs: pos,
+        durationMs: _duration.inMilliseconds,
+        hasNextEpisode: _hasEpisodeList &&
+            _currentEpisodeIndex + 1 < _episodes.length,
+      )) {
+        unawaited(_prefetchNextEpisodeTarget());
+      }
       // 【699 真机：Windows 弹幕「在屏 0」】
       //
       // Qt 模式下 mpv 在 Qt 进程里，Dart 侧**没有** 200ms 的原生 UI 轮询
@@ -5638,39 +6881,75 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
           MpvSessionPlatform.activeQtAdapter != null) {
         _pushQtDanmakuTick();
       }
-      // 播完自动下一集兜底：仅服务不上报 end 位的引擎（Erika）；
-      // mdk 有 MediaStatus.end，走兜底会把拖进度条到结尾误判为播完切集。
-      // seek 冷却期内同样忽略。
+      // 播完自动下一集兜底：仅服务不上报 end 位的引擎。
+      // 766：Erika 0.3.1+ 明确上报 `ended`（自然播完信号）→ 与 mdk/mpv
+      // 同款收口，位置猜测兜底不再启用（防拖进度条到结尾误判切集）。
+      // mdk 有 MediaStatus.end；mpv 有 eof-reached 链（_onEngineEofEdge）。
       final seekAt = _lastSeekCompletedAt;
+      // 698 N62：位置突变过滤（<80% → ≥99% 突跳 = seek/异常，不跳集）。
+      final jumpSuspect = PlayerScreen.isPositionJumpSuspect(
+          _lastTickPosMs, pos, _duration.inMilliseconds);
+      _lastTickPosMs = pos;
+      // 699：健康推进即重置 EOF 快败链（覆盖「手动回拖后播了一段又在
+      // 同一位置断」——仅靠 eof 位置差会误累计快败）。
+      _eofPolicy.noteProgress(pos);
       if (PlayerScreen.shouldAutoNextEpisode(
         positionMs: pos,
         durationMs: _duration.inMilliseconds,
         // 689：读真实引擎（Windows Qt 接管时 `_player` 恒 stopped）。
         playing: _reportEngine.state == AdapterPlaybackState.playing,
         engineEmitsEnd: _currentEngine == PlayerEngine.mdk ||
-            _currentEngine == PlayerEngine.mpv,
-        seekCooldownActive: seekAt != null &&
-            DateTime.now().difference(seekAt) <
-                PlayerScreen.autoNextSeekCooldown,
+            _currentEngine == PlayerEngine.mpv ||
+            _currentEngine == PlayerEngine.erika,
+        seekCooldownActive: jumpSuspect ||
+            (seekAt != null &&
+                DateTime.now().difference(seekAt) <
+                    PlayerScreen.autoNextSeekCooldown),
       )) {
         unawaited(_handleEpisodeFinished(
           completedAtMs:
               _duration.inMilliseconds > 0 ? _duration.inMilliseconds : null,
         ));
       }
-    });
-
-    // 定时采集播放诊断数据
-    _diagnosticTimer?.cancel();
-    _diagnosticTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
-      if (!mounted) {
-        timer.cancel();
-        return;
+      // 698 N62：playing 静默检测（watchdog 盲区——state=playing 但位置
+      // 15s 不动 → 同线路重载；「卡住不动也不重试」根治）。
+      final enginePlaying =
+          _reportEngine.state == AdapterPlaybackState.playing;
+      if (enginePlaying) {
+        if (_silentWatchPosMs == pos && pos > 0) {
+          if (_silentSince == null) _silentSince = DateTime.now();
+          if (DateTime.now().difference(_silentSince!) >
+              const Duration(seconds: 15)) {
+            _silentSince = null;
+            LogService().log('Player', 'playing 但位置 15s 静默 → 重载');
+            _maybeStreamReload('播放静默');
+          }
+        } else {
+          _silentWatchPosMs = pos;
+          _silentSince = null;
+        }
+      } else {
+        _silentSince = null;
       }
-      _queryDiagnostics();
     });
 
-    // 250ms 轻量采样（时间线），捕捉亚秒级缓冲波动
+    // 定时采集播放诊断数据（700 补充 A#2：按需启动——仅调试面板开启
+    // `showSyncDebug` 时跑，平时零开销省电省帧）。
+    _diagnosticTimer?.cancel();
+    if (ref.read(settingsProvider).showSyncDebug) {
+      _diagnosticTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+        if (!mounted) {
+          timer.cancel();
+          return;
+        }
+        _queryDiagnostics();
+      });
+    }
+
+    // 250ms 轻量采样（时间线），捕捉亚秒级缓冲波动。
+    // 【不能按需关】本采样同时驱动**播放健壮性**：网络自愈预算复位
+    //（`_streamReload.reset`）与卡顿 watchdog 进度感知，非纯调试，
+    // 700 A#2 仅门控上方诊断 timer，此采样保持常驻。
     _sampleTimer?.cancel();
     _sampleTimer = Timer.periodic(const Duration(milliseconds: 250), (timer) {
       if (!mounted) {
@@ -6040,10 +7319,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
 
     if (_isHost) {
       rtmUserId = _myUserId!;
+      final rtmInitSw = Stopwatch()..start();
       await rtmService.initialize(
         appId: _rtmAppId!,
         userId: rtmUserId,
       );
+      LogService().log('Room',
+          '[打点] RTM initialize(host) ${rtmInitSw.elapsedMilliseconds}ms');
       final agoraConfig = ref.read(agoraConfigProvider)!;
       loginToken = RtmTokenBuilder.buildToken(
         appId: _rtmAppId!,
@@ -6071,13 +7353,19 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       //   → 集合里同时有两个「自己」→ 人数多 1。
       _myUserId = rtmUserId;
 
+      final rtmInitSw = Stopwatch()..start();
       await rtmService.initialize(
         appId: _rtmAppId!,
         userId: rtmUserId,
       );
+      LogService().log('Room',
+          '[打点] RTM initialize(audience) ${rtmInitSw.elapsedMilliseconds}ms');
     }
 
+    final rtmLoginSw = Stopwatch()..start();
     final loginOk = await rtmService.login(_rtmAppId!, token: loginToken);
+    LogService().log('Room',
+        '[打点] RTM login ${rtmLoginSw.elapsedMilliseconds}ms ok=$loginOk');
     if (!loginOk) {
       _roomSyncInitializing = false;
       if (!mounted) return;
@@ -6088,7 +7376,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       }
       return;
     }
+    final rtmSubSw = Stopwatch()..start();
     final subscribeOk = await rtmService.subscribe(_rtmChannel!);
+    LogService().log('Room',
+        '[打点] RTM subscribe ${rtmSubSw.elapsedMilliseconds}ms ok=$subscribeOk');
     if (!subscribeOk) {
       _roomSyncInitializing = false;
       if (!mounted) return;
@@ -6213,6 +7504,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
           if (_isHost) {
             _broadcastRoomInfo();
           }
+        } else if (action == AppConstants.actionRequestPlayLink) {
+          // 700：观众取流失效（链过期/不可达）→ 重签新链并回 syncPlay。
+          if (_isHost) {
+            LogService().log('Room', '观众请求重签播放链', sync: true);
+            unawaited(_renewAndBroadcastPlayLink());
+          }
         } else if (action == AppConstants.actionTimePing) {
           // 观众时钟校准探测：房主回显 t1 并附本机发送时刻 t2
           if (_isHost) {
@@ -6284,25 +7581,19 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     });
 
     // 3. 发送 join 命令（通知已在频道的人）
-    _addBroadcastMessage('${_audienceName} 加入了房间');
+    // 812：本地播报与人数初值已提前到 initState 首帧呈现（进房即时，
+    // 不再依赖 RTM 时序），这里只发 RTM join 广播。
     rtmService.sendJoinLeave(
       action: 'join',
       userName: _audienceName!,
     );
 
-    // 初始化在线人数（自己）
-    // 639：初始化成员集合（自己），人数以集合长度为准。
-    final me = _myUserId;
-    if (me != null && me.isNotEmpty) _onlineUserIds.add(me);
-    _onlineUserCount = _onlineUserIds.isEmpty ? 1 : _onlineUserIds.length;
-    if (mounted) setState(() {});
-
-    // 延迟刷新在线人数（等待 RTM presence 同步）
-    Future.delayed(const Duration(seconds: 3), () {
-      if (mounted) {
-        _refreshOnlineCount(rtmService);
-      }
-    });
+    // 811：subscribe 成功后**立即**校准一次在线人数——消除固定 3 秒尾巴
+    // （810 日志实测 55.960 join → 58.962 人数才更新，正好 3 秒，即用户
+    // 「进房后等几秒才播报」的唯一实锤空洞）。presence 同步延迟由 1/2/3/5s
+    // 兜底序列覆盖，立即查不留空窗：whoNow 为空时保留事件驱动的集合。
+    _refreshOnlineCount(rtmService);
+    _countRetryScheduler.restart();
 
     // 主持人开始心跳
     if (_isHost) {
@@ -6334,6 +7625,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       ..addAll(next);
     setState(() => _onlineUserCount = _onlineUserIds.length);
     _syncNativePanelData();
+    _armRoomFrameGuard('在线人数更新');
   }
 
   /// 639：成员加入（join 消息 / 心跳 / presence-join）。
@@ -6371,6 +7663,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     // - 空/失败 → **保留**事件驱动的集合（不清空）。
     final ids = await rtmService.getOnlineUserIds(_rtmChannel!);
     if (!mounted) return;
+    if (ids == null) {
+      // 812：whoNow 查询失败（后台已各有一条失败日志）——保留事件驱动
+      // 集合，不再刷「在线人数更新」假日志。
+      _logSyncEvent('在线人数校准跳过（whoNow 查询失败，保留事件驱动集合）');
+      return;
+    }
     if (ids.isNotEmpty) {
       _applyOnlineUsers(ids);
     }
@@ -6717,6 +8015,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     // 591：无论是否有剧集列表，资源/房间数据变化后都要推原生——原生 UI
     // 下 Flutter 面板不可见，推送缺失会让原生面板永远空白。
     _syncNativePanelData();
+    // 766：剧集列表（可能晚于引擎初始化到达）变化后刷新系统 Now Playing。
+    unawaited(_pushNowPlayingInfo());
   }
 
   /// 应用 roomInfo 中的流信息（每次调用都生效，流变化时重新选轨）。
@@ -6980,8 +8280,16 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     final now = DateTime.now();
     final time =
         '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
+    // 811：播报板首条呈现（用户看到「XX 加入了房间」的时刻）。
+    final firstBroadcast = _broadcastMessages.isEmpty;
     _broadcastMessages.add('[$time] $msg');
     _broadcastVersion.value++;
+    if (firstBroadcast && !_roomBroadcastMarked) {
+      _roomBroadcastMarked = true;
+      _schedulePerceivedMark('播报板首条呈现');
+    }
+    // 812：数据更新后布防帧守卫（500ms 未出帧主动敲醒）。
+    _armRoomFrameGuard('播报更新');
     // 591：必须同步推原生——原生 UI 下 Flutter 播报板不可见，推送缺失时
     // 原生永远显示「播报 (0)」（真机回归「资源面板全空、播报 0」）。
     _syncNativePanelData();
@@ -7067,6 +8375,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   }
 
   void _togglePlayPause() {
+    // 698 N12-C：同线路重载进行中忽略播放/暂停（操作打在半初始化的流上
+    // 易出错；重载落定后状态自会还原）。
+    if (_streamReload.inFlight) {
+      LogService().log('Player', '重载进行中，忽略播放/暂停');
+      return;
+    }
     // 689：统一走 `_reportEngine`（含 Windows + Qt 存活判定）。
     // 旧写法只在房间模式用真实引擎，单人模式操作空闲 `_player` →
     // Windows Qt 接管时「播放/暂停」点了没反应。
@@ -7271,10 +8585,70 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   /// 仅用当前位置 seek 复播当前流；观众同样处理（重载后由心跳纠偏）。
   void _maybeStreamReload(String reason) {
     if (!mounted || !_streamReload.canSchedule) return;
+    // 流错误/卡死触发的重载：请求重载时强制重解析取流地址（飞牛云盘直链
+    // 过期 403 后需换新链，Emby 无副作用）。正常换集/切档不走此路径。
+    _playTargetForceRefresh = true;
+    // 700：房间观众——同 URL 重载多半再失败（链过期/不可达），先向房主
+    // 请求重签新链（房主回 syncPlay 带新 URL 直接换播）；原地重载保留兜底。
+    if (widget.roomCode != null && !_isHost) {
+      _requestAudiencePlayLink();
+    }
     _streamReload.schedule(() {
-      LogService().log('Player', '$reason → 调度同线路重载');
+      LogService().log('Player', '$reason → 调度同线路重载', sync: true);
       unawaited(_reloadSameLine());
     });
+  }
+
+  /// 700：观众请求房主重签播放链（云盘直链预签名过期/不可达自愈）。
+  /// 15s 节流防风暴；旧房主收到未知 action 忽略（自动回退原地重载）。
+  DateTime? _lastPlayLinkRequestAt;
+
+  void _requestAudiencePlayLink() {
+    final now = DateTime.now();
+    final last = _lastPlayLinkRequestAt;
+    if (last != null &&
+        now.difference(last) < const Duration(seconds: 15)) {
+      return;
+    }
+    _lastPlayLinkRequestAt = now;
+    LogService().log('Sync', '取流失效 → 请求房主重签播放链', sync: true);
+    unawaited(ref
+        .read(rtmServiceProvider)
+        .sendCommand(
+          action: AppConstants.actionRequestPlayLink,
+          position: _reportPosition / 1000.0,
+        )
+        .catchError((_) {}));
+  }
+
+  /// 700：重签当前播放链并广播 syncPlay——观众取流失效求链、房主自身云盘
+  /// 直链过期自愈换链后都走此路径（forceRefresh 绕过取流缓存拿新链）。
+  Future<void> _renewAndBroadcastPlayLink() async {
+    if (!mounted) return;
+    final idx = _currentEpisodeIndex;
+    if (idx < 0 || idx >= _episodes.length) return;
+    final item = _episodes[idx];
+    try {
+      final service =
+          ref.read(mediaServerForProvider(item.serverId ?? widget.serverId));
+      final t = await service.resolvePlayTarget(item.id, forceRefresh: true);
+      if (!mounted) return;
+      _currentPlayUrl = t.url;
+      await ref.read(rtmServiceProvider).sendCommand(
+            action: AppConstants.actionSyncPlay,
+            episodeIndex: idx,
+            itemId: item.id,
+            position: _roomEngine.position / 1000.0,
+            playUrl: t.url,
+            // 房间分发的 token 用服务器令牌（观众 media/range 取流 + 原生
+            // 面板图片鉴权都靠它；云盘直链的 CDN 鉴权在 URL query 里）。
+            token: _currentToken,
+            paused: _roomEngine.state != AdapterPlaybackState.playing,
+          );
+      LogService().log('Sync', '已广播新播放链（${t.url.length}字符）');
+    } catch (e) {
+      LogService().log('Sync', '重签播放链失败: $e');
+    }
   }
 
   /// 同线路重载：捕获当前位置，复用已验证的加载路径 seek 复播。
@@ -7283,11 +8657,17 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   /// - 观众：[_playFromUrl]（重载后心跳纠偏回房主进度）
   /// - 有剧集：[_loadEpisodeStream]（带 startMs，不复位退避预算）
   /// - 单集：[_loadStream]（带 startMs，不复位退避预算）
-  Future<void> _reloadSameLine() async {
+  Future<void> _reloadSameLine({int? resumeMs}) async {
     if (!mounted || !_streamReload.beginFlight()) return;
+    LogService().log('Player', '同线路重载 begin', sync: true);
     _cancelStallWatchdog();
-    final posMs = _player.position;
-    final wasPlaying = _player.state == AdapterPlaybackState.playing;
+    // resumeMs：调用方已捕获的进度（切解码档前），优先用它——切档前先改
+    // videoDecoders 可能已重置 position，内部捕获会丢进度。
+    // 699：位置/状态读真实引擎（Windows Qt 接管时 `_player` 是空闲引擎，
+    // position 恒 0 → 重载会从头播，把续播进度打丢）。重载后引擎实例
+    // 可能已重建（Qt 会话重建），故**每次现读** `_reportEngine` 不缓存。
+    final posMs = resumeMs ?? _reportPosition;
+    final wasPlaying = _reportEngine.state == AdapterPlaybackState.playing;
     LogService().log('Player', '同线路自动重载 pos=${posMs}ms playing=$wasPlaying');
     try {
       if (!_isPlayerReady) return;
@@ -7315,7 +8695,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       if (!mounted) return;
       // 暂停态还原：重载默认起播，需恢复暂停（同 resume 路径）
       if (!wasPlaying) {
-        _player.state = AdapterPlaybackState.paused;
+        _reportEngine.state = AdapterPlaybackState.paused;
         _position = Duration(milliseconds: posMs);
         _positionNotifier.value = _position;
         _syncPlayState();
@@ -7327,8 +8707,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     // inFlight 期间 _loadStream 内部 catch 的 _maybeStreamReload 会被
     // canSchedule 吞掉，需在此补处理，否则重试链断裂。
     if (!mounted) return;
-    final ms = _player.mediaStatus;
-    final st = _player.state;
+    final ms = _reportEngine.mediaStatus;
+    final st = _reportEngine.state;
     final broken = ms.test(AdapterMediaStatus.invalid) ||
         ms.test(AdapterMediaStatus.stalled);
     final healthy = st == AdapterPlaybackState.playing &&
@@ -7718,10 +9098,20 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     }
     if (!mounted || seq != _skipLoadSeq) return;
 
+    // 709：片头片尾数据源换 Emby Segments API（开关默认关；手动永远优先）。
+    final useServer = ref.read(settingsProvider).useServerSegments;
+    var serverSegs = const <ServerMediaSegment>[];
+    if (useServer && item.id.isNotEmpty) {
+      try {
+        serverSegs = await ref.read(mediaServerProvider).getItemSegments(item.id);
+      } catch (_) {}
+      if (!mounted || seq != _skipLoadSeq) return;
+    }
     final segments = MediaSegmentResolver.resolve(
-      chapters: item.chapters,
       manual: manual,
       durationMs: durationMs,
+      useServerSegments: useServer,
+      serverSegments: serverSegs,
     );
     if (resetController) _skipController.reset();
     if (suppressAtCurrent) {
@@ -8065,7 +9455,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
 
   /// 显式标记当前条目已观看，并刷新本地续播/列表状态。
   Future<void> _markWatched({
-    EmbyService? service,
+    MediaServerService? service,
     String? itemId,
   }) async {
     if (!_shouldReportPlayback) return;
@@ -8345,6 +9735,41 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     _resetHideTimer();
   }
 
+  /// 698 N12-A：TV 遥控全局兜底（HardwareKeyboard 层，与焦点无关）。
+  ///
+  /// 焦点悬空（同线路重载/面板重建把焦点节点拆掉）时 PlayerHotkey 收不到
+  /// 按键——「画面卡住时调不出任何控件」。这里保证：控件隐藏时 OK/上/下
+  /// 必达唤出；已显示则放行给焦点链正常处理（不抢按钮交互）。
+  /// 仅 TV 模式；每次按键留痕（N12-E 闪退取证）。
+  bool _tvGlobalKeyGuard(KeyEvent event) {
+    if (event is! KeyDownEvent) return false;
+    if (_disposed || !mounted) return false;
+    final tvMode = ref.read(settingsProvider.select((s) => s.tvMode));
+    if (!tvMode) return false;
+    final key = event.logicalKey;
+    final isShowKey = key == LogicalKeyboardKey.enter ||
+        key == LogicalKeyboardKey.numpadEnter ||
+        key == LogicalKeyboardKey.select ||
+        key == LogicalKeyboardKey.arrowUp ||
+        key == LogicalKeyboardKey.arrowDown;
+    if (!isShowKey) return false;
+    LogService().log(
+        'Diag', 'TV按键 $key（控件${_showControls ? '显' : '隐'}）');
+    if (_showControls) return false;
+    _showControlsForTv();
+    return true;
+  }
+
+  /// 698 N12-B：遥控路径防逃逸护栏——任何 Dart 异常绝不外逃成闪退
+  ///（同步回调抛出会中断按键分发链），落 FATAL 留痕后吞掉。
+  void _guardedRun(String what, void Function() fn) {
+    try {
+      fn();
+    } catch (e, s) {
+      LogService().log('FATAL', '遥控[$what]异常: $e\n$s', sync: true);
+    }
+  }
+
   /// TV 唤出控制条：隐藏时显示 + 重置自动隐藏计时 + 焦点落进度滑杆
   /// （焦点在滑杆时左右键调进度，上下键移动到控制条按钮）；
   /// 已可见时仅顺延自动隐藏——不抢焦点，否则按钮上按 OK 打开菜单后
@@ -8487,33 +9912,125 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
 
   // 切集（房主操作 + 发送RTM命令）
   /// 691/692：Qt 自然播完 → 自动切下一集（对齐安卓/鸿蒙 `eof-reached`）。
-  ///
-  /// 【与安卓完全一致的双守卫】见 `MpvPlayerAdapter._handleEofReached`：
-  /// 1. **时长未知忽略**——直播/转码流 seek 后瞬时报 eof；
-  /// 2. **seek 冷却期内忽略**——文件流 seek 期间 demuxer 也可能瞬时翻 eof。
-  ///
-  /// 【为什么不用 `shouldHandleEngineEnd`】那个判据是「位置接近时长」，
-  /// 防的是 mdk keyframe seek 误报 `MediaStatus.end`。Qt 的 `eof-reached`
-  /// 是 mpv 内核直接给出的真实结束标志，不需要位置推断。
+  /// 699：真假 EOF 分流与恢复统一走 [_onEngineEofEdge]（[EofRecoveryPolicy]）。
   void _handleQtPlaybackEnded() {
     if (!mounted || _disposed) return;
-    // 守卫 1：时长未知（直播/转码流）
-    if (_duration.inMilliseconds <= 0) {
-      LogService().log('Player', 'Qt eof 但时长未知，忽略（防 seek 误判播完）');
+    // 709：触发源打点——「突然跳集」排查时日志必须能锁定谁触发的 eof。
+    LogService().log(
+        'Player',
+        'Qt playbackEnded 边沿 pos=${_reportPosition}ms '
+        'dur=${_duration.inMilliseconds}ms state=${_reportEngine.state}');
+    _onEngineEofEdge('Qt');
+  }
+
+  /// 699：引擎 EOF 边沿统一入口（Qt `playbackEnded` / mpv `end` 状态位）。
+  ///
+  /// 2s 防抖后才采信：seek/转码流 seek 后 `eof-reached` 会瞬时翻真
+  /// （旧「时长未知一律忽略」守卫防的就是这类误报，但同时把**真·假 EOF**
+  /// 也吞了 → 画面永久定格，「重新播放才可以」，真机日志 16:37:44 现场）。
+  /// 防抖期内位置仍在推进 = 假尖峰，忽略；真 eof 保持定格，2s 后照常采信。
+  void _onEngineEofEdge(String source) {
+    if (!mounted || _disposed) return;
+    // 709：边沿起点打点（2s 防抖前）——定位 eof 来源与防抖窗口。
+    LogService().log('Player',
+        'eof 边沿($source) pos=${_reportPosition}ms → 2s 防抖采信中');
+    _eofEdgePosMs = _reportPosition;
+    _eofDebounceTimer?.cancel();
+    _eofDebounceTimer = Timer(const Duration(seconds: 2), () {
+      _eofDebounceTimer = null;
+      _handleEngineEof(source);
+    });
+  }
+
+  /// 699：防抖后的 EOF 采信与分流（真播完 / 假 EOF 自动恢复 / 中断）。
+  void _handleEngineEof(String source) {
+    if (!mounted || _disposed) return;
+    // 换媒/重载进行中：eof 属于旧流或重载瞬态，不采信。
+    if (_isSwitchingMedia ||
+        _streamReload.inFlight ||
+        _streamReload.hasPending) {
       return;
     }
-    // 守卫 2：seek 冷却期
+    // 699：eof 已翻回（seek 瞬态假 eof / 数据已恢复）→ 不采信。
+    // 防抖期间位置恢复推进的场景由此复核；引擎无 eof 位时恒 true
+    // （由下方位置推进判据兜底）。
+    if (!_reportEngine.eofActive) return;
+    final pos = _reportPosition;
+    // 位置仍在推进 → eof 尖峰（seek/转码流瞬时翻转），忽略。
+    if (pos > _eofEdgePosMs + 1000) return;
+    // seek 冷却期：拖动/seek 后瞬时假 eof（对齐旧守卫 2）。**不丢事件**，
+    // 延后再采信——真 eof 会保持定格，仍能处理（旧实现直接 return，
+    // 冷却期内的真 eof 就永远丢了）。
     final seekAt = _lastSeekCompletedAt;
-    if (seekAt != null &&
-        DateTime.now().difference(seekAt) <
-            PlayerScreen.autoNextSeekCooldown) {
-      LogService().log('Player', 'Qt eof 在 seek 冷却期内，忽略');
+    if (_isSeekingPlayback ||
+        _isDraggingSlider ||
+        (seekAt != null &&
+            DateTime.now().difference(seekAt) <
+                PlayerScreen.autoNextSeekCooldown)) {
+      _eofDebounceTimer?.cancel();
+      _eofDebounceTimer = Timer(const Duration(seconds: 2), () {
+        _eofDebounceTimer = null;
+        _handleEngineEof(source);
+      });
       return;
     }
-    LogService().log('Player', 'Qt 自然播完 → 自动下一集');
-    unawaited(_handleEpisodeFinished(
-      completedAtMs: _duration.inMilliseconds,
-    ));
+    final action = _eofPolicy.onEof(
+      positionMs: pos,
+      durationMs: _duration.inMilliseconds,
+    );
+    switch (action) {
+      case EofAction.finish:
+        // 709/710：跳集硬校验——EofPolicy 的 finish 只看位置（贴近片尾
+        // 即判），不看播放态。真机：**暂停中** + 42 分钟后断流，mpv
+        // `eof-reached` 翻真 → 被当「自然播完」自动跳下一集（用户主诉
+        // 「突然自动跳下一集」，日志 12:04:23 现场）。
+        //
+        // 判据收敛进 [PlayerScreen.shouldAdvanceOnEof]（纯函数可测）：
+        // ① 必须正在播放——暂停中的 eof 一律不跳集（断流/挂起假 EOF）；
+        // ② 位置必须真到片尾（≥ dur-2s）——在播但位置远离片尾的 finish
+        //    = 断流假 EOF → 转恢复重载，不跳集；
+        // ③ 时长未知（dur≤0）且在播 → 无法验位置，保持旧行为按播完处理
+        //    （否则真播完会定格不前进）。
+        if (!PlayerScreen.shouldAdvanceOnEof(
+          positionMs: pos,
+          durationMs: _duration.inMilliseconds,
+          playing: _reportEngine.state == AdapterPlaybackState.playing,
+        )) {
+          if (_reportEngine.state != AdapterPlaybackState.playing) {
+            LogService().log(
+                'Player',
+                '$source eof 判播完但未在播放（pos=${pos}ms '
+                'dur=${_duration.inMilliseconds}ms '
+                'state=${_reportEngine.state}）→ 暂停中断流，忽略不跳集');
+          } else {
+            LogService().log(
+                'Player',
+                '$source eof 判播完但位置未到片尾（pos=${pos}ms '
+                'dur=${_duration.inMilliseconds}ms）→ 断流假 EOF，转恢复');
+            _maybeStreamReload('eof 位置未到片尾（断流）');
+          }
+          return;
+        }
+        LogService().log('Player', '$source eof → 按播完处理（自动下一集）');
+        unawaited(_handleEpisodeFinished(
+          completedAtMs:
+              _duration.inMilliseconds > 0 ? _duration.inMilliseconds : null,
+        ));
+      case EofAction.recover:
+        LogService().log(
+            'Player', '$source 流中断(假 EOF) pos=${pos}ms → 自动重载恢复');
+        final willSchedule = _streamReload.canSchedule;
+        _maybeStreamReload('流中断(假 EOF)');
+        if (!willSchedule && _streamReload.exhausted) {
+          showAppToast(context, '网络异常，播放已中断');
+        } else if (willSchedule) {
+          showAppToast(context, '播放中断，正在自动恢复…');
+        }
+      case EofAction.interrupt:
+        LogService().log(
+            'Player', '$source 假 EOF 恢复失败 pos=${pos}ms → 判中断（不误切集）');
+        showAppToast(context, '播放中断，自动恢复失败（可回拖进度条重试）');
+    }
   }
 
   /// 当前集播放完毕：自动切下一集；已是最后一集则提示完播。
@@ -8790,6 +10307,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     });
     // 604：添加后立即推原生（否则原生资源列表要等下一次播放才刷新）。
     _syncNativePanelData();
+    // 766：资源变化刷新系统 Now Playing 上/下集可用性。
+    unawaited(_pushNowPlayingInfo());
   }
 
   /// 原生「聚合搜索加资源」入口（590）。
@@ -8808,7 +10327,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       await mpv.suspendNativeUi();
     }
     if (!mounted) return;
+    // 813：Qt 让位（与面板入口同款——678 漏网补全）+ 点击即醒。
+    _wakeOnTap('搜索');
+    _logClickToShow('搜索');
+    final qtSuspendedFuture = _suspendQtForDialog();
     final resourceData = await pushRoomResourceSearch(context, roomCode: code);
+    await _resumeQtAfterDialog(await qtSuspendedFuture);
     if (!mounted) return;
     if (resourceData != null) {
       _addResourceLocally(resourceData);
@@ -8946,15 +10470,22 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     final roomCode = widget.roomCode;
     if (_shareDialogOpen || roomCode == null) return;
     _shareDialogOpen = true;
+    // 813：点击即醒 +「点击→弹窗首帧」打点（803 已并行让位，这里补
+    // 帧饿死场景：弹窗也要等出帧才画）。
+    _wakeOnTap('分享');
+    _logClickToShow('分享');
     // 604：先隐藏原生窗口，否则分享面板被它完全盖住。
     // 678：Qt 房间模式下「原生窗口」是独立的 Qt 播放窗——把它暂时
     // 置底/失焦，否则 Flutter 弹窗会被它盖住（真机：点分享没反应）。
-    final suspended = await _suspendNativeUiForDialog();
-    final qtSuspended = await _suspendQtForDialog();
+    // 803：**先弹窗、让位并行**——旧实现串行 await 两次「让位」IPC 之后
+    // 才 showDialog（真机「点分享要等一会儿」的一半）。让位命令在函数体内
+    // 同步发出（`setWindowVisible` 是 fire-and-forget），不会漏。
+    final suspendedFuture = _suspendNativeUiForDialog();
+    final qtSuspendedFuture = _suspendQtForDialog();
     if (!mounted) {
       _shareDialogOpen = false;
-      await _resumeNativeUiAfterDialog(suspended);
-      await _resumeQtAfterDialog(qtSuspended);
+      await _resumeNativeUiAfterDialog(await suspendedFuture);
+      await _resumeQtAfterDialog(await qtSuspendedFuture);
       return;
     }
     try {
@@ -8969,8 +10500,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       );
     } finally {
       _shareDialogOpen = false;
-      await _resumeNativeUiAfterDialog(suspended);
-      await _resumeQtAfterDialog(qtSuspended);
+      await _resumeNativeUiAfterDialog(await suspendedFuture);
+      await _resumeQtAfterDialog(await qtSuspendedFuture);
     }
   }
 
@@ -9085,6 +10616,27 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
 
   @override
   void dispose() {
+    // 826：播放结束——关闭多线程代理的全部长连接。
+    LocalMediaProxy.instance.releaseAllMultiConnections();
+    // 818：流打开失败看门狗（页面销毁后不得再弹提示/回退路由）。
+    _streamOpenWatchdogTimer?.cancel();
+    _streamOpenWatchdogTimer = null;
+    _roomFrameHeartbeat?.cancel();
+    _roomFrameHeartbeat = null;
+    final jank = _roomJankTimings;
+    if (jank != null) {
+      WidgetsBinding.instance.removeTimingsCallback(jank);
+      _roomJankTimings = null;
+      _roomJankUntil = null;
+    }
+    // 695：注销全局键桥（只清自己注册的，防误清新页面的注册）。
+    if (identical(PlayerHotkeyBridge.togglePlayPause, _handleHotkeyTogglePlayPause)) {
+      PlayerHotkeyBridge.togglePlayPause = null;
+    }
+    PlayerHotkeyBridge.isWindowFullscreen = null;
+    PlayerHotkeyBridge.exitWindowFullscreen = null;
+    // 698 N12-A：注销 TV 遥控全局兜底。
+    HardwareKeyboard.instance.removeHandler(_tvGlobalKeyGuard);
     // 640：RTM 清理参数必须在 dispose **开头**捕获——此时 `ref` 仍有效。
     //
     // 真机回归「观众退房后房主人数完全不变」：旧实现在 dispose 末尾的
@@ -9118,6 +10670,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     _diagnosticTimer?.cancel();
     _sampleTimer?.cancel();
     _danmakuRetryTimer?.cancel();
+    // 699：EOF 防抖定时器清理（防泄漏）
+    _eofDebounceTimer?.cancel();
+    _dvFelRetryTimer?.cancel();
     // 同线路重载清理（v1.1.245）：取消 pending 定时器防泄漏
     _streamReload.cancelPending();
     _cancelStallWatchdog();
@@ -9193,6 +10748,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     // 679：释放关闭拦截（否则应用永远关不掉）+ 摘掉退出请求监听
     RoomExitRequest.seq.removeListener(_onRoomExitRequested);
     RoomExitRequest.detach();
+    // 781：只清**自己注册的**钩子（== 比对）——即使页面被意外重建，
+    // 旧 State 的 dispose 也拆不掉新 State 刚注册的拦截（真因之一：
+    // 翻转重建时旧 dispose 把新 State 的 onCloseTap/preventClose 全擦了）。
+    if (WindowControls.onCloseTap == RoomExitRequest.request) {
+      WindowControls.onCloseTap = null;
+    }
     unawaited(_releasePreventClose());
     _rtmSubscription?.cancel();
     _presenceSubscription?.cancel();
@@ -9310,11 +10871,19 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       }
     }
 
-    SystemChrome.setPreferredOrientations([
-      DeviceOrientation.portraitUp,
-      DeviceOrientation.landscapeLeft,
-      DeviceOrientation.landscapeRight,
-    ]);
+    // 765：退出**强制回竖屏**（此前宽容三方向列表无强制力——Android 锁
+    // 转屏/iOS 全停在横屏，「退出播放器不回竖屏」真因）。
+    // 809：**只作用于手机形态**——TV 版退出被转竖（真机回归：TV 系统会
+    // 执行 portraitUp 请求）。tvMode 读取失败时回退旧行为（恢复竖屏）。
+    var restorePortrait = true;
+    try {
+      restorePortrait = PlayerPlatform.shouldRestorePortraitAfterPlayer(
+        tvMode: ref.read(settingsProvider.select((s) => s.tvMode)),
+      );
+    } catch (_) {}
+    if (restorePortrait) {
+      restorePortraitAfterPlayer();
+    }
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
 
     WidgetsBinding.instance.removeObserver(this);
@@ -9346,12 +10915,34 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   ///
   /// [popUntilFirst] 为 true 时用 `popUntil((r) => r.isFirst)`
   /// （房间解散场景需要一次退回根路由）。
+  /// 706：CRT 关机动画播放中（点返回后先播完再 pop）。
+  bool _crtClosing = false;
+
+  /// 806：隐身播放页被返回（ESC/系统返回）——连弹「播放页 + 详情页」两层。
+  ///
+  /// 与详情页返回键（798 `_handleDetailBack`）同语义：用户在 Flutter 窗
+  /// 看到的是详情页，一次返回就应回到它的上一层（通常首页）。Qt 播放窗
+  /// 不跟着关（会话已交接，见 `dispose` 里的 `_qtHandedOver` 判定）。
+  void _popPastHiddenPlayer() {
+    if (!mounted || _disposed) return;
+    final nav = Navigator.of(context);
+    if (!nav.canPop()) return;
+    nav.pop(); // 隐身播放页
+    if (nav.canPop()) {
+      nav.pop(); // 详情页 → 上一级
+    }
+  }
+
   Future<void> _safePopPlayerPage({bool popUntilFirst = false}) async {
     if (!mounted) return;
     // 649：退出前先复位全局标志，避免详情页误判「窗口还开着」。
     try {
       final notifier = ref.read(nativePlayerActiveProvider.notifier);
       if (notifier.state) notifier.state = false;
+    } catch (_) {}
+    // 698 N80：退出时清空「当前播放资源」——否则停止后详情页仍置灰。
+    try {
+      ref.read(currentPlayingItemIdProvider.notifier).state = null;
     } catch (_) {}
     if (!_videoLayerDetached) {
       setState(() => _videoLayerDetached = true);
@@ -9361,10 +10952,41 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       await Future<void>.delayed(const Duration(milliseconds: 50));
     }
     if (!mounted) return;
+    // 706：CRT 关机——先播 380ms「压扁→聚线→收灭」，播完再 pop
+    //（用户拍板「等播完再 pop」）。减少动画时降级为淡入时长。
+    if (!_crtClosing) {
+      setState(() => _crtClosing = true);
+      final reduce = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+      await Future<void>.delayed(
+        reduce ? CrtTransition.reducedDuration : CrtTransition.closeDuration,
+      );
+      if (!mounted) return;
+    }
     if (popUntilFirst) {
       Navigator.of(context).popUntil((route) => route.isFirst);
     } else {
       Navigator.pop(context);
+    }
+    // 698 N76：单人模式 Qt 窗接管后（`forceForeground()` 恒在最前）主窗
+    // 一直被压在后面，用户「无法操作 Flutter 窗换资源」。这里在回到详情页
+    // 后把主窗抬回前台——Qt 继续在后台播放，想看画面点任务栏（680 两窗
+    // 都有任务栏项）或播放窗即可。
+    //
+    // 【为什么只单人】房间并排两窗本就同层联动；多余抬升会破坏面板摆位。
+    if (widget.roomCode == null &&
+        defaultTargetPlatform == TargetPlatform.windows) {
+      try {
+        await Future<void>.delayed(const Duration(milliseconds: 60));
+        await windowManager.show();   // 兜底：隐藏/最小化也能恢复
+        // 698 N77：`show()` 对已可见窗不抬 z-order（window_manager 0.5.2
+        // 只在「隐藏→显示」时 SetWindowPos(HWND_TOP)），主窗仍被 Qt 透明
+        // 控件层压在下面吞点击/触发系统 beep。`focus()` 无条件
+        // SetWindowPos(HWND_TOP)，把主窗真正抬到控件层之上。
+        await windowManager.focus();
+        LogService().log('Player', '单人：主窗 focus 抬前（Qt 后台播放）');
+      } catch (e) {
+        LogService().log('Player', '单人返回主窗抬升失败: $e');
+      }
     }
   }
 
@@ -9525,7 +11147,21 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     // 加载在 Qt 窗口内完成；本页首帧即退场（详情页在下方透出）。
     // 任何失败路径走 [_abandonQtTakeover] 恢复本页 UI（回退兜底）。
     if (_qtUiHidden) {
-      return const SizedBox.shrink();
+      // 806：**ESC 一次退到上层（首页）**，且 **Qt 播放窗不关**。
+      //
+      // 隐身播放页是零尺寸透明路由，用户在 Flutter 窗看到的其实是下方
+      // 详情页；旧行为 ESC 只弹掉这层「看不见的页」，要按两次才回首页。
+      // 这里拦截 maybePop（全局 ESC 走 `routerKey.maybePop()`），按详情页
+      // 返回键（798）同语义连弹两层；Qt 会话已交接（`_qtHandedOver`），
+      // dispose 不会关闭播放窗 → 回首页后播放继续、可随时换片源。
+      return PopScope(
+        canPop: false,
+        onPopInvokedWithResult: (didPop, _) {
+          if (didPop) return;
+          _popPastHiddenPlayer();
+        },
+        child: const SizedBox.shrink(),
+      );
     }
     // 677：房间模式 + Qt 接管 → 本页全窗渲染**房间面板**（房间头部 +
     // 资源列表 + 播报板），视频区不渲染（视频在 Qt 窗）。
@@ -9565,13 +11201,19 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         if (shouldPop) await _safePopPlayerPage();
       },
       child: PlayerHotkey(
-        onTogglePlayPause: _handleHotkeyTogglePlayPause,
-        onEscape: _isWindowFullscreen ? _exitWindowFullscreen : null,
+        // 698 N12-B：遥控回调全走防逃逸护栏（异常落 FATAL 不闪退）。
+        onTogglePlayPause: () =>
+            _guardedRun('播放暂停', _handleHotkeyTogglePlayPause),
+        onEscape: _isWindowFullscreen
+            ? () => _guardedRun('退全屏', _exitWindowFullscreen)
+            : null,
         tvMode: ref.watch(settingsProvider.select((s) => s.tvMode)),
         controlsVisible: _showControls,
-        onSeekRelative: (deltaMs) => _seekRelative(deltaMs),
-        onVolumeDelta: _handleHotkeyVolumeDelta,
-        onShowControls: _showControlsForTv,
+        onSeekRelative: (deltaMs) =>
+            _guardedRun('快进退', () => _seekRelative(deltaMs)),
+        onVolumeDelta: (delta) =>
+            _guardedRun('音量', () => _handleHotkeyVolumeDelta(delta)),
+        onShowControls: () => _guardedRun('唤出控件', _showControlsForTv),
         focusNode: _hotkeyFocusNode,
         seekFocusNode: _controlsFocusNode,
         playPauseFocusNode: _playPauseFocusNode,
@@ -9588,14 +11230,35 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
               ? _nextEpisodeFocusNode
               : _playPauseFocusNode,
         ),
-        child: Scaffold(
-          backgroundColor:
-              _usesMpvNativeSurface ? Colors.transparent : Colors.black,
-          // 视频手势（点屏/双击/拖动 seek/音量亮度）在 _buildVideoArea
-          // 内只包视频层：若放 body 层做浮层/控制条的祖先，拖动起点在
-          // 字幕/音轨/倍速面板内时祖先 drag recognizer 先进手势竞技场
-          // 并抢走拖动，面板 ListView 滚不动（且误触音量/亮度）。
-          body: _buildResponsiveLayout(),
+        // 9-动效：播放器入场「淡入」（706 去缩放；766 路由进场也是淡入——
+        // CRT 老电视特效收敛为只在退出播放器用）
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            PlayerEntranceTransition(
+              tvMode: ref.watch(settingsProvider.select((s) => s.tvMode)),
+              child: Scaffold(
+                // 694：不透明黑底。旧 transparent（Windows 649「详情页透出」语义）
+                // 在安卓原生接管瞬间/视频边距处透出下层详情页——「进播放器→跳
+                // 详情页→跳回播放器」闪烁与 TV 右侧透详情页的共同根因。Windows
+                // 走整页 SizedBox.shrink（背景无关），不受影响。
+                backgroundColor: Colors.black,
+                // 视频手势（点屏/双击/拖动 seek/音量亮度）在 _buildVideoArea
+                // 内只包视频层：若放 body 层做浮层/控制条的祖先，拖动起点在
+                // 字幕/音轨/倍速面板内时祖先 drag recognizer 先进手势竞技场
+                // 并抢走拖动，面板 ListView 滚不动（且误触音量/亮度）。
+                body: _buildResponsiveLayout(),
+              ),
+            ),
+            // 706：CRT 关机叠层——点返回时先播 380ms「压扁→聚线→收灭」，
+            // 播完才真正 pop（回到详情页）。
+            if (_crtClosing)
+              const Positioned.fill(
+                child: CrtTransition.close(
+                  child: ColoredBox(color: Colors.black),
+                ),
+              ),
+          ],
         ),
       ),
     );
@@ -9662,18 +11325,22 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   ///   surface buffer 固定为 creationParams 的视频分辨率，合成器按
   ///   视图矩形缩放）；_videoFit 的 fill/cover 裁剪在此档位不生效，
   ///   统一按 contain——platform view 不参与 Flutter Transform。
-  Widget _buildSurfaceViewVideo() {
+  Widget _buildSurfaceViewVideo({bool suppressSpinner = false}) {
     // 两阶段重建的 detach 窗口：旧 view 已卸下，等 settle 后 attach
     if (_surfaceDetached) {
-      return const Center(
-        child: CircularProgressIndicator(color: Colors.white54),
-      );
+      return suppressSpinner
+          ? const SizedBox.shrink()
+          : const Center(
+              child: CircularProgressIndicator(color: Colors.white54),
+            );
     }
     final size = _videoNativeSize;
     if (size == null || size.width <= 0 || size.height <= 0) {
-      return const Center(
-        child: CircularProgressIndicator(color: Colors.white54),
-      );
+      return suppressSpinner
+          ? const SizedBox.shrink()
+          : const Center(
+              child: CircularProgressIndicator(color: Colors.white54),
+            );
     }
     // 渲染尺寸夹紧（1.1.198 hdrGlWorkaround）：HDR 内容 + 开关开启时
     // SurfaceView buffer contain-fit 到显示器物理尺寸（fvp#379 size
@@ -9746,6 +11413,23 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     final aspectRatio = size != null && size.width > 0 && size.height > 0
         ? size.width / size.height
         : 16 / 9;
+    // 694 诊断：TV/手机黑屏对比取证——视频层几何/绑定状态签名**变化时**
+    // 记一条（build 高频，签名去重防刷屏）。同设备「手机正常、TV 黑屏」
+    // 的差异应直接体现在这份签名里。
+    final mpv = _player;
+    final mpvInfo = mpv is MpvPlayerAdapter
+        ? 'surfaceId=${mpv.mpvSurfaceId ?? "-"} '
+            'attached=${mpv.mpvSurfaceAttached} '
+            'err=${mpv.mpvSurfaceError ?? "-"}'
+        : 'surfaceId=-';
+    final sig = 'tvMode=${ref.read(settingsProvider).tvMode} '
+        'engine=$_currentEngine path=$_mpvActualVideoPath '
+        'size=${size ?? "-"} aspect=${aspectRatio.toStringAsFixed(3)} '
+        '$mpvInfo switching=$_isSwitchingMedia detached=$_videoLayerDetached';
+    if (sig != _lastVideoLayerSig) {
+      _lastVideoLayerSig = sig;
+      LogService().log('Player', '[video-layer] $sig', sync: true);
+    }
     return Center(
       child: AspectRatio(
         aspectRatio: aspectRatio,
@@ -9800,6 +11484,17 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       //（窗口由用户自由拖动/缩放，与 Flutter 布局无关）。
       return SizedBox.expand(key: _videoAreaKey);
     }
+    // 707：加载指示器**单一来源**——此前主遮罩（靛蓝+文案）与视频内容
+    // 占位（灰白 spinner，texture/size 未就绪）在起播期同时成立 → 两个
+    // 转圈叠加。此处算一次，内容层在主遮罩显示时不再画自己的 spinner。
+    final showLoading = PlayerScreen.shouldShowLoadingSpinner(
+      durationMs: _duration.inMilliseconds,
+      positionMs: _position.inMilliseconds,
+      playerReady: _isPlayerReady,
+      startedOnce: _hasStartedPlayback,
+      playing: _player.state == AdapterPlaybackState.playing,
+      buffering: _player.mediaStatus.test(AdapterMediaStatus.buffering),
+    );
     final videoAreaTvMode = ref.watch(settingsProvider.select((s) => s.tvMode));
     final clockFormat = ref.watch(
       settingsProvider.select((s) => s.topBarClockFormat),
@@ -9833,15 +11528,19 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                     : _usesMpvNativeSurface
                             ? _buildMpvNativeVideo()
                             : _usesSurfaceView
-                                ? _buildSurfaceViewVideo()
+                                ? _buildSurfaceViewVideo(
+                                    suppressSpinner: showLoading)
                                 : ValueListenableBuilder<int?>(
                                     valueListenable: _player.textureId,
                                     builder: (context, textureId, child) {
                                       if (textureId == null) {
-                                        return const Center(
-                                          child: CircularProgressIndicator(
-                                              color: Colors.white54),
-                                        );
+                                        // 707：主遮罩显示时不再画内容层 spinner。
+                                        return showLoading
+                                            ? const SizedBox.shrink()
+                                            : const Center(
+                                                child: CircularProgressIndicator(
+                                                    color: Colors.white54),
+                                              );
                                       }
                                       // 无视频尺寸时先按原尺寸渲染，拿到尺寸后 setState 重新渲染
                                       if (_videoNativeSize == null) {
@@ -9983,11 +11682,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
             child: videoContent,
           ),
 
-          // 黑边遮罩（视频层之上、控件之下）：SurfaceView 档接管视频层后，
-          // 视频矩形之外的区域引擎不再重绘，会裸露"进入播放器那一刻"含
-          // 控件的死帧（隐藏后残留）；整屏铺满 + 视频矩形透明把死帧盖死
-          // （见 LetterboxBarsCover）。仅 SurfaceView 档需要。
-          if ((_usesSurfaceView || _usesMpvNativeSurface) &&
+          // 黑边遮罩（视频层之上、控件之下）：**仅 MDK SurfaceView 档**需要。
+          // MPV 不需要（无 SurfaceView 死帧问题），误套会按错误矩形把画面
+          // 填黑（694 真机：安卓 TV/手机 MPV「黑幕遮挡」根因）。
+          if (_usesSurfaceView &&
               !_surfaceDetached &&
               _videoNativeSize != null &&
               _videoNativeSize!.width > 0 &&
@@ -10002,16 +11700,35 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
           // 时长未知的转码/直播流在起播后必须隐藏，不能只看 duration==0。
           // 586：改为「首帧未出 **或** 缓冲中」统一规则（[shouldShowLoadingSpinner]），
           // 与安卓/鸿蒙原生侧读同一个判定（快照字段 `showLoading`）。
-          if (PlayerScreen.shouldShowLoadingSpinner(
-            durationMs: _duration.inMilliseconds,
-            positionMs: _position.inMilliseconds,
-            playerReady: _isPlayerReady,
-            startedOnce: _hasStartedPlayback,
-            playing: _player.state == AdapterPlaybackState.playing,
-            buffering: _player.mediaStatus.test(AdapterMediaStatus.buffering),
-          ))
-            const Center(
-              child: CircularProgressIndicator(color: Color(0xFF6366F1)),
+          // 707：复用本方法顶部算出的 showLoading——全屏唯一加载指示器。
+          if (showLoading)
+            Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const CircularProgressIndicator(color: Color(0xFF6366F1)),
+                  // 700（补充 B#5）：区分「起播中」与「缓冲中」——起播是首次
+                  // 起流（数据还没到），缓冲是播放中掉速，两者文案不同减少假卡感。
+                  if (PlayerScreen.loadingLabel(
+                        startedOnce: _hasStartedPlayback,
+                        buffering: _player.mediaStatus
+                            .test(AdapterMediaStatus.buffering),
+                      ) !=
+                      null) ...[
+                    const SizedBox(height: 12),
+                    Text(
+                      PlayerScreen.loadingLabel(
+                            startedOnce: _hasStartedPlayback,
+                            buffering: _player.mediaStatus
+                                .test(AdapterMediaStatus.buffering),
+                          ) ??
+                          '',
+                      style: const TextStyle(
+                          color: Colors.white70, fontSize: 13),
+                    ),
+                  ],
+                ],
+              ),
             ),
 
           // 切集遮罩：掩盖旧帧残留，新帧就绪后自动消失（同样在控件之下）
@@ -10054,13 +11771,18 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
             ),
 
           // TopBar（渐变浮层；锁定中隐藏，手机版锁钮在下栏）。
-          // 加载/切集转圈期间强制显示：黑屏时用户仍可点返回退出
-          if ((_showControls || _isLoadingMaskVisible) &&
-              !_lockController.locked)
-            Positioned(
-              top: 0,
-              left: 0,
-              right: 0,
+          // 加载/切集转圈期间强制显示：黑屏时用户仍可点返回退出。
+          // 11 玻璃幕布进出：显隐时机不变（仍由下面的 visible 条件决定），
+          // 只把硬切升级为「磨砂层自上滑入 + 透明度呼吸」（隐藏反向）。
+          Positioned(
+            top: 0,
+            left: 0,
+            right: 0,
+            child: PlayerControlCurtain(
+              visible: (_showControls || _isLoadingMaskVisible) &&
+                  !_lockController.locked,
+              edge: PlayerCurtainEdge.top,
+              tvMode: videoAreaTvMode,
               child: Focus(
                 // 顶栏根锚点：自动隐藏焦点判定根（OK 按键事件在此顺延计时）
                 focusNode: _topBarRootFocusNode,
@@ -10069,6 +11791,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                 child: _buildTopBar(),
               ),
             ),
+          ),
 
           // 642：TV 时钟移到左贴边（返回按钮已隐藏，左侧空出），
           // 原右侧位置让给网速（见下方 TV 网速定位层）。
@@ -10127,16 +11850,6 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                   locked: _lockController.locked,
                   onToggle: _toggleScreenLock,
                 ),
-              ),
-            ),
-
-          // 解码模式选择面板
-          if (_showDecodeModeMenu)
-            Positioned(
-              top: MediaQuery.of(context).padding.top + 48,
-              right: 12,
-              child: DecodeModePanel(
-                onSwitchMode: _switchDecodeMode,
               ),
             ),
 
@@ -10203,32 +11916,49 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
 
           // Controls（底部渐变浮层，仅视频区域底部；锁定中隐藏——手机版
           // 例外：底栏在锁定时只保留锁钮以便解锁，见 _buildControls）。
-          // 加载/切集转圈期间强制显示（同 TopBar）
-          if ((_showControls || _isLoadingMaskVisible) &&
-              (!_lockController.locked || videoAreaPhoneControls) &&
-              (_isPlayerReady || (!_hasEpisodeList && widget.roomCode == null)))
-            Positioned(bottom: 0, left: 0, right: 0, child: _buildControls()),
+          // 加载/切集转圈期间强制显示（同 TopBar）。
+          // 11 玻璃幕布进出：自下滑入 + 透明度呼吸（隐藏反向），
+          // 显隐时机/条件保持原样。
+          Positioned(
+            bottom: 0,
+            left: 0,
+            right: 0,
+            child: PlayerControlCurtain(
+              visible: (_showControls || _isLoadingMaskVisible) &&
+                  (!_lockController.locked || videoAreaPhoneControls) &&
+                  (_isPlayerReady ||
+                      (!_hasEpisodeList && widget.roomCode == null)),
+              edge: PlayerCurtainEdge.bottom,
+              tvMode: videoAreaTvMode,
+              child: _buildControls(),
+            ),
+          ),
 
           // 字幕/音轨/倍速/选集/引擎选择器：右侧玻璃浮层（可滚动；随控制条显隐）。
           // 位于控制条之后：选集面板全高（top/bottom/right 贴边）时绘制在
           // 底部控制条之上（进度条右端被面板盖住，对齐参考观感）。
-          if (_showControls &&
-              !_lockController.locked &&
-              !_switchingEngine &&
-              (_showSubtitleMenu ||
-                  _showAudioMenu ||
-                  _showKernelMenu ||
-                  _showSpeedMenu ||
-                  _showSubtitleStyleMenu ||
-                  _showEpisodeMenu ||
-                  _showVersionMenu))
-            Positioned(
-              top: panelBox.top,
-              bottom: panelBox.bottom,
-              right: panelBox.right,
-              width: PlayerScreen.selectorPanelWidth(
-                MediaQuery.sizeOf(context).width,
-              ),
+          // 11 玻璃幕布进出：右侧浮层自右滑入 + 透明度呼吸（隐藏反向）；
+          // 显隐时机不变（visible 即原 if 条件）。
+          Positioned(
+            top: panelBox.top,
+            bottom: panelBox.bottom,
+            right: panelBox.right,
+            width: PlayerScreen.selectorPanelWidth(
+              MediaQuery.sizeOf(context).width,
+            ),
+            child: PlayerControlCurtain(
+              visible: _showControls &&
+                  !_lockController.locked &&
+                  !_switchingEngine &&
+                  (_showSubtitleMenu ||
+                      _showAudioMenu ||
+                      _showKernelMenu ||
+                      _showSpeedMenu ||
+                      _showSubtitleStyleMenu ||
+                      _showEpisodeMenu ||
+                      _showVersionMenu),
+              edge: PlayerCurtainEdge.right,
+              tvMode: videoAreaTvMode,
               child: Focus(
                 // 面板根锚点：自动隐藏判定"焦点在面板内"的依据；
                 // 面板内按键（含 TV OK）顺延自动隐藏计时
@@ -10304,15 +12034,29 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                                       onClose: _closeSelectorPanel,
                                     )
                                   : _showEpisodeMenu
-                                      ? EpisodeSelectPanel(
-                                          episodes: _episodes,
-                                          currentIndex: _currentEpisodeIndex,
-                                          focusNode: _selectorFirstFocusNode,
-                                          onEpisodeSelected: (index) {
-                                            _switchToEpisode(index);
-                                            _closeSelectorPanel();
-                                          },
-                                        )
+                                      ? Builder(builder: (context) {
+                                          // 700：选集面板只显示**当前集所在季**
+                                          // （飞牛/Emby 通用·拍板）；面板下标 ↔
+                                          // `_episodes` 全量下标互映（切换不变）。
+                                          final idxs = _panelEpisodeIndexes();
+                                          final panelEps = [
+                                            for (final i in idxs) _episodes[i],
+                                          ];
+                                          final cur = _currentEpisodeIndex;
+                                          final curPos =
+                                              cur < 0 ? -1 : idxs.indexOf(cur);
+                                          return EpisodeSelectPanel(
+                                            episodes: panelEps,
+                                            currentIndex: curPos,
+                                            focusNode: _selectorFirstFocusNode,
+                                            onEpisodeSelected: (i) {
+                                              if (i >= 0 && i < idxs.length) {
+                                                _switchToEpisode(idxs[i]);
+                                              }
+                                              _closeSelectorPanel();
+                                            },
+                                          );
+                                        })
                                       : _showVersionMenu
                                           ? VersionMenuPanel(
                                               sources: _currentMediaSources,
@@ -10333,6 +12077,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                 ),
               ),
             ),
+          ),
 
           // 697：播放调试面板（重写版）——只显示播放中实时参数，
           // 重点是 HDR / DV。数据由 DebugMetricsCollector 统一采集，
@@ -10351,6 +12096,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                     durationMs: _durationMs,
                     bufferedMs: _bufferedMs,
                     speed: _speed,
+                    // 699：DV P7 FEL 增强层合成状态（面板行）。
+                    dvFelStatus: _dvFelStatus,
                   ),
                   exportDiagnostics: _exportFullDiagnostics,
                   onDrag: (delta) {
@@ -10414,11 +12161,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       networkSpeedText: showNetworkSpeed && _networkSpeedBps != null
           ? NetworkSpeedMeter.formatMBs(_networkSpeedBps!)
           : null,
-      // Erika 无解码档位（自动硬解/软解回退）→ 隐藏解码控件
-      showDecodeButton:
-          PlayerScreen.showDecodeButton(tvMode: tvMode) &&
-              _currentEngine != PlayerEngine.erika,
-      decodeMenuOpen: _showDecodeModeMenu,
+      // 解码模式胶囊：仅 MPV（showDecodeButton 判据；694：MDK 硬编码硬解
+      // 无档位、Erika 无直写档——iOS 恒 Erika，胶囊不出现）。
+      showDecodeButton: PlayerScreen.showDecodeButton(
+          tvMode: tvMode, engine: _currentEngine),
+      decodeModeLabel: _decodeModeLabel,
       // TV 模式「显示调节」入口移到底部控制条（弹幕与字幕之间），顶栏隐藏
       showSubtitleStyleButton:
           PlayerScreen.showTopSubtitleStyleButton(tvMode: tvMode),
@@ -10452,8 +12199,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         // 643：走安全退出（先卸视频层 → 等纹理释放 → 再 pop）。
         if (shouldPop) await _safePopPlayerPage();
       },
-      onToggleDecode: () =>
-          setState(() => _showDecodeModeMenu = !_showDecodeModeMenu),
+      onCycleDecode: _cycleDecodeMode,
       onShare: _showShareRoomDialog,
       // 697：TV 时钟在左上角——开启时标题让位（预留 112px），
       // 关闭时标题回到原来的最左位置。
@@ -10573,6 +12319,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       }
     }
 
+    LogService().log('Player',
+        '[switch-kernel] $previous -> $target 开始 pos=${positionMs}ms',
+        sync: true);
     setState(() {
       _switchingKernel = true;
       _showKernelMenu = false;
@@ -10584,10 +12333,15 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
 
       if (_currentPlayUrl.isNotEmpty) {
         if (_currentToken.isNotEmpty) {
-          _player.setHttpHeaders({'X-Emby-Token': _currentToken});
+          _player
+              .setHttpHeaders(mediaAuthHeaders(_currentPlayUrl, _currentToken));
         }
         _player.media = _currentPlayUrl;
-        await _player.prepare(startMs: positionMs);
+        // 694 C：切换重载 20s 超时（坏源/断网不再永久转圈）——超时抛
+        // TimeoutException 走 catch 回滚原引擎 + toast。
+        await _player
+            .prepare(startMs: positionMs)
+            .timeout(const Duration(seconds: 20));
         if (!mounted) return;
         await _ensureTexture();
         await _syncVideoNativeSize();
@@ -10604,7 +12358,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
 
       _syncPlayState();
     } catch (e) {
-      LogService().log('Player', '切换内核失败: $previous -> $target: $e');
+      LogService().log('Player', '切换内核失败: $previous -> $target: $e',
+          sync: true);
       if (mounted) {
         showAppToast(context, '切换内核失败，保留 ${previous.label}');
       }
@@ -10614,7 +12369,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
           await _recreateEngineForLoad(previous, ErikaOutputMode.auto);
           if (_currentPlayUrl.isNotEmpty) {
             if (_currentToken.isNotEmpty) {
-              _player.setHttpHeaders({'X-Emby-Token': _currentToken});
+              _player.setHttpHeaders(
+                  mediaAuthHeaders(_currentPlayUrl, _currentToken));
             }
             _player.media = _currentPlayUrl;
             await _player.prepare(startMs: positionMs);
@@ -10639,6 +12395,14 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         setState(() => _switchingKernel = false);
         _syncPlayState();
         _syncNativePanelData();
+        // 694：TV 遥控——切完内核焦点回内核按钮（对齐「面板关了焦点归还
+        // 本按钮」语义；切换期间内核按钮隐藏会把焦点丢掉，真机
+        // 「MPV→MDK 后焦点消失」根因）。
+        if (ref.read(settingsProvider).tvMode) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) _kernelButtonFocusNode.requestFocus();
+          });
+        }
         // 【613】切内核后重新判定房间 UI 层：原生内核 → 打开原生窗口；
         // 非原生内核 → 关闭原生窗口、交回 Flutter 层。
         // 旧实现只在 `prepare()` 里打开，切到非原生内核时不会关闭，
@@ -10743,15 +12507,70 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   ///
   /// 位图字幕由 Erika 以原生尺寸/位置合成，libass 样式/缩放对其无效。
   ///
-  /// 621：**只限 Erika**（回退「扩展到 MPV」的尝试）。原因：
-  /// `subtitleStyleDisabled` 会**整段**替换字幕面板（大小/位置/延迟三行
-  /// 全没了），但 mpv 的 `sub-delay` 对位图字幕**是有效的**（手册只说
-  /// 样式/位置 *cannot be changed for fundamental reasons*，时间轴不受限）。
-  /// 扩展到 MPV 会把「延迟可调」一并禁掉 = 功能倒退。
+  /// 621：**只限 Erika**（回退「扩展到 MPV」的尝试）。
+  /// 766 起 `subtitleStyleDisabled` 只隐藏大小/位置两行（面板拆分粒度），
+  /// **延迟行保留**——Erika 0.3.9 引擎级 `setSubtitleDelay` 对位图同样生效，
+  /// 与 mpv `sub-delay`（手册只说样式/位置 *cannot be changed for
+  /// fundamental reasons*，时间轴不受限）语义一致。
   ///
   /// MPV + 位图：保持面板可操作（大小/位置对位图无效但无害，延迟有效）。
   bool _erikaActiveSubtitleIsBitmap() =>
       _currentEngine == PlayerEngine.erika && _activeSubtitleIsBitmap;
+
+  /// 766：锁屏/控制中心上一集/下一集按钮 → 复用播放页既有切集逻辑
+  ///（与 TV 底栏 skip_previous/skip_next 完全同语义：边界处 no-op）。
+  void _onSystemMediaNavigation(String command) {
+    if (!mounted || !_canControlPlayback || !_hasEpisodeList) return;
+    final index = switch (command) {
+      'previous' => _currentEpisodeIndex - 1,
+      'next' => _currentEpisodeIndex + 1,
+      _ => -1,
+    };
+    if (index < 0 || index >= _episodes.length) return;
+    unawaited(_switchToEpisode(index));
+  }
+
+  /// 766：把当前片名/剧名/季集/封面推到系统 Now Playing（锁屏/控制中心）。
+  ///
+  /// 引擎自带播放/暂停/进度遥控，这里只补元数据 + 上/下集按钮可用性。
+  /// 封面取缓存（不阻塞播放；无缓存则仅推文字元数据）。
+  Future<void> _pushNowPlayingInfo() async {
+    final player = _player;
+    if (player is! ErikaSystemMediaPlayer) return;
+    // PlayerAdapter 与能力接口无继承关系（Dart 不提升）→ 显式转型。
+    final systemPlayer = player as ErikaSystemMediaPlayer;
+    final episode = _hasEpisodeList &&
+            _currentEpisodeIndex >= 0 &&
+            _currentEpisodeIndex < _episodes.length
+        ? _episodes[_currentEpisodeIndex]
+        : null;
+    final title = _currentEpisodeTitle;
+    if (title.isEmpty) return;
+    final album = episode != null && episode.season > 0
+        ? '第 ${episode.season} 季 · 第 ${episode.number} 集'
+        : null;
+    Uint8List? artwork;
+    final poster = episode?.poster ?? '';
+    if (poster.isNotEmpty) {
+      try {
+        final cached = await HimiImageCacheManager.instance.getFileFromCache(poster);
+        if (cached != null) artwork = await cached.file.readAsBytes();
+      } catch (_) {
+        // 封面不可得不阻塞元数据。
+      }
+    }
+    if (!mounted) return;
+    await systemPlayer.setNowPlaying(
+      title: title,
+      artist: episode?.seriesName.isNotEmpty == true ? episode!.seriesName : null,
+      album: album,
+      artwork: artwork,
+    );
+    await systemPlayer.setSystemMediaNavigation(
+      previousEnabled: _currentEpisodeIndex > 0,
+      nextEnabled: _currentEpisodeIndex + 1 < _episodes.length,
+    );
+  }
 
   // ── Erika 原生弹幕（引擎内 GPU 合成）──────────────────────
 
@@ -10825,6 +12644,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       _loadDanmaku();
     } else {
       _cancelDanmakuRetry();
+      // 698 N62：关闭即清屏（Windows「关了还在显示」修复）——Qt 推送层
+      // 清缓存 + 推空窗；下次开启 reset 全量重发。
+      _qtDanmakuPushedKeys.clear();
+      _qtDanmakuGen = -1;
+      _qtDanmakuLastPosMs = 0;
     }
     // Erika 档：开关直接下发引擎原生弹幕
     if (_currentEngine == PlayerEngine.erika) {
@@ -10832,6 +12656,331 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       if (p != null) unawaited(p.setDanmakuEnabled(_danmakuOn));
     }
     _syncNativePanelData();
+  }
+
+  /// 694 S2：mpv 属性路由（Windows Qt 走管道命令；安卓/鸿蒙走会话）。
+  /// 699：给当前播放引擎下发 User-Agent（媒体中转网关 UA 白名单拦截，
+  /// 见 kEmbyUserAgent）。mpv 走 user-agent 流选项；mdk/Erika 走桥接
+  ///（avformat/avio.user_agent / 请求头）。
+  void _applyPlaybackUserAgent(String ua) {
+    final player = _player;
+    if (player is PlayerCoreBridge) {
+      player.applyUserAgent(ua);
+      return;
+    }
+    unawaited(_setMpvProperty('user-agent', ua));
+  }
+
+  Future<void> _setMpvProperty(String name, String value) async {
+    final qt = MpvSessionPlatform.activeQtAdapter;
+    if (defaultTargetPlatform == TargetPlatform.windows &&
+        qt != null &&
+        qt.isAlive) {
+      qt.setMpvProperty(name, value);
+      return;
+    }
+    _player.setProperty(name, value);
+  }
+
+  /// 694 回读校验：实时读 mpv 属性（区分「写入成功」vs「真挂载」）。
+  Future<String?> _readMpvProperty(String name) async {
+    // 防御：引擎切换期跳过回读——半初始化引擎 getProperty 可能 native 崩
+    // （MDK→其它引擎闪退嫌疑点）；跳过则退回乐观校验。
+    if (_switchingKernel || _switchingEngine) return null;
+    final qt = MpvSessionPlatform.activeQtAdapter;
+    if (defaultTargetPlatform == TargetPlatform.windows &&
+        qt != null &&
+        qt.isAlive) {
+      return qt.readProperty(name);
+    }
+    final p = _player;
+    return p is MpvPlayerAdapter ? p.readProperty(name) : null;
+  }
+
+  /// 695：视频流口径网速——mpv `cache-speed`（缓存↔网络 I/O 速率，字节/秒，
+  /// 严格视频流加载速度）。非 MPV/读取失败/引擎切换中 → null 回落整机口径。
+  Future<double?> _readVideoStreamRate() async {
+    final raw = await _readMpvProperty('cache-speed');
+    if (raw == null || raw.isEmpty) return null;
+    return double.tryParse(raw);
+  }
+
+  /// 695：媒体信息刷新（5s 节流；[force] 跳过节流——详情预热用）——
+  /// 徽章 + 详情条目同源收集；仅非房间模式。
+  Future<void> _refreshMediaInfo({bool force = false}) async {
+    if (widget.roomCode != null) return;
+    final now = DateTime.now();
+    if (!force &&
+        now.difference(_lastBadgeRefresh) < const Duration(seconds: 5)) {
+      return;
+    }
+    _lastBadgeRefresh = now;
+    final summary = await _collectMediaInfoSummary();
+    if (!mounted) return;
+    setState(() {
+      _mediaBadges = summary.badges;
+      _mediaInfoGroups = summary.groups;
+    });
+  }
+
+  /// 695：全量「视频详细信息」（点信息按钮现采——属性回读较重，不进轮询）。
+  /// 仿 mpv `i` 统计页四段；**Emby 主数据源**（产品拍板「都能从 emby 获取
+  /// 到」），mpv 属性回读兜底；音频三源兜底（修「少了音频组」）。
+  Future<MediaInfoSummary> _collectMediaInfoSummary() async {
+    final info = _player.mediaInfo;
+    final title =
+        PlayerScreen.mediaTitleAt(_episodes, _currentEpisodeIndex);
+    final item = _currentMediaItem;
+    final emby = item == null
+        ? mediaInfoFromPlayer(info, fileName: title)
+        : mediaInfoFromEmby(item,
+            fileName: title, sourceId: _activeMediaSourceId);
+    final props = <String, String?>{};
+    for (final name in const [
+      'file-size',
+      'file-format',
+      'container-fps',
+      'current-vo',
+      'current-gpu-context',
+      'display-fps',
+      'frame-drop-count',
+      'decoder-frame-drop-count',
+      'hwdec-current',
+      'video-params/pixelformat',
+      'video-params/colormatrix',
+      'video-params/primaries',
+      'video-params/gamma',
+      'video-params/sig-peak',
+      'video-params/min-luma',
+      'video-params/max-luma',
+      'video-params/max-cll',
+      'audio-codec',
+      'audio-params/channels',
+      'audio-params/samplerate',
+      'audio-bitrate',
+      'cache-used',
+      'cache-duration',
+    ]) {
+      props[name] = await _readMpvProperty(name);
+    }
+    double? pnum(String k) => double.tryParse(props[k] ?? '');
+    // mpv `video-params/max-cll` 形如 "1300/1080"（MaxCLL/MaxFALL）。
+    final cllParts = (props['video-params/max-cll'] ?? '').split('/');
+    final cacheBytes = int.tryParse(props['cache-used'] ?? '');
+    final cacheSec = pnum('cache-duration');
+    final src = MediaInfoSource(
+      fileName: emby.fileName,
+      fileBytes: emby.fileBytes ?? int.tryParse(props['file-size'] ?? ''),
+      container: emby.container ?? props['file-format'],
+      cacheText: cacheBytes == null
+          ? null
+          : '${(cacheBytes / (1 << 20)).toStringAsFixed(2)} MiB'
+              '${cacheSec == null ? '' : ' (${cacheSec.toStringAsFixed(1)} sec)'}',
+      vo: props['current-vo'],
+      gpuContext: props['current-gpu-context'],
+      refreshRateHz: pnum('display-fps'),
+      droppedDecoder: int.tryParse(props['decoder-frame-drop-count'] ?? ''),
+      droppedOutput: int.tryParse(props['frame-drop-count'] ?? ''),
+      videoCodecDesc: emby.videoCodecDesc,
+      hwdec: props['hwdec-current'],
+      fps: emby.fps ?? pnum('container-fps'),
+      width: emby.width,
+      height: emby.height,
+      pixelFormat: props['video-params/pixelformat'] ?? emby.pixelFormat,
+      colorMatrix: props['video-params/colormatrix'],
+      primaries: props['video-params/primaries'],
+      transfer: props['video-params/gamma'],
+      // 695：HDR10 亮度修「值恒为 0」——max-cll 仅 >0 显示（hdr10LumaText）。
+      hdr10Text: hdr10LumaText(
+        minLuma: pnum('video-params/min-luma'),
+        maxLuma: pnum('video-params/max-luma'),
+        sigPeak: pnum('video-params/sig-peak'),
+        maxCll: double.tryParse(cllParts.isNotEmpty ? cllParts[0] : ''),
+        maxFall: double.tryParse(cllParts.length > 1 ? cllParts[1] : ''),
+      ),
+      videoBitrateBps: emby.videoBitrateBps,
+      // 音频三源：Emby（详情页）→ mpv 运行时 → 引擎 mediaInfo
+      audioCodecDesc: emby.audioCodecDesc ??
+          codecShortName(props['audio-codec']),
+      channels: emby.channels ??
+          int.tryParse(props['audio-params/channels'] ?? ''),
+      sampleRateHz: emby.sampleRateHz ??
+          int.tryParse(props['audio-params/samplerate'] ?? ''),
+      audioBitrateBps:
+          emby.audioBitrateBps ?? int.tryParse(props['audio-bitrate'] ?? ''),
+    );
+    // 徽章：Emby 主源、运行时兜底、六项全显（产品拍板）。
+    final embyBadge = item == null
+        ? const MediaBadgeSource()
+        : badgeSourceFromEmby(item, sourceId: _activeMediaSourceId);
+    final videos = info.video;
+    final v = videos.isNotEmpty ? videos.first : null;
+    final badges = buildMediaBadges(MediaBadgeSource(
+      width: embyBadge.width > 0 ? embyBadge.width : (v?.width ?? 0),
+      height: embyBadge.height > 0 ? embyBadge.height : (v?.height ?? 0),
+      doviProfile: embyBadge.dvProfileLabel != null ? 0 : (v?.doviProfile ?? 0),
+      dvProfileLabel: embyBadge.dvProfileLabel,
+      hdr10: embyBadge.hdr10 || props['video-params/gamma'] == 'pq',
+      hlg: embyBadge.hlg || props['video-params/gamma'] == 'hlg',
+      codecName: embyBadge.codecName ?? v?.codec,
+      fps: embyBadge.fps ?? pnum('container-fps'),
+      bitRateBps: embyBadge.bitRateBps > 0
+          ? embyBadge.bitRateBps
+          : (v?.bitRate ?? 0),
+      fileBytes: embyBadge.fileBytes ?? int.tryParse(props['file-size'] ?? ''),
+    ));
+    return MediaInfoSummary(
+      badges: badges,
+      groups: buildMediaInfoGroups(src),
+    );
+  }
+
+  /// 695：媒体信息预格式化 JSON（badges + groups，四壳解析渲染；仅非房间）。
+  String? get _mediaInfoJson {
+    if (widget.roomCode != null) return null;
+    if (_mediaBadges.isEmpty && _mediaInfoGroups.isEmpty) return null;
+    return jsonEncode({
+      'badges': _mediaBadges,
+      'groups': [for (final g in _mediaInfoGroups) g.toJson()],
+    });
+  }
+
+  /// 695：打开「视频详细信息」面板（仅非房间；底栏最右信息按钮）。
+  Future<void> _openVideoInfoSheet() async {
+    if (widget.roomCode != null) return;
+    final summary = await _collectMediaInfoSummary();
+    if (!mounted || widget.roomCode != null) return;
+    setState(() => _mediaInfoGroups = summary.groups);
+    unawaited(showVideoInfoSheet(context, summary));
+  }
+
+  /// 最近 mpv 错误日志（抓着色器编译失败）。
+  List<String> _recentMpvErrors() {
+    if (_switchingKernel || _switchingEngine) return const <String>[];
+    final qt = MpvSessionPlatform.activeQtAdapter;
+    if (defaultTargetPlatform == TargetPlatform.windows &&
+        qt != null &&
+        qt.isAlive) {
+      return qt.recentMpvErrors();
+    }
+    final p = _player;
+    return p is MpvPlayerAdapter ? p.recentMpvErrors() : const <String>[];
+  }
+
+  /// 694 S2：应用 Anime4K（守卫 → 解包 → glsl-shaders；签名不变则跳过）。
+  /// 调用时机：初始化 / 尺寸就绪 / 500ms 节拍签名检查 / 设置变更。
+  /// 766 阶段 4：iOS/Erika 画质增强 → 引擎原生超分（不走 glsl-shaders）。
+  ///
+  /// 复用现有 Anime4K 设置（follow 档）或 iOS 独立档（MetalFX/VSR/FSR1），
+  /// 发到引擎并回读状态——`inactive` 原因透出到面板（条件不满足别静默）。
+  Future<void> _applyErikaUpscaler({bool force = false}) async {
+    final settings = ref.read(settingsProvider);
+    final mode = resolveErikaUpscaler(
+      enabled: settings.anime4kEnabled,
+      choice: ErikaUpscalerChoice.fromId(settings.erikaUpscalerChoice),
+      mode: Anime4KMode.fromId(settings.anime4kMode),
+      quality: Anime4KQuality.fromId(settings.anime4kQuality),
+    );
+    final sig = '${mode.name}|${settings.anime4kEnabled}|'
+        '${settings.erikaUpscalerChoice}';
+    if (!force && sig == _erikaUpscalerSig) return;
+    _erikaUpscalerSig = sig;
+
+    final player = _player;
+    if (player is! ErikaUpscalerPlayer) return;
+    final upscaler = player as ErikaUpscalerPlayer;
+    await upscaler.setUpscaler(mode);
+    final status = await upscaler.getUpscalerStatus();
+    final label = erikaUpscalerStatusLabel(mode: mode, status: status);
+    if (_anime4kStatus != label) {
+      _anime4kStatus = label;
+      if (mounted && !_disposed) _syncNativePanelData();
+    }
+    LogService().log('Anime4K', 'Erika $label');
+  }
+
+  String _erikaUpscalerSig = '';
+
+  Future<void> _applyAnime4K({bool force = false}) async {
+    final settings = ref.read(settingsProvider);
+    // 766 阶段 4：iOS/Erika 不走 mpv glsl-shaders——画质增强统一映射到
+    // Erika 原生超分（Anime4K CNN / ArtCNN / MetalFX / VSR / FSR1）。
+    if (_currentEngine == PlayerEngine.erika) {
+      return _applyErikaUpscaler(force: force);
+    }
+    // 698 单选互斥：选了动态亮度增强 → glsl-shaders 由 [_applySdrToHdr]
+    // 接管，Anime4K 不挂（同槽冲突）；状态行标注。
+    if (settings.dynamicBrightness) {
+      const status = '关（单选 动态亮度增强）';
+      if (_anime4kStatus != status) {
+        _anime4kStatus = status;
+        if (mounted && !_disposed) _syncNativePanelData();
+      }
+      return;
+    }
+    final mpv = _player;
+    final size = _videoNativeSize;
+    final sig = '${settings.anime4kEnabled}|${settings.decodeMode}|'
+        '${settings.anime4kMode}|'
+        '${settings.anime4kQuality}|${settings.anime4kIn4k}|'
+        '${settings.anime4kOnHdr}|${size?.width ?? 0}x${size?.height ?? 0}|'
+        '${mpv is MpvPlayerAdapter ? mpv.isHdrContent : false}';
+    // 签名先于门控更新：否则门控早退不更新签名 → 切档后签名陈旧漏重放。
+    if (!force && sig == _anime4kSig) return;
+    _anime4kSig = sig;
+    // 694：Anime4K 仅 HW（copy-back）档生效——HW+（Direct Surface）帧锁在
+    // Surface 跑不了着色器，SW 按规则也禁用。非 HW 档时清空 + 标注原因。
+    if (settings.anime4kEnabled && settings.decodeMode != 'hw') {
+      const status = '已禁用：仅 HW 档生效';
+      await _setMpvProperty('glsl-shaders', '');
+      if (_anime4kStatus != status) {
+        _anime4kStatus = status;
+        if (mounted && !_disposed) _syncNativePanelData();
+      }
+      return;
+    }
+    // 694 真机回归：ArtCNN 命中不安全尺寸（高%8≠0）→ 临时降 C+（设置不动）。
+    final setMode = Anime4KMode.fromId(settings.anime4kMode);
+    // 最佳已知尺寸：实测优先，回退 mediaInfo（prepare 后即可用，早于
+    // `_videoNativeSize`）。尺寸未知（≤0）时 isArtCnnUnsafe 判不安全 → 降 C+。
+    var videoWidth = size?.width.toInt() ?? 0;
+    var videoHeight = size?.height.toInt() ?? 0;
+    if (videoHeight <= 0) {
+      final mi = _readMediaInfoVideoSize();
+      videoWidth = mi?.width.toInt() ?? 0;
+      videoHeight = mi?.height.toInt() ?? 0;
+    }
+    final effectiveMode = Anime4KResolve.resolveEffectiveMode(
+      mode: setMode,
+      videoHeight: videoHeight,
+    );
+    final result = await Anime4KPipeline.apply(
+      enabled: settings.anime4kEnabled,
+      mode: effectiveMode,
+      quality: Anime4KQuality.fromId(settings.anime4kQuality),
+      in4k: settings.anime4kIn4k,
+      onHdr: settings.anime4kOnHdr,
+      videoWidth: videoWidth,
+      videoHeight: videoHeight,
+      isHdrContent: mpv is MpvPlayerAdapter ? mpv.isHdrContent : false,
+      setProperty: _setMpvProperty,
+      readProperty: _readMpvProperty,
+      recentErrors: _recentMpvErrors,
+    );
+    var status = result.statusLabel;
+    if (effectiveMode != setMode && result.applied) {
+      // 标注临时降档（设置仍是 artcnn，仅本片源临时用 C+）。
+      status = '$status（ArtCNN 临时降档：片源高%8≠0）';
+    }
+    if (_anime4kStatus != status) {
+      _anime4kStatus = status;
+      // 694 真机回归：状态变了必须推送到原生面板——否则 A4K 行冻结在旧值
+      // （开关已开、着色器已设进 mpv，但面板仍显示「关」）。走
+      // `_syncNativePanelData` → `applyNativePanelData` → `_nativeUiExtras`
+      // → `_buildNativePlayerState`（顶层 anime4kStatus）→ 各壳面板。
+      if (mounted && !_disposed) _syncNativePanelData();
+    }
+    LogService().log('Anime4K', status);
   }
 
   /// 694 M3：弹幕弹窗共用控制器工厂（Flutter sheet / QML / Android 面板）。
@@ -11435,6 +13584,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     var loggedNull = false;
     _speedMeter = NetworkSpeedMeter(
       counter: counter,
+      // 695：MPV 用视频流口径（cache-speed = 缓存↔网络 I/O 速率，严格
+      // 视频加载速度）；MDK/Erika 无此指标（_readMpvProperty 返回 null）
+      // → 回落整机口径（播放时 ≈ 视频流下载量），网速不断显。
+      streamRate: _readVideoStreamRate,
       onSpeed: (bps) {
         if (bps != null && !loggedFirst) {
           loggedFirst = true;
@@ -11449,7 +13602,17 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         final text = bps == null ? null : NetworkSpeedMeter.formatMBs(bps);
         if (text != _lastNativeNetworkText) {
           _lastNativeNetworkText = text;
-          _syncNativePanelData();
+          // 695：网速每秒都变——Qt 走轻量 patch（全量 _syncNativePanelData
+          // 会重建整份剧集/弹幕数据，1Hz GUI 卡顿「跑一秒停顿一下」根因）；
+          // 其余引擎维持全量（原生面板刷新频率低、无卡顿反馈）。
+          final qt = MpvSessionPlatform.activeQtAdapter;
+          if (defaultTargetPlatform == TargetPlatform.windows &&
+              qt != null &&
+              qt.isAlive) {
+            qt.pushStatePatch({'networkSpeedText': text});
+          } else {
+            _syncNativePanelData();
+          }
         }
       },
     )..start();
@@ -11517,13 +13680,32 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     }
   }
 
+  /// 694：MDK 硬编码硬解（忽略解码档，用户拍板）——其余引擎按解码档。
+  String _effectiveDecodeMode(String mode) =>
+      _currentEngine == PlayerEngine.mdk ? 'hw' : mode;
+
+  /// 解码模式胶囊标签：MPV 三档（SW/HW/HW+）；Erika/MDK 两档（SW/HW）。
+  String get _decodeModeLabel {
+    final mode = ref.read(settingsProvider).decodeMode;
+    return AppSettings.decodeModeLabels[mode] ?? '硬解';
+  }
+
+  /// 循环切换解码模式：MPV SW→HW→HW+；Erika/MDK SW→HW（无 Direct Surface 档）。
+  void _cycleDecodeMode() {
+    final modes = _currentEngine == PlayerEngine.mpv
+        ? const <String>['sw', 'hw', 'hwplus']
+        : const <String>['sw', 'hw'];
+    final cur = ref.read(settingsProvider).decodeMode;
+    final idx = modes.indexOf(cur);
+    final next = modes[(idx < 0 ? 0 : idx + 1) % modes.length];
+    unawaited(_switchDecodeMode(next));
+  }
+
   Future<void> _switchDecodeMode(String mode) async {
     if (_isSwitchingDecode) return;
     _isSwitchingDecode = true;
 
     try {
-      final wasPlaying = _player.state == AdapterPlaybackState.playing;
-
       // 获取当前位置
       final currentPos = _player.position;
 
@@ -11531,40 +13713,28 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         _player.videoDecoders = DecodeModeService.resolveDecoders(mode);
         await ref.read(settingsProvider.notifier).update(decodeMode: mode);
         setState(() => _showDecodeModeMenu = false);
-        await _reloadSameLine();
+        // 694：切解码档立即重放 Anime4K（仅 HW 档生效；force 跳过签名，
+        // 否则要等下次重播才生效——真机回归）。
+        unawaited(_applyAnime4K(force: true));
+        unawaited(_applySdrToHdr());
+        unawaited(_applyDvFel());
+        // 进度一致：传入切换前捕获的 currentPos（切档前改 videoDecoders
+        // 可能已重置 position，内部捕获会丢进度）。
+        await _reloadSameLine(resumeMs: currentPos);
         return;
       }
 
-      // Step1: 暂停（防止切换期间解码器输出帧导致撕裂）
-      if (wasPlaying) {
-        _player.state = AdapterPlaybackState.paused;
-        _syncPlayState();
-      }
-
-      // Step2: 切换解码器
+      // 非 MPV（Erika/MDK）：切解码器 + **重载**（与 MPV 同款，进度一致）。
+      // 热切（换解码器+seek 刷帧）不算真重载——统一走 _reloadSameLine。
       final decoders = DecodeModeService.resolveDecoders(mode);
       _player.videoDecoders = decoders;
       final audioDecoders = DecodeModeService.resolveAudioDecoders(mode);
       _player.audioDecoders = audioDecoders;
       LogService().log(
           'Player', '切换解码配置: $mode → video=$decoders audio=$audioDecoders');
-
-      // Step3: seek 触发帧刷新（强制新解码器解码当前帧）
-      if (currentPos > 0) {
-        try {
-          await _player.seek(positionMs: currentPos);
-        } catch (_) {}
-      }
-
-      // Step4: 恢复播放
-      if (wasPlaying) {
-        _player.state = AdapterPlaybackState.playing;
-        _syncPlayState();
-      }
-
-      // Step5: 持久化设置
       await ref.read(settingsProvider.notifier).update(decodeMode: mode);
       setState(() => _showDecodeModeMenu = false);
+      await _reloadSameLine(resumeMs: currentPos);
     } finally {
       _isSwitchingDecode = false;
     }
@@ -11618,6 +13788,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
 
   void _seekRelative(int deltaMs) {
     if (_lockController.locked) return;
+    // 698 N12-C：同线路重载进行中忽略快进退（半初始化流上 seek 易出错）。
+    if (_streamReload.inFlight) {
+      LogService().log('Player', '重载进行中，忽略快进退');
+      return;
+    }
     _resetHideTimer();
     // 限制最大跳转 ±60 秒
     final clampedDelta = deltaMs.clamp(-60000, 60000);
@@ -11665,7 +13840,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   /// 长按临时倍速指示（画面中央玻璃小胶囊）。
   Widget _buildSpeedBoostChip() {
     return GlassContainer(
-      borderRadius: BorderRadius.circular(16),
+      borderRadius: BorderRadius.circular(UiTokens.radiusMd),
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -11696,7 +13871,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
         decoration: BoxDecoration(
           color: Colors.black54,
-          borderRadius: BorderRadius.circular(16),
+          borderRadius: BorderRadius.circular(UiTokens.radiusMd),
         ),
         child: Text(
           _gestureHintText,
@@ -11742,9 +13917,14 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   }
 
   Future<void> _setBrightness(double value) async {
+    // 803：统一感知曲线（与 Kotlin 原生 UI 同公式）——低段放大暗部变化。
     try {
-      await ScreenBrightness().setApplicationScreenBrightness(value);
-    } catch (_) {}
+      await ScreenBrightness()
+          .setApplicationScreenBrightness(PlayerBrightness.curve(value));
+    } catch (e) {
+      // 803：失败不再静默（旧实现 catch 后无任何痕迹）。
+      LogService().log('Player', '亮度设置失败: $e');
+    }
   }
 
   void _startGestureBarTimer() {
@@ -11808,7 +13988,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       width: 36,
       decoration: BoxDecoration(
         color: Colors.black54,
-        borderRadius: BorderRadius.circular(18),
+        borderRadius: BorderRadius.circular(UiTokens.radiusLg),
       ),
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -11865,6 +14045,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
               end: Alignment.bottomCenter,
               colors: [
                 Colors.transparent,
+                // 11 三级磨砂深度：底栏 = 二级膜（PlayerGlassTiers →
+                // GlassConfig.barTintOf；顶栏一级更浅、弹层三级更深）
+                PlayerGlassTiers.bottomBarTint,
                 Colors.black.withValues(alpha: 0.85),
               ],
             ),
@@ -11922,6 +14105,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
               end: Alignment.bottomCenter,
               colors: [
                 Colors.transparent,
+                // 11 三级磨砂深度：底栏 = 二级膜（PlayerGlassTiers →
+                // GlassConfig.barTintOf；顶栏一级更浅、弹层三级更深）
+                PlayerGlassTiers.bottomBarTint,
                 Colors.black.withValues(alpha: 0.85),
               ],
             ),
@@ -11950,6 +14136,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                 ),
                 const SizedBox(height: 4),
               ],
+              // 695：媒体徽章行（进度条上方右对齐、玻璃胶囊、避让标识图）。
+              // 仅非房间模式（产品拍板）。
+              if (widget.roomCode == null && _mediaBadges.isNotEmpty)
+                MediaBadgeRow(badges: _mediaBadges),
               // 焦点承载在滑杆外层：TV 描边环显示在进度条上，且 Slider 自带
               // Shortcuts（_AdjustSliderIntent）脱离焦点冒泡链——左右键改由
               // PlayerHotkey 接管（单击 ±5 秒 / 长按每步 ±10 秒）；
@@ -11972,27 +14162,76 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                       onLongPress: segmentTvMark ? _openSegmentMarkPanel : null,
                       scale: 1.0,
                       child: ExcludeFocus(
-                        child: SliderTheme(
-                          data: glassSliderTheme(glassEnabled: _glassUiOn),
-                          child: Slider(
-                            value: dur.inMilliseconds > 0
-                                ? pos.inMilliseconds
-                                    .toDouble()
-                                    .clamp(0, dur.inMilliseconds.toDouble())
-                                : 0,
-                            max: dur.inMilliseconds > 0
-                                ? dur.inMilliseconds.toDouble()
-                                : 1,
-                            onChangeStart:
-                                _canControlPlayback ? _onSeekStart : null,
-                            onChanged: (v) {
-                              _resetHideTimer();
-                              _positionNotifier.value =
-                                  Duration(milliseconds: v.toInt());
-                            },
-                            onChangeEnd:
-                                _canControlPlayback ? _onSeekEnd : null,
-                          ),
+                        // 13 进度条动效：缓冲段流光（13a）+ 拖动时间气泡（13b）。
+                        // Stack 用 passthrough：滑杆拿到的约束/布局/命中与
+                        // 改造前完全一致（不破坏既有拖动手感与焦点环框定）。
+                        child: Stack(
+                          fit: StackFit.passthrough,
+                          clipBehavior: Clip.none,
+                          children: [
+                            SliderTheme(
+                              data: glassSliderTheme(glassEnabled: _glassUiOn),
+                              child: Slider(
+                                value: dur.inMilliseconds > 0
+                                    ? pos.inMilliseconds
+                                        .toDouble()
+                                        .clamp(0, dur.inMilliseconds.toDouble())
+                                    : 0,
+                                max: dur.inMilliseconds > 0
+                                    ? dur.inMilliseconds.toDouble()
+                                    : 1,
+                                onChangeStart: (v) {
+                                  // 13b：气泡放大跟随手指/鼠标；原有拖动
+                                  // 逻辑仍只在 _canControlPlayback 时下发。
+                                  setState(() {
+                                    _seekDragBubbleVisible = true;
+                                    _seekDragValueMs = v;
+                                  });
+                                  if (_canControlPlayback) _onSeekStart(v);
+                                },
+                                onChanged: (v) {
+                                  // 位置快照先行（原逻辑不变），气泡同值跟随
+                                  _seekDragValueMs = v;
+                                  _resetHideTimer();
+                                  _positionNotifier.value =
+                                      Duration(milliseconds: v.toInt());
+                                },
+                                onChangeEnd: (v) {
+                                  // 13b：松开淡出
+                                  setState(
+                                      () => _seekDragBubbleVisible = false);
+                                  if (_canControlPlayback) _onSeekEnd(v);
+                                },
+                              ),
+                            ),
+                            // 13a：缓冲段流光（低开销 CustomPainter，
+                            // 不参与命中测试）
+                            Positioned.fill(
+                              child: IgnorePointer(
+                                child: BufferedShimmerOverlay(
+                                  positionFraction: dur.inMilliseconds > 0
+                                      ? pos.inMilliseconds /
+                                          dur.inMilliseconds
+                                      : 0,
+                                  bufferedFraction: dur.inMilliseconds > 0
+                                      ? _bufferedMs / dur.inMilliseconds
+                                      : 0,
+                                  trackHeight: _glassUiOn ? 6 : 3,
+                                ),
+                              ),
+                            ),
+                            // 13b：拖动时间气泡（不参与命中测试）
+                            Positioned.fill(
+                              child: IgnorePointer(
+                                child: SeekDragBubble(
+                                  dragging: _seekDragBubbleVisible,
+                                  valueMs: _seekDragValueMs,
+                                  durationMs: dur.inMilliseconds,
+                                  trackHeight: _glassUiOn ? 6 : 3,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                       ),
                     ),
@@ -12102,20 +14341,64 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                   ),
                   const SizedBox(width: 20),
 
+                  // 694：解码模式胶囊（SW/HW/HW+）：文字，点击循环切换。
+                  // TV 放底栏引擎控件左侧。仅 MPV（MDK 硬编码硬解、Erika 无档）。
+                  if (tvMode && _currentEngine == PlayerEngine.mpv) ...[
+                    TvFocusable(
+                      key: const ValueKey('playerDecodeButton'),
+                      radius: 10,
+                      onTap: _cycleDecodeMode,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 9, vertical: 6),
+                        child: Text(
+                          _decodeModeLabel,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 20),
+                  ],
+
                   // 640：TV 模式的引擎切换（从顶栏移来，紧邻弹幕开关）。
                   // 遥控链路：OK → _toggleKernelMenu → _openSelectorPanel
-                  // 把焦点交给面板首项；面板内 D-pad 选择；返回 → 
+                  // 把焦点交给面板首项；面板内 D-pad 选择；返回 →
                   // _closeSelectorPanel 把焦点还给本按钮。
                   // 681：TV 保留三引擎才显示；单引擎平台（鸿蒙/Windows/iOS）
                   // 即使在 TV 模式下也不显示。
+                  // 694：引擎胶囊改**纯文字**（MDK/Erika/MPV），样式同解码
+                  // 胶囊；点击打开引擎面板选择（不循环）。切换引擎后文案
+                  // 随 _currentEngine 联动更新。
                   if (tvMode &&
                       !_switchingKernel &&
                       !PlayerEngineFactory.isSingleEngine(tvMode: true)) ...[
-                    _buildControlButton(
-                      icon: Icons.memory,
+                    TvFocusable(
+                      key: const ValueKey('playerKernelTextChip'),
+                      radius: 10,
                       focusNode: _kernelButtonFocusNode,
                       onTap: _toggleKernelMenu,
-                      badge: _currentEngine.shortLabel,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 9, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: _showKernelMenu
+                              ? Colors.white.withValues(alpha: 0.30)
+                              : Colors.white.withValues(alpha: 0.15),
+                          borderRadius: BorderRadius.circular(UiTokens.radiusSm),
+                        ),
+                        child: Text(
+                          _currentEngine.shortLabel,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
                     ),
                     const SizedBox(width: 20),
                   ],
@@ -12252,6 +14535,15 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                           ? Icons.fullscreen_exit
                           : Icons.fullscreen,
                       onTap: _toggleWindowFullscreen,
+                    ),
+                  ],
+
+                  // 695：视频详细信息按钮（底栏最右；仅非房间模式，产品拍板）
+                  if (widget.roomCode == null) ...[
+                    const SizedBox(width: 20),
+                    _buildControlButton(
+                      icon: Icons.info_outline,
+                      onTap: () => unawaited(_openVideoInfoSheet()),
                     ),
                   ],
                 ],
@@ -12435,7 +14727,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
           // ── 面板头部（玻璃卡）──
           GlassContainer(
             popup: true,
-            borderRadius: BorderRadius.circular(14),
+        tier: GlassTier.far,
+            borderRadius: BorderRadius.circular(UiTokens.radiusMd),
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
             child: Row(
               children: [
@@ -12456,12 +14749,22 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                     _roomEngine.state != AdapterPlaybackState.playing) ...[
                   TvFocusable(
                     onTap: () async {
+                      // 813：点击即醒（帧饿死时点击也立刻弹出）。
+                      _wakeOnTap('搜索');
+                      _logClickToShow('搜索');
+                      // 813：Qt 让位——678 原定语义「分享/搜索/确认框全被
+                      // 顶层 Qt 窗盖住」，当时只给分享/确认框接了让位，
+                      // 搜索漏了（真机「点搜索等几秒才出来」= 页面被盖住）。
+                      // 与分享同款：让位命令 fire-and-forget，与 push 并行。
+                      final qtSuspendedFuture = _suspendQtForDialog();
                       // 房间模式聚合搜索（竖屏窗口见 pushRoomResourceSearch）：
                       // 选片进 roomMode 详情挑资源，数据经搜索页带回。
                       final resourceData = await pushRoomResourceSearch(
                         context,
                         roomCode: widget.roomCode!,
                       );
+                      // 搜索页关闭后恢复 Qt 播放窗（678 让位的后半段）。
+                      await _resumeQtAfterDialog(await qtSuspendedFuture);
                       // 同步播放页横屏状态（方向已在函数内恢复，幂等重申）
                       _switchToLandscape(_OrientationMode.landscapeLeft);
                       if (resourceData != null && mounted) {
@@ -12469,8 +14772,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                         _sendAddResourceRTM(resourceData);
                       }
                     },
-                    child: const Icon(Icons.search,
-                        color: Colors.white70, size: 20),
+                    // 705：换自绘 search PNG（Material 放大镜兜底）。
+                    child: const TintableIcon(
+                      ComponentIcons.search,
+                      size: 20,
+                      color: Colors.white70,
+                      fallback: Icons.search,
+                    ),
                   ),
                   const SizedBox(width: 12),
                 ],
@@ -12480,7 +14788,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                         const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                     decoration: BoxDecoration(
                       color: Colors.white12,
-                      borderRadius: BorderRadius.circular(8),
+                      borderRadius: BorderRadius.circular(UiTokens.radiusSm),
                     ),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
@@ -12502,7 +14810,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
                         const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                     decoration: BoxDecoration(
                       color: _isHost ? const Color(0xFF6366F1) : Colors.red,
-                      borderRadius: BorderRadius.circular(8),
+                      borderRadius: BorderRadius.circular(UiTokens.radiusSm),
                     ),
                     child: Text(
                       _isHost ? '房主' : (_audienceName ?? '观众'),
@@ -12530,7 +14838,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
           Expanded(
             child: GlassContainer(
               popup: true,
-              borderRadius: BorderRadius.circular(14),
+        tier: GlassTier.far,
+              borderRadius: BorderRadius.circular(UiTokens.radiusMd),
               padding: const EdgeInsets.symmetric(vertical: 4),
               child: _resourceGroups.isEmpty
                   ? const Center(
@@ -12569,9 +14878,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         // 组标题（玻璃卡）
         GlassContainer(
           popup: true,
-          borderRadius: BorderRadius.circular(12),
+        tier: GlassTier.far,
+          borderRadius: BorderRadius.circular(UiTokens.radiusMd),
           child: InkWell(
-            borderRadius: BorderRadius.circular(12),
+            borderRadius: BorderRadius.circular(UiTokens.radiusMd),
             onTap: () => setState(() => group.collapsed = !group.collapsed),
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
@@ -12650,7 +14960,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
-      children: group.seasons
+      children: _panelSeasonsOf(group)
           .map((season) => _buildSeasonWidget(group, season))
           .toList(growable: false),
     );
@@ -12665,9 +14975,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
           padding: const EdgeInsets.only(left: 8, right: 4, top: 2),
           child: GlassContainer(
             popup: true,
-            borderRadius: BorderRadius.circular(10),
+        tier: GlassTier.far,
+            borderRadius: BorderRadius.circular(UiTokens.radiusSm),
             child: InkWell(
-              borderRadius: BorderRadius.circular(10),
+              borderRadius: BorderRadius.circular(UiTokens.radiusSm),
               onTap: () =>
                   setState(() => season.collapsed = !season.collapsed),
               child: Padding(
@@ -12738,6 +15049,25 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     return _episodes.indexWhere((e) => e.id == itemId);
   }
 
+  /// 700：选集面板只显示**当前集所在季**（飞牛/Emby 通用·拍板）——
+  /// 返回面板显示用的 `_episodes` 全量下标（切换语义不变）。
+  /// 未开播（无当前集）→ 全量。纯函数见 [PlayerScreen.panelEpisodeIndexes]。
+  List<int> _panelEpisodeIndexes() =>
+      PlayerScreen.panelEpisodeIndexes(_episodes, _currentEpisodeIndex);
+
+  /// 700：含当前集的资源组只显示当前季（其他资源组不动；同
+  /// [_nativeResourceGroups] 的过滤语义，Flutter 面板共用）。
+  List<_SeasonGroup> _panelSeasonsOf(_ResourceGroup group) {
+    final curIdx = _currentEpisodeIndex;
+    if (curIdx < 0 || curIdx >= _episodes.length) return group.seasons;
+    final curId = _episodes[curIdx].id;
+    final curSeason = _episodes[curIdx].season;
+    final groupHasCur =
+        group.seasons.any((s) => s.episodes.any((e) => e.id == curId));
+    if (!groupHasCur) return group.seasons;
+    return group.seasons.where((s) => s.seasonNumber == curSeason).toList();
+  }
+
   Widget _buildEpisodeListItem(int flatIndex, _ResourceItem item) {
     final isPlaying = flatIndex == _currentEpisodeIndex;
     final isMovie = item.isMovie;
@@ -12747,12 +15077,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       padding: const EdgeInsets.only(bottom: 4),
       child: GlassContainer(
         popup: true,
-        borderRadius: BorderRadius.circular(10),
+        tier: GlassTier.far,
+        borderRadius: BorderRadius.circular(UiTokens.radiusSm),
         tint: isPlaying
             ? const Color(0xFF6366F1).withValues(alpha: 0.22)
             : GlassConfig.panelTint,
         child: InkWell(
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: BorderRadius.circular(UiTokens.radiusSm),
           onTap: () {
             if (!_isHost) return;
             if (isPlaying) {
@@ -12764,7 +15095,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
             decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(10),
+              borderRadius: BorderRadius.circular(UiTokens.radiusSm),
               border: Border.all(
                 color: isPlaying
                     ? const Color(0xFF6366F1)
@@ -12803,7 +15134,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
 
             // 缩略图
             ClipRRect(
-              borderRadius: BorderRadius.circular(4),
+              borderRadius: BorderRadius.circular(UiTokens.radiusXs),
               child: SizedBox(
                 width: 56,
                 height: 36,
@@ -12875,7 +15206,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     // 679：玻璃卡（播报板）
     return GlassContainer(
       popup: true,
-      borderRadius: BorderRadius.circular(12),
+        tier: GlassTier.far,
+      borderRadius: BorderRadius.circular(UiTokens.radiusMd),
       padding: const EdgeInsets.symmetric(vertical: 4),
       child: SizedBox(
         height: 112,
@@ -12950,7 +15282,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     final (itemId, serverId) = _currentSubtitleContent;
     try {
       final service =
-          ref.read(embyServiceForProvider(serverId ?? widget.serverId));
+          ref.read(mediaServerForProvider(serverId ?? widget.serverId));
       final info = await service.getPlaybackInfo(itemId: itemId);
       if (!mounted) return null;
       for (final source in info.sources) {
@@ -12983,7 +15315,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       // 外挂字幕：用 fvp setMedia 加载外部文件，不重载流
       final (itemId, serverId) = _currentSubtitleContent;
       final embyService =
-          ref.read(embyServiceForProvider(serverId ?? widget.serverId));
+          ref.read(mediaServerForProvider(serverId ?? widget.serverId));
       final config =
           ref.read(embyConfigForProvider(serverId ?? widget.serverId));
       final mediaSourceId = await _resolveSubtitleMediaSourceId();
@@ -12999,7 +15331,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       );
       final token = config?.accessToken ?? '';
       if (token.isNotEmpty) {
-        _player.setHttpHeaders({'X-Emby-Token': token});
+        _player.setHttpHeaders(mediaAuthHeaders(subtitleUrl, token));
       }
       try {
         // 617：外挂字幕走 `sub-add ... select`，mpv 会把它**追加到容器末尾**
@@ -13121,6 +15453,16 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     }
     final forceBitmapBottom =
         _currentEngine == PlayerEngine.mdk && _activeSubtitleIsBitmap;
+    // 694：mdk 0.40.0 新增 `subtitle.delay`（秒）——切轨/样式补写时一并落。
+    // 766：Erika 0.3.9 引擎级 setSubtitleDelay 同键同单位（秒），切轨重建后
+    // 随样式一次落全（NipaErikaAdapter 映射）。
+    if (_currentEngine == PlayerEngine.mdk ||
+        _currentEngine == PlayerEngine.erika) {
+      _player.setProperty(
+        'subtitle.delay',
+        (_subtitleDelayMs / 1000.0).toStringAsFixed(3),
+      );
+    }
     for (final write in PlayerScreen.subtitleStyleWrites(
       forceBitmapBottom: forceBitmapBottom,
       scale: _subtitleScale,
@@ -13191,7 +15533,29 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       _applyMpvSubtitleDelay(v);
       return;
     }
-    // 其他引擎（MDK/Erika 无等价属性）保留重写文件方案。
+    // 694：mdk 0.40.0 起有 `subtitle.delay` 等价属性（秒，浮点）——同 620
+    // 全部收益（立即生效/位图字幕有效/零网络/不动 ASS 相对时序），
+    // 弃用重写文件方案。
+    if (_currentEngine == PlayerEngine.mdk) {
+      if (!_trackSwitchInFlight) {
+        final seconds = (v / 1000.0).toStringAsFixed(3);
+        _player.setProperty('subtitle.delay', seconds);
+        LogService().log('Player', 'MDK subtitle.delay=$seconds（${v}ms）');
+      }
+      return;
+    }
+    // 766：Erika 0.3.9 起有引擎级 `setSubtitleDelay`（±10min，内嵌/外挂/
+    // 位图同效）——与 MDK 共用 `subtitle.delay` 键（秒），由
+    // NipaErikaAdapter 映射到 setSubtitleDelay。同样弃用重写文件方案。
+    if (_currentEngine == PlayerEngine.erika) {
+      if (!_trackSwitchInFlight) {
+        final seconds = (v / 1000.0).toStringAsFixed(3);
+        _player.setProperty('subtitle.delay', seconds);
+        LogService().log('Player', 'Erika subtitle.delay=$seconds（${v}ms）');
+      }
+      return;
+    }
+    // 其余引擎（当前无；未来引擎若无等价属性）保留重写文件方案。
     if (v == 0) {
       // 归零：立即恢复原素材轨
       _restoreActiveSubtitleSource();
@@ -13228,9 +15592,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     _scheduleSubtitleStyleSave();
     _subtitleDelayReloadTimer?.cancel();
     // 620：MPV 归零只需把 `sub-delay` 写成 0（无需重新下载原轨）。
+    // 766：MDK/Erika 同理——`_applySubtitleStyle` 已把 subtitle.delay 写 0；
+    // 只有「重写文件」引擎才需要恢复原素材轨（重写轨替换了激活轨）。
     if (_currentEngine == PlayerEngine.mpv) {
       _applyMpvSubtitleDelay(0);
-    } else if (hadDelay) {
+    } else if (hadDelay &&
+        PlayerScreen.subtitleDelayViaFileRewrite(_currentEngine)) {
       _restoreActiveSubtitleSource();
     }
   }
@@ -13255,6 +15622,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   ///（轨刚定型时立即，滑杆拖动时 300ms 去抖）。
   void _maybeApplySubtitleDelay({bool immediate = false}) {
     _subtitleDelayReloadTimer?.cancel();
+    // 766：引擎级延迟全覆盖（MPV/MDK/Erika）→ 重写文件只作未来引擎兜底。
+    // 短路还顺带修掉 620/694 遗留隐患：本方法在 _autoSelectDefaultTracks /
+    // _restoreSubtitleStyleForContent / _loadLocalSubtitle 三个调用点没有
+    // 引擎分流，MPV/MDK 存延迟 ≠0 时会「原生属性 + 重写轨」双重偏移（翻倍）。
+    if (!PlayerScreen.subtitleDelayViaFileRewrite(_currentEngine)) return;
     if (_activeSubtitleIndex == null || _subtitleDelayMs == 0) return;
     // 618：切轨窗口内不重载——`_reloadSubtitleForDelay` 会重新下载整份
     // 字幕 + 写临时文件 + `sub-add` 新轨，在 mpv 重建窗口内叠加 = 卡顿。
@@ -13306,7 +15678,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       } else {
         final (itemId, serverId) = _currentSubtitleContent;
         final service =
-            ref.read(embyServiceForProvider(serverId ?? widget.serverId));
+            ref.read(mediaServerForProvider(serverId ?? widget.serverId));
         final mediaSourceId = await _resolveSubtitleMediaSourceId();
         if (mediaSourceId == null) {
           LogService().log('Player', '字幕延迟重载失败: 无法确定 MediaSourceId');

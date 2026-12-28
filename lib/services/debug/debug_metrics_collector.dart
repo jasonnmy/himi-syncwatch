@@ -1,6 +1,7 @@
 import 'package:himi_syncwatch/services/debug/debug_metrics.dart';
+import 'package:himi_syncwatch/services/local_media_proxy.dart';
+import 'package:himi_syncwatch/services/debug/debug_metrics_source.dart';
 import 'package:himi_syncwatch/services/debug/render_backend.dart';
-import 'package:himi_syncwatch/services/player/mpv_player_adapter.dart';
 
 /// 697：播放调试面板的指标采集器。
 ///
@@ -26,9 +27,11 @@ import 'package:himi_syncwatch/services/player/mpv_player_adapter.dart';
 /// - 输入 pq、决策 HDR、输出 pq，但画面发灰 → **tone-mapping 算法不对**
 /// - 输入 DV P5、决策 HDR（非 DV）→ **DV 未识别，P5 会偏色**
 class DebugMetricsCollector {
-  DebugMetricsCollector({required MpvPlayerAdapter adapter}) : _adapter = adapter;
+  DebugMetricsCollector({required DebugMetricsSource adapter})
+      : _adapter = adapter;
 
-  final MpvPlayerAdapter _adapter;
+  /// 引擎数据源（766 起为接口：MPV=MpvPlayerAdapter，Erika=ErikaDebugSource）。
+  final DebugMetricsSource _adapter;
 
   /// mpv 实时属性清单（只读这些，避免无谓 IPC）。
   ///
@@ -70,6 +73,8 @@ class DebugMetricsCollector {
     required int durationMs,
     required int bufferedMs,
     required double speed,
+    // 699：DV P7 FEL 增强层合成状态（播放页管线产物，见 DvFelGuard）。
+    String dvFelStatus = '— 非 P7',
   }) async {
     final props = await _adapter.readDebugProperties(_mpvPropertyNames);
     // 标量路径优先；整块 JSON 只在 NODE 可读的平台（Windows）兜底。
@@ -87,9 +92,10 @@ class DebugMetricsCollector {
       ),
       _inputColorGroup(videoParams, props),
       _outputColorGroup(videoParams, props),
-      _dvGroup(videoParams, props),
+      _dvGroup(videoParams, props, dvFelStatus),
       _pipelineGroup(props),
       _danmakuGroup(),
+      _multiConnGroup(),
     ]);
   }
 
@@ -253,6 +259,7 @@ class DebugMetricsCollector {
   DebugMetricGroup _dvGroup(
     VideoColorInfo? v,
     Map<String, String> props,
+    String dvFelStatus,
   ) {
     // 【697 真机回归：P5 显示「非 DV 内容」】不能只看 mpv 的
     // dolby-vision-profile——鸿蒙读不到该属性（恒 0）。Emby 元数据
@@ -303,6 +310,17 @@ class DebugMetricsCollector {
             '当前后端不支持 DV 元数据，画面会偏色',
             severity: Severity.error,
           ),
+        // 699：P7 FEL 增强层合成状态（开关 / 生效判定）——**无条件渲染**
+        // （曾按 profile==7 才渲染：属性读空时整行缺席，用户看不到判定）。
+        DebugMetricRow(
+          'P7 FEL',
+          dvFelStatus,
+          severity: dvFelStatus.startsWith('✓')
+              ? Severity.good
+              : (dvFelStatus.startsWith('✗')
+                  ? Severity.warn
+                  : Severity.normal),
+        ),
       ],
     );
   }
@@ -364,6 +382,22 @@ class DebugMetricsCollector {
   ///
   /// 数值由适配器在**构建弹幕窗口时顺带算出**（原生 UI 与 Flutter 面板同源），
   /// 用于排查「弹幕卡顿/丢弹幕/开了屏蔽没生效」。
+  // ── 824：多线程加速状态 ──────────────────────────────────────
+
+  DebugMetricGroup _multiConnGroup() {
+    final status = LocalMediaProxy.instance.multiConnStatus;
+    return DebugMetricGroup(
+      title: '多线程加速',
+      rows: [
+        DebugMetricRow(
+          '状态',
+          status,
+          severity: status.contains('降级') ? Severity.warn : Severity.normal,
+        ),
+      ],
+    );
+  }
+
   DebugMetricGroup _danmakuGroup() {
     final st = _adapter.danmakuStats;
     if (st.total <= 0) {

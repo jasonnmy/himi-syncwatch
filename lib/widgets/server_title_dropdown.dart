@@ -3,9 +3,12 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import 'package:himi_syncwatch/core/himi_colors.dart';
+import 'package:himi_syncwatch/core/ui_tokens.dart';
 import 'package:himi_syncwatch/models/emby_server_config.dart';
 import 'package:himi_syncwatch/providers/emby_provider.dart';
 import 'package:himi_syncwatch/providers/settings_provider.dart';
+import 'package:himi_syncwatch/utils/motion.dart';
 import 'package:himi_syncwatch/widgets/glass/glass_container.dart';
 import 'package:himi_syncwatch/widgets/tv/tv_focusable.dart';
 
@@ -16,7 +19,10 @@ import 'package:himi_syncwatch/widgets/tv/tv_focusable.dart';
 /// 返回键在非首页标签即可回首页，见 `MainShell._handleBack`）。
 /// 无服务器时仍可打开下拉，用于选择 TMDB 聚合模式。
 class ServerTitleDropdown extends ConsumerWidget {
-  const ServerTitleDropdown({super.key});
+  const ServerTitleDropdown({super.key, this.height = UiTokens.topCapsuleHeight});
+
+  /// 胶囊高度（782：桌面顶栏对齐搜索框，传 50；TV/手机默认 44 不变）。
+  final double height;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -45,37 +51,49 @@ class ServerTitleDropdown extends ConsumerWidget {
         ),
         child: GlassContainer(
           borderRadius: const BorderRadius.all(Radius.circular(24)),
-          padding: const EdgeInsets.only(left: 12, right: 2),
+          padding: const EdgeInsets.only(left: 10, right: 2),
           showShadow: false,
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Flexible(
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 10),
-                  child: _labelRow(label, icon),
+          // 704+：两胶囊统一显式 44 高（不靠内容撑——左标题字号与右图标
+          // 钮尺寸不同，靠内容撑必然一高一矮）。
+          child: SizedBox(
+            height: height,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Flexible(child: _labelRow(context, label, icon)),
+                // ▾ 为纯装饰（不再单独聚焦），点击落点由外层胶囊统一接管
+                const Padding(
+                  padding: EdgeInsets.only(left: 2, right: 6),
+                  // 706：24 → 20（与 15px 标题配重，不再喧宾夺主）。
+                  child: Icon(Icons.arrow_drop_down,
+                      size: 20, color: HimiColors.onGlassPrimary),
                 ),
-              ),
-              // ▾ 为纯装饰（不再单独聚焦），点击落点由外层胶囊统一接管
-              const Padding(
-                padding: EdgeInsets.all(10),
-                child: Icon(Icons.arrow_drop_down),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
     );
   }
 
-  Widget _labelRow(String label, IconData icon) {
+  Widget _labelRow(BuildContext context, String label, IconData icon) {
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Icon(icon, size: 18),
-        const SizedBox(width: 8),
+        Icon(icon, size: 14, color: HimiColors.onGlassPrimary),
+        const SizedBox(width: 6),
         Flexible(
-          child: Text(label, overflow: TextOverflow.ellipsis),
+          child: Text(
+            label,
+            overflow: TextOverflow.ellipsis,
+            // 706：显式 15px；801：胶囊前景纯白（亮色浅玻璃同暗色）。
+            style: const TextStyle(
+              fontSize: 15,
+              fontWeight: FontWeight.w600,
+              height: 1.2,
+              color: HimiColors.onGlassPrimary,
+            ),
+          ),
         ),
       ],
     );
@@ -98,7 +116,8 @@ class ServerTitleDropdown extends ConsumerWidget {
       barrierDismissible: true,
       barrierLabel: '关闭服务器列表',
       barrierColor: Colors.black.withValues(alpha: 0.30),
-      transitionDuration: const Duration(milliseconds: 160),
+      // 700（补充 #2）：弹层转场时长走 [MotionTransition] 全站统一。
+      transitionDuration: MotionTransition.modalIn,
       pageBuilder: (dialogContext, _, __) {
         final tmdbActive = ref.read(settingsProvider).isTmdbHome;
         var left = rect.left < 12 ? 12.0 : rect.left;
@@ -125,16 +144,16 @@ class ServerTitleDropdown extends ConsumerWidget {
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
                           _buildTmdbRow(dialogContext, ref),
-                          const Divider(height: 1),
+                          const Divider(height: 1, color: HimiColors.onGlassDivider),
                           if (servers.isEmpty)
-                            const Padding(
+                            Padding(
                               padding: EdgeInsets.symmetric(
                                 horizontal: 14,
                                 vertical: 12,
                               ),
-                              child: Text(
+                              child: const Text(
                                 '未添加服务器',
-                                style: TextStyle(color: Colors.white54),
+                                style: TextStyle(color: HimiColors.onGlassMuted),
                               ),
                             )
                           else
@@ -177,6 +196,9 @@ class ServerTitleDropdown extends ConsumerWidget {
 
   Widget _buildTmdbRow(BuildContext dialogContext, WidgetRef ref) {
     final active = ref.read(settingsProvider).isTmdbHome;
+    // 727：勾选图标跟主题色（拍板，原写死绿色）。
+    final accent = UiTokens.navAccent(
+        ref.watch(settingsProvider.select((s) => s.themeColor)));
     void select() {
       Navigator.pop(dialogContext);
       if (active) return;
@@ -196,7 +218,7 @@ class ServerTitleDropdown extends ConsumerWidget {
             Icon(
               active ? Icons.check_circle : Icons.local_movies_outlined,
               size: 18,
-              color: active ? Colors.green : Colors.white70,
+              color: active ? accent : HimiColors.onGlassSecondary,
             ),
             const SizedBox(width: 10),
             Expanded(
@@ -204,7 +226,7 @@ class ServerTitleDropdown extends ConsumerWidget {
                 'TMDB 聚合',
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  color: Colors.white,
+                  color: HimiColors.onGlassPrimary,
                   fontWeight: active ? FontWeight.bold : FontWeight.normal,
                 ),
               ),
@@ -222,6 +244,9 @@ class ServerTitleDropdown extends ConsumerWidget {
     required bool active,
     required bool autofocus,
   }) {
+    // 727：勾选图标跟主题色（拍板，原写死绿色）。
+    final accent = UiTokens.navAccent(
+        ref.watch(settingsProvider.select((s) => s.themeColor)));
     void select() {
       Navigator.pop(dialogContext);
       _selectServer(ref, server);
@@ -240,16 +265,16 @@ class ServerTitleDropdown extends ConsumerWidget {
         child: Row(
           children: [
             if (active)
-              const Icon(Icons.check_circle, size: 18, color: Colors.green)
+              Icon(Icons.check_circle, size: 18, color: accent)
             else
-              const Icon(Icons.dns_outlined, size: 18, color: Colors.white70),
+              const Icon(Icons.dns_outlined, size: 18, color: HimiColors.onGlassSecondary),
             const SizedBox(width: 10),
             Expanded(
               child: Text(
                 server.label,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  color: Colors.white,
+                  color: HimiColors.onGlassPrimary,
                   fontWeight: active ? FontWeight.bold : FontWeight.normal,
                 ),
               ),

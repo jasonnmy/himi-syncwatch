@@ -3,21 +3,79 @@ import 'dart:math' as math;
 import 'package:flutter/cupertino.dart';
 
 import '../../src/renderer/liquid_glass_renderer.dart';
-import '../../types/glass_quality.dart';
+import '../../src/widgets/surfaces/app_bar_scroll_under_surface.dart';
+import '../../src/widgets/surfaces/large_title_handover.dart';
+import '../../src/widgets/surfaces/status_bar_row.dart';
+import '../../src/widgets/surfaces/vertical_bar_title_row.dart';
+import '../../theme/glass_theme.dart' show GlassTheme;
+import '../../theme/glass_theme_data.dart';
+import '../../types/glass_style.dart';
 import '../interactive/glass_button.dart';
-import '../shared/glass_isolation_scope.dart';
+import '../shared/glass_accessibility_scope.dart';
 import 'glass_bar_item.dart';
 import 'glass_large_title.dart' show GlassLargeTitleController;
 import 'glass_navigation_shell.dart';
+import 'glass_navigation_stack.dart' show GlassNavigationTitleScope;
 import 'glass_pinned_bar_chrome.dart';
+import 'glass_scaffold.dart' show GlassScaffold;
+import 'glass_vertical_bar.dart';
 
-/// A navigation bar layout widget following Apple's iOS 26 design patterns.
+/// Surface material style for [GlassAppBar] and [GlassAppBar.pinned].
 ///
-/// [GlassAppBar] renders a solid or transparent bar with leading widget,
-/// centered title, and trailing actions. Glass effects belong on the
-/// individual interactive elements (buttons, pills) — not the bar surface
-/// itself. This matches iOS 26's navigation bar where the bar is a simple
-/// layout container and glass is reserved for buttons.
+/// Controls whether the navigation bar itself stays completely transparent
+/// (delegating edge treatment to [GlassScaffold.edgeStyle]) or paints an
+/// iOS 27 scroll-under blurred surface with a hairline bottom border behind
+/// its title and glass buttons.
+enum GlassAppBarSurfaceStyle {
+  /// Adapts automatically to the active [GlassStyle] and host scaffold.
+  ///
+  /// - Under [GlassStyle.ios27], resolves to [fullBlur] when
+  ///   [GlassAppBar.backgroundColor] is transparent, the bar is not rendered
+  ///   inside iPhone Duo's vertical strip or status row, and any enclosing
+  ///   [GlassScaffold] extends its body behind the bar without explicitly
+  ///   customizing top scroll-edge fading.
+  /// - Under [GlassStyle.ios26] and [GlassStyle.classic], resolves to
+  ///   [transparent], matching native iOS 26 where top scroll edges stay soft
+  ///   and borderless.
+  automatic,
+
+  /// Transparent bar surface (iOS 26 pattern).
+  ///
+  /// Pairs with [GlassScaffold.edgeStyle] (`.soft`, `.blur`, or `.hard`)
+  /// while keeping glass exclusively on the individual bar buttons.
+  transparent,
+
+  /// iOS 27 scroll-under full-width Gaussian blur with a 1-physical-pixel
+  /// hairline bottom border.
+  ///
+  /// The surface paints as a sibling behind the bar's title and glass buttons
+  /// (never wrapping the buttons in a backdrop filter), spans the status bar
+  /// and toolbar bounds, and respects [GlassAccessibilityData.reduceTransparency].
+  ///
+  /// When [GlassAppBar.automaticSurfaceVisibility] is `true` (the default),
+  /// the surface stays completely invisible at scroll offset 0 (zero backdrop
+  /// filter cost) and fades in smoothly over
+  /// [GlassAppBar.surfaceAppearanceExtent] logical pixels as vertical content
+  /// scrolls beneath the bar.
+  fullBlur,
+}
+
+/// A navigation bar layout widget following Apple's iOS 26 / iOS 27 design patterns.
+///
+/// [GlassAppBar] renders a navigation bar with leading widget, centered title,
+/// and trailing actions. Refractive liquid glass effects belong on the
+/// individual interactive elements (buttons, pills) — never wrapping those
+/// buttons inside another refractive glass layer.
+///
+/// Under [GlassStyle.ios27] (the default), [surfaceStyle] defaults to
+/// [GlassAppBarSurfaceStyle.automatic], which renders the native iOS 27
+/// scroll-under blurred bar surface with a 1-physical-pixel hairline bottom
+/// border as a sibling behind the bar's content and glass buttons — completely
+/// transparent at scroll offset 0 (zero backdrop filter cost) and fading in as
+/// vertical content scrolls underneath. Under [GlassStyle.ios26] and
+/// [GlassStyle.classic] — or when `surfaceStyle: GlassAppBarSurfaceStyle.transparent`
+/// is passed — the bar stays completely transparent and defers edge treatment
+/// to [GlassScaffold.edgeStyle].
 ///
 /// ## Large-title collapse (iOS 26 pattern)
 ///
@@ -103,16 +161,32 @@ class GlassAppBar extends StatelessWidget
     this.centerTitle = true,
     // Whitelisted: Structural transparent default, not a Material colour.
     this.backgroundColor = const Color(0x00000000),
+    this.surfaceStyle = GlassAppBarSurfaceStyle.automatic,
+    this.automaticSurfaceVisibility = true,
+    this.surfaceAppearanceExtent = kGlassAppBarSurfaceAppearanceExtent,
+    this.backdropBlurSigma = kGlassAppBarBackdropBlurSigma,
+    this.backdropTint,
+    this.bottomBorder,
+    this.notificationPredicate = defaultScrollNotificationPredicate,
     this.toolbarHeight = 44.0,
     this.padding = const EdgeInsets.symmetric(horizontal: 8),
     this.buttonSettings,
     this.largeTitleController,
     this.bottom,
-  })  : pinnedActions = null,
+    this.groupBackdrop = true,
+  })  : assert(
+          surfaceAppearanceExtent >= 0 &&
+              surfaceAppearanceExtent < double.infinity,
+        ),
+        assert(backdropBlurSigma >= 0 && backdropBlurSigma < double.infinity),
+        pinnedActions = null,
+        _explicitPinnedPadding = null,
         pinnedLeading = const <GlassBarItem>[],
         pinnedBackButton = true,
         pinnedLeadingItemsSupplementBackButton = false,
-        onBack = null;
+        onBack = null,
+        buttonSize = null,
+        routeTitle = null;
 
   /// Creates a glass app bar whose chrome pins above the [Navigator].
   ///
@@ -145,15 +219,33 @@ class GlassAppBar extends StatelessWidget
     bool backButton = true,
     bool leadingItemsSupplementBackButton = false,
     this.onBack,
+    this.routeTitle,
+    this.buttonSize,
     this.centerTitle = true,
     // Whitelisted: Structural transparent default, not a Material colour.
     this.backgroundColor = const Color(0x00000000),
+    this.surfaceStyle = GlassAppBarSurfaceStyle.automatic,
+    this.automaticSurfaceVisibility = true,
+    this.surfaceAppearanceExtent = kGlassAppBarSurfaceAppearanceExtent,
+    this.backdropBlurSigma = kGlassAppBarBackdropBlurSigma,
+    this.backdropTint,
+    this.bottomBorder,
+    this.notificationPredicate = defaultScrollNotificationPredicate,
     this.toolbarHeight = 44.0,
-    this.padding = const EdgeInsets.symmetric(horizontal: 8),
+    EdgeInsetsGeometry? padding,
     this.buttonSettings,
     this.largeTitleController,
     this.bottom,
-  })  : pinnedActions = actions,
+    this.groupBackdrop = true,
+  })  : assert(buttonSize == null || buttonSize > 0),
+        assert(
+          surfaceAppearanceExtent >= 0 &&
+              surfaceAppearanceExtent < double.infinity,
+        ),
+        assert(backdropBlurSigma >= 0 && backdropBlurSigma < double.infinity),
+        padding = padding ?? const EdgeInsets.symmetric(horizontal: 8),
+        _explicitPinnedPadding = padding,
+        pinnedActions = actions,
         pinnedLeading = leading,
         pinnedBackButton = backButton,
         pinnedLeadingItemsSupplementBackButton =
@@ -168,6 +260,15 @@ class GlassAppBar extends StatelessWidget
   /// The primary content of the app bar, typically a [Text] widget.
   final Widget? title;
 
+  /// Plain-text title of this route for the back-button navigation history
+  /// menu of subsequent routes pushed above it.
+  ///
+  /// Only used by [GlassAppBar.pinned]. When null, [GlassAppBar.pinned]
+  /// automatically extracts text from a [Text] or [RichText] [title] widget,
+  /// and otherwise falls back to [GlassNavigationTitleScope]
+  /// (`.navigationTitle(...)`) or `CupertinoPageRoute.title`.
+  final String? routeTitle;
+
   /// A widget to display before the title, typically a back button.
   final Widget? leading;
 
@@ -179,15 +280,99 @@ class GlassAppBar extends StatelessWidget
 
   /// The background color of the app bar.
   ///
-  /// Defaults to [const Color(0x00000000)] to match iOS 26's transparent
-  /// navigation bar pattern. Use an opaque colour for solid bars
-  /// (e.g. WhatsApp conversation, music player).
+  /// Defaults to `const Color(0x00000000)`. When transparent under
+  /// [GlassStyle.ios27], [surfaceStyle] defaults to
+  /// [GlassAppBarSurfaceStyle.automatic], painting the scroll-under blur
+  /// surface behind the bar as content scrolls underneath. Use an opaque
+  /// colour for solid bars (e.g. WhatsApp conversation, music player); a
+  /// non-transparent [backgroundColor] automatically disables the scroll-under
+  /// blur when [surfaceStyle] is [GlassAppBarSurfaceStyle.automatic].
   final Color backgroundColor;
+
+  /// Surface material treatment for the navigation bar.
+  ///
+  /// Defaults to [GlassAppBarSurfaceStyle.automatic], which resolves to
+  /// [GlassAppBarSurfaceStyle.fullBlur] on [GlassStyle.ios27] (unless
+  /// [backgroundColor] is non-transparent, the bar is hosted inside iPhone
+  /// Duo's vertical strip or status row, or an enclosing [GlassScaffold]
+  /// explicitly customized its top scroll-edge effect) and to
+  /// [GlassAppBarSurfaceStyle.transparent] on [GlassStyle.ios26] and
+  /// [GlassStyle.classic].
+  final GlassAppBarSurfaceStyle surfaceStyle;
+
+  /// Whether [GlassAppBarSurfaceStyle.fullBlur] fades in automatically as
+  /// vertical scroll content moves beneath the bar.
+  ///
+  /// Mirrors `CupertinoNavigationBar.automaticBackgroundVisibility`. Defaults
+  /// to `true`: completely invisible at scroll offset 0 (zero backdrop filter
+  /// cost), fading smoothly to full strength over [surfaceAppearanceExtent]
+  /// logical pixels via [ScrollNotificationObserver]. Set to `false` to keep
+  /// the blurred surface and hairline border permanently visible.
+  final bool automaticSurfaceVisibility;
+
+  /// Scroll distance (in logical pixels) over which
+  /// [GlassAppBarSurfaceStyle.fullBlur] interpolates from transparent to full
+  /// strength when [automaticSurfaceVisibility] is `true`.
+  ///
+  /// Defaults to `10.0`, matching Flutter's `CupertinoNavigationBar`. Pass
+  /// `0.0` to snap the surface visible immediately once scroll offset exceeds
+  /// zero.
+  final double surfaceAppearanceExtent;
+
+  /// Maximum Gaussian blur sigma (in logical pixels) for
+  /// [GlassAppBarSurfaceStyle.fullBlur] when fully scrolled under.
+  ///
+  /// Defaults to `20.0`. Set to `0.0` to render only [backdropTint] and
+  /// [bottomBorder] without a [BackdropFilter]. Automatically bypassed when
+  /// [GlassAccessibilityData.reduceTransparency] is active.
+  final double backdropBlurSigma;
+
+  /// Optional translucent tint painted over the backdrop blur for
+  /// [GlassAppBarSurfaceStyle.fullBlur].
+  ///
+  /// Supports [CupertinoDynamicColor], resolved against the active
+  /// [GlassTheme.brightnessOf] brightness. When null, uses a light airy frost
+  /// tint (`#38FFFFFF` light / `#4D1C1C1E` dark) that preserves vivid
+  /// wallpapers while matching native iOS 27 separation, and upgrades to a
+  /// high-opacity fill under [GlassAccessibilityData.reduceTransparency].
+  final Color? backdropTint;
+
+  /// Optional bottom border for [GlassAppBarSurfaceStyle.fullBlur].
+  ///
+  /// Supports [CupertinoDynamicColor] on [BorderSide.color]. When null,
+  /// defaults to a 1-physical-pixel (`1 / devicePixelRatio`) hairline matching
+  /// iOS 27's `UIKit.ScrollEdgeEffectView` (`#1A000000` light / `#1AFFFFFF`
+  /// dark; higher contrast under [GlassAccessibilityData.reduceTransparency]).
+  /// Pass [BorderSide.none] to omit the bottom hairline.
+  final BorderSide? bottomBorder;
+
+  /// Predicate filtering which [ScrollNotification]s drive
+  /// [automaticSurfaceVisibility].
+  ///
+  /// Defaults to [defaultScrollNotificationPredicate] (`notification.depth == 0`).
+  /// Override when wrapping the body in a nested scroll container such as a
+  /// `TabBarView` or `NestedScrollView`.
+  final ScrollNotificationPredicate notificationPredicate;
 
   /// The height of the toolbar row (excluding [bottom]).
   ///
-  /// Defaults to `44.0` to match iOS 26 navigation bar height.
+  /// Defaults to `44.0` to match iOS 26 navigation bar height. When
+  /// [buttonSize] exceeds [toolbarHeight], the effective toolbar height
+  /// expands to [buttonSize] so buttons are never clipped.
   final double toolbarHeight;
+
+  /// Diameter of standalone bar buttons (the automatic back button and
+  /// non-shared items) on a [GlassAppBar.pinned] bar, in logical pixels.
+  ///
+  /// Defaults to `44.0` when null. Shared multi-item capsules scale
+  /// proportionally (`buttonSize + 2.0`), and custom items
+  /// ([GlassBarItem.custom]) are constrained to this height in a horizontal
+  /// bar. When [buttonSize] exceeds [toolbarHeight], the toolbar row and
+  /// [preferredSize] expand to accommodate it.
+  final double? buttonSize;
+
+  double get _effectiveToolbarHeight =>
+      math.max(toolbarHeight, buttonSize ?? 0.0);
 
   /// A widget to display at the bottom of the app bar, below the title row.
   ///
@@ -243,7 +428,7 @@ class GlassAppBar extends StatelessWidget
   /// The total preferred size of the app bar (toolbar + bottom widget).
   @override
   Size get preferredSize => Size.fromHeight(
-        toolbarHeight + (bottom?.preferredSize.height ?? 0.0),
+        _effectiveToolbarHeight + (bottom?.preferredSize.height ?? 0.0),
       );
 
   /// Whether this app bar fully obstructs the content behind it.
@@ -256,7 +441,16 @@ class GlassAppBar extends StatelessWidget
   bool shouldFullyObstruct(BuildContext context) => backgroundColor.a >= 1.0;
 
   /// Padding around the app bar content.
+  ///
+  /// A [GlassAppBar.pinned] bar in iPhone Duo's vertical bar strip lays its
+  /// title row out to [GlassVerticalBarMetrics] instead, so it lines up with
+  /// the chrome the shell draws there.
   final EdgeInsetsGeometry padding;
+
+  /// The [padding] a [GlassAppBar.pinned] caller passed explicitly, or null
+  /// when the default applies. Only an explicit value overrides the shell's
+  /// own horizontal inset for the pinned chrome.
+  final EdgeInsetsGeometry? _explicitPinnedPadding;
 
   /// Default glass settings for buttons inside this app bar.
   ///
@@ -283,11 +477,24 @@ class GlassAppBar extends StatelessWidget
   /// ```
   final LiquidGlassSettings? buttonSettings;
 
+  /// Whether the bar's glass, its leading and action buttons and the glass
+  /// in [bottom], reads the backdrop together in one [GlassBackdropGroup].
+  /// On Impeller with premium glass that saves a full-screen backdrop copy
+  /// per button. Inside a [GlassBackdropGroup] of your own the bar joins
+  /// that group instead of starting one. Defaults to true; set false to keep
+  /// the bar out of any group, e.g. when glass in the bar lies over other
+  /// glass of the bar.
+  final bool groupBackdrop;
+
   /// Optional controller that drives the inline title opacity.
   ///
   /// When provided, the [title] widget is automatically wrapped in a
   /// [ListenableBuilder] that fades it **in** as [GlassLargeTitle]
   /// (the large title in the scroll view) fades **out**.
+  ///
+  /// Screen readers find one title at a time: the large title until the bar
+  /// title starts to fade in, halfway through the collapse, and the bar title
+  /// from then on. Both are level-1 headings.
   ///
   /// This replicates iOS 26's `UINavigationBar.prefersLargeTitles` collapse
   /// behaviour with zero boilerplate. See [GlassLargeTitle] and
@@ -300,6 +507,18 @@ class GlassAppBar extends StatelessWidget
     // host them. Until then — and whenever there is no shell — this bar draws
     // them itself, so a screen renders correctly either way.
     if (pinnedActions != null) {
+      final explicit = _explicitPinnedPadding;
+      final double? customInset;
+      if (explicit == null) {
+        customInset = null;
+      } else {
+        // The chrome insets both sides equally; the leading edge wins so an
+        // asymmetric padding still lines the back button up where asked.
+        final resolved = explicit.resolve(Directionality.of(context));
+        customInset = Directionality.of(context) == TextDirection.rtl
+            ? resolved.right
+            : resolved.left;
+      }
       return GlassPinnedBarChrome(
         leading: pinnedLeading,
         actions: pinnedActions!,
@@ -307,11 +526,29 @@ class GlassAppBar extends StatelessWidget
         leadingItemsSupplementBackButton:
             pinnedLeadingItemsSupplementBackButton,
         onBack: onBack,
+        routeTitle: routeTitle ?? _extractPlainTitle(title),
+        buttonSize: buttonSize,
+        toolbarHeight: _effectiveToolbarHeight,
         buttonSettings: buttonSettings,
+        horizontalInset: customInset,
+        largeTitleController: largeTitleController,
         builder: (context, chrome) => _buildBar(context, chrome: chrome),
       );
     }
     return _buildBar(context);
+  }
+
+  static String? _extractPlainTitle(Widget? titleWidget) {
+    if (titleWidget is Text) {
+      final text = titleWidget.data ?? titleWidget.textSpan?.toPlainText();
+      final trimmed = text?.trim();
+      return (trimmed != null && trimmed.isNotEmpty) ? trimmed : null;
+    }
+    if (titleWidget is RichText) {
+      final trimmed = titleWidget.text.toPlainText().trim();
+      return trimmed.isNotEmpty ? trimmed : null;
+    }
+    return null;
   }
 
   /// Builds the bar itself.
@@ -326,16 +563,49 @@ class GlassAppBar extends StatelessWidget
         ? actions
         : (chrome.actions.isEmpty ? null : chrome.actions);
 
-    final Widget toolbarRow = SafeArea(
+    // In iPhone Duo's vertical bar strip only the title stays behind, leading
+    // in a row at the top of the content, beside whatever items stay
+    // horizontal. Only a pinned bar moves: UIKit moves the bars a container
+    // owns, and the shell is this bar's container.
+    final verticalBar =
+        chrome == null ? null : GlassVerticalBar.maybeOf(context);
+    // On iPhone Duo's inner display held upright it moves up into the status
+    // bar's row instead, beside the status cluster, the title leading.
+    final statusRow = chrome == null ? null : StatusBarRow.of(context);
+    final inRow = verticalBar != null || statusRow != null;
+
+    Widget toolbarRow = SafeArea(
+      top: statusRow == null,
       bottom: false,
       child: Padding(
-        padding: padding,
+        padding: statusRow != null
+            ? EdgeInsets.only(
+                left: statusRow.left,
+                right: statusRow.right,
+                top: statusRow.top,
+              )
+            : verticalBar == null
+                ? padding
+                : verticalBar.edge == GlassVerticalBarEdge.trailing
+                    ? EdgeInsetsDirectional.only(
+                        start: verticalBar.titleInset,
+                        end: GlassVerticalBarMetrics.rowInset,
+                        top: verticalBar.rowTop,
+                      )
+                    : EdgeInsetsDirectional.only(
+                        start: GlassVerticalBarMetrics.rowInset,
+                        end: verticalBar.titleInset,
+                        top: verticalBar.rowTop,
+                      ),
         child: SizedBox(
-          height: toolbarHeight,
+          height: inRow
+              ? GlassVerticalBarMetrics.rowHeight
+              : _effectiveToolbarHeight,
           child: CustomMultiChildLayout(
             delegate: _ToolbarLayout(
-              centerTitle: centerTitle,
+              centerTitle: centerTitle && !inRow,
               textDirection: Directionality.of(context),
+              pinned: chrome != null,
             ),
             children: [
               if (effectiveLeading != null)
@@ -345,7 +615,7 @@ class GlassAppBar extends StatelessWidget
                 ),
               LayoutId(
                 id: _ToolbarSlot.title,
-                child: _buildTitle(context),
+                child: _buildTitle(context, inStrip: verticalBar != null),
               ),
               if (effectiveActions != null)
                 LayoutId(
@@ -361,6 +631,15 @@ class GlassAppBar extends StatelessWidget
         ),
       ),
     );
+
+    // A large title in the strip's row takes the row with it as the content
+    // scrolls, and hides it while its search is open.
+    if (verticalBar != null) {
+      toolbarRow = VerticalBarTitleRow(
+        controller: largeTitleController,
+        child: toolbarRow,
+      );
+    }
 
     Widget content = ColoredBox(
       color: backgroundColor,
@@ -380,16 +659,33 @@ class GlassAppBar extends StatelessWidget
       );
     }
 
-    // Isolate the app bar so that when used in a regular Flutter Scaffold,
-    // its glass buttons don't join the page-level blend group (which sits
-    // behind the scrolling body), ensuring correct Z-order painting.
-    // Premium is the default hint — individual buttons can still override
-    // with quality: GlassQuality.standard, and GlassAdaptiveScope will
-    // cap to the device ceiling regardless.
-    return GlassIsolationScope(
-      isolated: true,
-      defaultQuality: GlassQuality.premium,
-      child: content,
+    final bool usesFullBlur = resolveGlassAppBarUsesFullBlur(
+      surfaceStyle: surfaceStyle,
+      backgroundColor: backgroundColor,
+      glassStyle: GlassThemeData.of(context).style,
+      inDuoStripOrStatusRow: inRow,
+      scaffoldExplicitTopEdge:
+          GlassScaffoldTopEdgePolicy.suppressesAutomaticFullBlurOf(context),
+    );
+
+    // Coordinate the optional iOS 27 scroll-under blurred surface with the
+    // bar's GlassBackdropGroup and scoped Pass-1 hoisting: at scroll offset 0
+    // (or non-fullBlur styles) bar buttons join an enclosing GlassScaffold
+    // group and hoist into its single 2-copy slot; once the scroll-under blur
+    // becomes visible (or when standalone), GlassAppBar isolates into its own
+    // local hoisted GlassBackdropGroup above the blurred surface so buttons
+    // sample the live blur AND still share 1 Pass-1 + 1 Pass-2 copy.
+    return GlassAppBarBackdropHost(
+      usesFullBlur: usesFullBlur,
+      automaticSurfaceVisibility: automaticSurfaceVisibility,
+      surfaceAppearanceExtent: surfaceAppearanceExtent,
+      backdropBlurSigma: backdropBlurSigma,
+      backdropTint: backdropTint,
+      bottomBorder: bottomBorder,
+      notificationPredicate: notificationPredicate,
+      groupBackdrop: groupBackdrop,
+      hasOpaqueBackground: backgroundColor.a > 0,
+      content: content,
     );
   }
 
@@ -405,20 +701,59 @@ class GlassAppBar extends StatelessWidget
   ///
   /// With a controller the result is wrapped in a [ListenableBuilder] so only
   /// the title opacity rebuilds on scroll, not the entire bar.
-  Widget _buildTitle(BuildContext context) {
-    final Widget styledTitle = title == null
-        ? const SizedBox.shrink()
-        : DefaultTextStyle(
-            style: CupertinoTheme.of(context).textTheme.navTitleTextStyle,
-            // iOS navigation titles are a single truncated line — they never
-            // wrap, however little room the bar items leave them.
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            textAlign: TextAlign.center,
-            child: Semantics(header: true, child: title),
-          );
+  ///
+  /// In iPhone Duo's vertical bar strip ([inStrip]) a large title is drawn
+  /// here rather than in the scroll view, in the large title's weight at
+  /// [VerticalBarTitleRow.largeTitleFontSize], and there is no inline title to
+  /// fade in: natively the row scrolls away with the content and nothing
+  /// replaces it.
+  Widget _buildTitle(BuildContext context, {bool inStrip = false}) {
+    final largeInStrip = inStrip && largeTitleController != null;
+    final textTheme = CupertinoTheme.of(context).textTheme;
 
-    if (largeTitleController == null) return styledTitle;
+    Widget styleTitleWidget(Widget? resolvedTitle) {
+      if (resolvedTitle == null) return const SizedBox.shrink();
+      return DefaultTextStyle(
+        style: largeInStrip
+            ? textTheme.navLargeTitleTextStyle.copyWith(
+                fontSize: VerticalBarTitleRow.largeTitleFontSize,
+              )
+            : textTheme.navTitleTextStyle,
+        // iOS navigation titles are a single truncated line — they never
+        // wrap, however little room the bar items leave them.
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        textAlign: TextAlign.center,
+        // A level-1 heading: iOS reads the header trait from `headingLevel`
+        // only, and macOS and Android from `header`.
+        child: Semantics(header: true, headingLevel: 1, child: resolvedTitle),
+      );
+    }
+
+    final Widget styledTitle;
+    if (title != null) {
+      styledTitle = styleTitleWidget(title);
+    } else {
+      final ancestorTitle = GlassNavigationTitleScope.maybeTitleOf(context);
+      if (ancestorTitle != null) {
+        styledTitle = styleTitleWidget(Text(ancestorTitle));
+      } else {
+        final scopeNotifier =
+            GlassNavigationTitleScope.maybeNotifierOf(context);
+        if (scopeNotifier != null) {
+          styledTitle = ValueListenableBuilder<String?>(
+            valueListenable: scopeNotifier,
+            builder: (context, scopedTitle, _) => styleTitleWidget(
+              scopedTitle != null ? Text(scopedTitle) : null,
+            ),
+          );
+        } else {
+          styledTitle = const SizedBox.shrink();
+        }
+      }
+    }
+
+    if (largeTitleController == null || largeInStrip) return styledTitle;
 
     return ListenableBuilder(
       listenable: largeTitleController!,
@@ -428,7 +763,11 @@ class GlassAppBar extends StatelessWidget
         // collapse, then fades in with ease-out over the second half.
         // This matches UIKit's two-phase crossfade where the bar title only
         // appears once the large title is mostly gone.
-        final barProgress = ((progress - 0.5) / 0.5).clamp(0.0, 1.0);
+        // At zero opacity the title is out of the semantics tree, so up to
+        // the handover only the large title is read, and after it only this.
+        final barProgress = ((progress - largeTitleHandoverProgress) /
+                (1.0 - largeTitleHandoverProgress))
+            .clamp(0.0, 1.0);
         final barOpacity = Curves.easeOut.transform(barProgress);
         return Opacity(
           opacity: barOpacity,
@@ -502,10 +841,12 @@ class _ToolbarLayout extends MultiChildLayoutDelegate {
   _ToolbarLayout({
     required this.centerTitle,
     required this.textDirection,
+    this.pinned = false,
   });
 
   final bool centerTitle;
   final TextDirection textDirection;
+  final bool pinned;
 
   /// Horizontal gap between the leading widget and the title.
   static const double _titleGap = 8.0;
@@ -520,12 +861,15 @@ class _ToolbarLayout extends MultiChildLayoutDelegate {
   void performLayout(Size size) {
     double leadingWidth = 0.0;
     double actionsWidth = 0.0;
+    final slotConstraints = pinned
+        ? BoxConstraints(maxWidth: size.width)
+        : BoxConstraints.loose(size);
 
     // ── Leading ──────────────────────────────────────────────────────────────
     if (hasChild(_ToolbarSlot.leading)) {
       final Size ls = layoutChild(
         _ToolbarSlot.leading,
-        BoxConstraints.loose(size),
+        slotConstraints,
       );
       leadingWidth = ls.width;
       positionChild(
@@ -541,7 +885,7 @@ class _ToolbarLayout extends MultiChildLayoutDelegate {
     if (hasChild(_ToolbarSlot.actions)) {
       final Size as = layoutChild(
         _ToolbarSlot.actions,
-        BoxConstraints.loose(size),
+        slotConstraints,
       );
       actionsWidth = as.width;
       positionChild(
@@ -611,5 +955,7 @@ class _ToolbarLayout extends MultiChildLayoutDelegate {
 
   @override
   bool shouldRelayout(_ToolbarLayout old) =>
-      old.centerTitle != centerTitle || old.textDirection != textDirection;
+      old.centerTitle != centerTitle ||
+      old.textDirection != textDirection ||
+      old.pinned != pinned;
 }

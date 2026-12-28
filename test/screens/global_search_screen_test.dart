@@ -141,7 +141,7 @@ void main() {
     expect(find.text('乙的影片'), findsOneWidget);
   });
 
-  testWidgets('底色同主题色：三段渐变 = pageGradient(darkenForPage(主题色))', (tester) async {
+  testWidgets('底色透明无强染（N44）', (tester) async {
     const themeColor = 0xFF3EBC7A;
     await _pump(
       tester,
@@ -153,30 +153,31 @@ void main() {
     await tester.pump(const Duration(milliseconds: 320)); // 防抖到期
     await tester.pumpAndSettle();
 
-    final gradient = (tester
-            .widget<Container>(find.byKey(const Key('searchBackground')))
-            .decoration! as BoxDecoration)
-        .gradient! as LinearGradient;
-    expect(gradient.colors.first,
-        PosterPalette.darkenForPage(const Color(themeColor)),
-        reason: '首色 = 压暗主题色');
-    expect(gradient.stops, PosterPalette.pageStops);
+    final deco = (tester
+            .widget<Container>(find.byKey(const ValueKey('searchBackground')))
+            .decoration as BoxDecoration);
+    // N41/N44：主题色不得染背景——页面透明透出海报 wash。
+    expect(deco.color, Colors.transparent, reason: 'N44 透明透出 wash');
+    expect(deco.gradient, isNull, reason: '主题色退出背景（无自渲染渐变）');
   });
 
-  testWidgets('未设主题色：保持应用底色三段（与首页一致）', (tester) async {
-    await _pump(tester, search: _searchService());
-    await tester.enterText(find.byType(TextField), '无结果词');
-    await tester.pump(const Duration(milliseconds: 320)); // 防抖到期
+  testWidgets('未设主题色：背景透明透出 wash（N44）', (tester) async {
+    await _pump(
+      tester,
+      settings: const AppSettings(),
+      search: _searchService(fromA: [_item('a1', '甲的影片')]),
+      servers: [_server('a', '服务器甲')],
+    );
+    await tester.enterText(find.byType(TextField), '影片');
+    await tester.pump(const Duration(milliseconds: 320));
     await tester.pumpAndSettle();
 
-    final gradient = (tester
-            .widget<Container>(find.byKey(const Key('searchBackground')))
-            .decoration! as BoxDecoration)
-        .gradient! as LinearGradient;
-    final base =
-        Theme.of(tester.element(find.byKey(const Key('searchBackground'))))
-            .scaffoldBackgroundColor;
-    expect(gradient.colors, [base, base, base], reason: '三段同底色 = 未设主题色的默认观');
+    final deco = (tester
+            .widget<Container>(find.byKey(const ValueKey('searchBackground')))
+            .decoration as BoxDecoration);
+    // N44：页面背景透明——main_shell 海报氛围 wash 透出（非首页同款）。
+    expect(deco.color, Colors.transparent, reason: 'N44 透明透出 wash');
+    expect(deco.gradient, isNull, reason: '页面不再自渲染渐变');
   });
 
   testWidgets('无结果 → 未找到结果', (tester) async {
@@ -200,7 +201,8 @@ void main() {
 
     await tester.tap(find.byKey(const ValueKey('globalSearchClear')));
     await tester.pumpAndSettle();
-    expect(find.text('输入关键词，搜索所有服务器'), findsOneWidget);
+    // 708：搜过的词进了历史 → 空态显示历史芯片（不再只剩提示文案）。
+    expect(find.text('搜索历史'), findsOneWidget);
     expect(find.text('甲的影片'), findsNothing);
   });
 

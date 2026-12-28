@@ -1,8 +1,12 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:himi_syncwatch/core/himi_text.dart';
+import 'package:himi_syncwatch/core/ui_tokens.dart';
 import 'package:himi_syncwatch/models/media_item.dart';
 import 'package:himi_syncwatch/providers/settings_provider.dart';
 import 'package:himi_syncwatch/providers/track_provider.dart';
+import 'package:himi_syncwatch/utils/motion.dart';
 import 'package:himi_syncwatch/widgets/tv/tv_focusable.dart';
 import 'package:himi_syncwatch/widgets/tv/tv_option_dialog.dart';
 
@@ -57,12 +61,17 @@ class TrackActionRow extends ConsumerWidget {
     this.isWatched,
     this.onToggleWatched,
     this.onPlayFromBeginning,
+    this.hideTrackSelectors = false,
   });
+
+  /// 708 桌面：隐藏字幕/音轨图标钮（职责交给右侧下拉框）；
+  /// 从头播放/收藏/已观看仍在本行。
+  final bool hideTrackSelectors;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final showSubtitle = subtitleStreams.isNotEmpty;
-    final showAudio = audioStreams.length > 1;
+    final showSubtitle = subtitleStreams.isNotEmpty && !hideTrackSelectors;
+    final showAudio = audioStreams.length > 1 && !hideTrackSelectors;
     final showFavorite = onToggleFavorite != null;
     final showWatched = onToggleWatched != null;
     final showFromBeginning = onPlayFromBeginning != null;
@@ -90,7 +99,7 @@ class TrackActionRow extends ConsumerWidget {
         icon: Icon(icon),
         color: active
             ? Theme.of(context).colorScheme.primary
-            : Theme.of(context).colorScheme.onSurface,
+            : HimiText.primary(context),
         tooltip: null,
         onPressed: onTap,
       );
@@ -137,11 +146,20 @@ class TrackActionRow extends ConsumerWidget {
           ),
         ),
       if (showFavorite)
-        button(
-          key: const Key('favoriteButton'),
-          icon: (isFavorite ?? false) ? Icons.favorite : Icons.favorite_border,
+        _FavoritePop(
           active: isFavorite ?? false,
-          onTap: onToggleFavorite!,
+          child: button(
+            key: const Key('favoriteButton'),
+            icon: (isFavorite ?? false) ? Icons.favorite : Icons.favorite_border,
+            active: isFavorite ?? false,
+            onTap: () {
+              // 703e M4：收藏切换轻触感（「减少动画」静音）。
+              if (!Motion.reduced(context)) {
+                HapticFeedback.lightImpact().ignore();
+              }
+              onToggleFavorite!();
+            },
+          ),
         ),
       if (showWatched)
         button(
@@ -319,3 +337,24 @@ Future<void> showVersionSelector(
 }
 
 
+/// 703e M4：收藏微动效——切换时心形 pop 弹跳（key 随状态翻转重播动画）；
+/// 系统「减少动画」时直出。
+class _FavoritePop extends StatelessWidget {
+  const _FavoritePop({required this.active, required this.child});
+
+  final bool active;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    if (Motion.reduced(context)) return child;
+    return TweenAnimationBuilder<double>(
+      key: ValueKey(active),
+      tween: Tween<double>(begin: 0.75, end: 1.0),
+      duration: UiMotion.quick,
+      curve: UiMotion.springy,
+      builder: (context, t, c) => Transform.scale(scale: t, child: c),
+      child: child,
+    );
+  }
+}

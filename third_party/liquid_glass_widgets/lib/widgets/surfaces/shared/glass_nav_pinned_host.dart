@@ -2,22 +2,34 @@ import 'dart:math' as math;
 import 'dart:ui' show ImageFilter, lerpDouble;
 
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/physics.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 
+import '../../../src/renderer/glass_backdrop_group.dart';
+import '../../../src/renderer/glass_backdrop_group_boundary.dart'
+    show GlassBackdropHoistSlot;
 import '../../../src/renderer/liquid_glass_renderer.dart';
+import '../../../src/widgets/surfaces/bar_item_style_resolver.dart';
+import '../../../src/widgets/surfaces/status_bar_row.dart';
+import '../../../src/widgets/surfaces/vertical_bar_title_row.dart';
+import '../../../theme/glass_theme_helpers.dart';
 import '../../../types/glass_quality.dart';
 import '../../../utils/glass_spring.dart';
 import '../../effects/glass_materialize.dart';
 import '../../effects/shared/glass_materialize_effect.dart';
 import '../../interactive/glass_button.dart';
 import '../../overlays/glass_menu.dart';
+import '../../overlays/glass_menu_item.dart';
 import '../../overlays/glass_modal_sheet.dart';
+import '../../shared/adaptive_liquid_glass_layer.dart';
 import '../../shared/glass_accessibility_scope.dart';
 import '../../shared/glass_isolation_scope.dart';
 import '../glass_app_bar.dart';
 import '../glass_bar_item.dart';
 import '../glass_navigation_shell.dart';
+import '../glass_vertical_bar.dart';
 
 /// Geometry and timing constants for the pinned chrome.
 ///
@@ -43,6 +55,14 @@ abstract final class GlassNavPinnedMetrics {
 
   /// Icon size inside both clusters.
   static const double iconSize = 22.0;
+
+  /// Horizontal padding on each side of a [GlassBarItem.text] label inside its
+  /// capsule in a horizontal bar.
+  static const double textHorizontalPadding = kBarItemTextHorizontalPadding;
+
+  /// Default translucent glass fill alpha for [GlassBarItemStyle.prominent]
+  /// bar capsules when the resolved fill colour is fully opaque.
+  static const double prominentTintAlpha = kBarItemProminentTintAlpha;
 
   /// Height of the toolbar row, matching [GlassAppBar.toolbarHeight].
   static const double toolbarHeight = 44.0;
@@ -237,6 +257,22 @@ class GlassNavMorphCurve extends Curve {
       _simulation.x(t * _settleSeconds) / _terminal;
 }
 
+/// One ancestor route entry shown in the back-button long-press history menu.
+@immutable
+class GlassNavBackHistoryEntry {
+  /// Creates a back-history entry for [route] with display [title].
+  const GlassNavBackHistoryEntry({
+    required this.route,
+    required this.title,
+  });
+
+  /// The ancestor route to pop back to when selected.
+  final ModalRoute<dynamic> route;
+
+  /// The resolved display title for [route].
+  final String title;
+}
+
 /// The chrome to render for the current frame.
 ///
 /// [progress] is the top route's own entrance animation: 1 at rest, running
@@ -256,8 +292,10 @@ class GlassNavPinnedState {
     this.popping = false,
     required this.topRoute,
     this.transition = GlassEffectTransition.materialize,
+    this.crossFade = false,
     this.presenting,
     this.holdForSheet,
+    this.backHistory = const <GlassNavBackHistoryEntry>[],
   });
 
   /// Chrome of the route beneath the top one.
@@ -312,6 +350,9 @@ class GlassNavPinnedState {
   /// it to [GlassEffectTransition.identity] under reduce motion.
   final GlassEffectTransition transition;
 
+  /// Whether this frame belongs to [GlassSwipeCommitTransition.crossFade].
+  final bool crossFade;
+
   /// The [GlassBarItem.sheet] whose sheet is up out of the hoisted chrome, or
   /// null.
   ///
@@ -327,6 +368,14 @@ class GlassNavPinnedState {
   /// back with the rest of the chrome.
   final void Function(GlassBarSheetItem item, GlassMorphAnchor anchor)?
       holdForSheet;
+
+  /// Ancestor routes available in the back-button long-press history menu,
+  /// ordered nearest ancestor first.
+  ///
+  /// Empty when the back-button history menu is disabled, a custom `onBack`
+  /// callback overrides the back button, no ancestor routes exist, or no
+  /// ancestor route carries a resolvable title.
+  final List<GlassNavBackHistoryEntry> backHistory;
 }
 
 /// Renders the pinned leading and trailing clusters above the [Navigator].
@@ -388,7 +437,31 @@ class GlassNavPinnedHost extends StatelessWidget {
     final coverageScale = 1.0 - Curves.easeIn.transform(state.coverage);
     if (coverageScale <= 0.01) return const SizedBox.shrink();
 
-    Widget chrome = Stack(
+    final verticalBar = GlassVerticalBar.maybeOf(context);
+    if (verticalBar != null) {
+      return _buildVertical(context, verticalBar, coverageScale, settings);
+    }
+
+    double? heightOf(GlassNavBarRegistration r) {
+      if (r.toolbarHeight == null && r.buttonSize == null) return null;
+      return math.max(
+        r.toolbarHeight ?? GlassNavPinnedMetrics.toolbarHeight,
+        r.buttonSize ?? 0.0,
+      );
+    }
+
+    final barHeight = heightOf(state.flowTo) ??
+        heightOf(state.flowFrom) ??
+        GlassNavPinnedMetrics.toolbarHeight;
+    final statusRow = StatusBarRow.of(context);
+
+    final checkOverlap = state.settled &&
+        !state.crossFade &&
+        state.coverage == 0.0 &&
+        state.presenting == null;
+
+    Widget chrome = _PinnedBarOverlapStack(
+      checkOverlap: checkOverlap,
       clipBehavior: Clip.none,
       children: [
         for (final side in _BarSide.values)
@@ -399,8 +472,17 @@ class GlassNavPinnedHost extends StatelessWidget {
             top: 0,
             child: _PinnedSide(
               state: state,
-              side: side,
+              groupsFor: (context, registration) => groupGlassNavBarItems(
+                _itemsFor(context, state, registration, side),
+                buttonSize: registration.buttonSize,
+              ),
+              anchoredAtStart: (side == _BarSide.leading) ==
+                  (textDirection == TextDirection.ltr),
+              scaleAlignment: side == _BarSide.leading
+                  ? AlignmentDirectional.centerStart
+                  : AlignmentDirectional.centerEnd,
               coverageScale: coverageScale,
+              minCross: statusRow == null ? barHeight : 0.0,
             ),
           ),
       ],
@@ -417,11 +499,172 @@ class GlassNavPinnedHost extends StatelessWidget {
         state.flowFrom.horizontalInset ??
         GlassNavPinnedMetrics.horizontalPadding;
 
+    final bool startsLocalGroup = GlassBackdropGroup.keyOf(context) == null;
+    final Widget groupedChrome = GlassIsolationScope(
+      isolated: true,
+      defaultQuality: GlassQuality.premium,
+      child: GlassBackdropGroup(
+        joinEnclosing: true,
+        child: Stack(
+          fit: StackFit.passthrough,
+          clipBehavior: Clip.none,
+          children: [
+            if (startsLocalGroup)
+              const Positioned.fill(
+                key: ValueKey('glass_nav_pinned_backdrop_hoist'),
+                child: IgnorePointer(child: GlassBackdropHoistSlot()),
+              ),
+            KeyedSubtree(
+              key: const ValueKey('glass_nav_pinned_chrome_content'),
+              child: chrome,
+            ),
+          ],
+        ),
+      ),
+    );
+
+    // On iPhone Duo's inner display held upright the chrome shares the status
+    // bar's row, centred in it, as the route's own bar lays its row out.
+    if (statusRow != null) {
+      return Positioned(
+        top: statusRow.top +
+            (statusRow.height - GlassNavPinnedMetrics.toolbarHeight) / 2,
+        left: statusRow.left,
+        right: statusRow.right,
+        height: GlassNavPinnedMetrics.toolbarHeight,
+        child: groupedChrome,
+      );
+    }
+
     return Positioned(
       top: topPad,
       left: inset,
       right: inset,
-      height: GlassNavPinnedMetrics.toolbarHeight,
+      height: barHeight,
+      child: groupedChrome,
+    );
+  }
+
+  /// The chrome laid out for iPhone Duo's vertical bar strip.
+  ///
+  /// Everything that goes vertical stacks down the strip from its first
+  /// control: the back button, then the leading groups, then the trailing
+  /// ones, each keeping its grouping — the order the native strip reads in.
+  /// Whatever stays horizontal ([GlassBarActionItem.goesVertical]) gathers in
+  /// one row at the top-trailing corner of the content, beside the title the
+  /// route keeps drawing.
+  Widget _buildVertical(
+    BuildContext context,
+    GlassVerticalBarData bar,
+    double coverageScale,
+    LiquidGlassSettings? settings,
+  ) {
+    final textDirection = Directionality.of(context);
+    final trailingStrip = bar.edge == GlassVerticalBarEdge.trailing;
+
+    // The strip runs from its first control down to whatever the bars at its
+    // bottom have reserved, less the gap between the two.
+    final reserved =
+        GlassNavigationShell.maybeOf(context)?.verticalBarBottom ?? 0.0;
+    final available = MediaQuery.sizeOf(context).height -
+        bar.top -
+        (reserved > 0
+            ? reserved + GlassVerticalBarMetrics.spacing
+            : bar.bottom);
+
+    List<GlassNavBarGroup> stripGroups(
+      BuildContext context,
+      GlassNavBarRegistration registration,
+    ) =>
+        fitGlassNavStripGroups(
+          [
+            for (final side in _BarSide.values)
+              ...groupGlassNavBarItems(
+                _itemsFor(context, state, registration, side)
+                    .where((item) => _goesInStrip(item, vertical: true))
+                    .toList(),
+                axis: Axis.vertical,
+              ),
+          ],
+          available,
+        );
+
+    List<GlassNavBarGroup> rowGroups(
+      BuildContext context,
+      GlassNavBarRegistration registration,
+    ) =>
+        [
+          for (final side in _BarSide.values)
+            ...groupGlassNavBarItems(
+              _itemsFor(context, state, registration, side)
+                  .where((item) => _goesInStrip(item, vertical: false))
+                  .toList(),
+              buttonSize: registration.buttonSize,
+            ),
+        ];
+
+    // The strip's controls sit [GlassVerticalBarMetrics.inset] from its inner
+    // edge. The column is centred in a box that inset wide on both sides of a
+    // control, so a group swelling through a morph grows about its own centre
+    // and never meets the clamp of a narrower box.
+    const columnWidth = GlassVerticalBarMetrics.controlExtent +
+        2 * GlassVerticalBarMetrics.inset;
+    final columnOffset = bar.width - columnWidth;
+
+    Widget chrome = Stack(
+      clipBehavior: Clip.none,
+      children: [
+        Positioned.directional(
+          textDirection: textDirection,
+          top: bar.top,
+          start: trailingStrip ? null : columnOffset,
+          end: trailingStrip ? columnOffset : null,
+          width: columnWidth,
+          child: VerticalBarTitleRow(
+            controller: state.to.largeTitleController,
+            collapses: false,
+            child: _PinnedSide(
+              state: state,
+              groupsFor: stripGroups,
+              anchoredAtStart: true,
+              axis: Axis.vertical,
+              scaleAlignment: Alignment.topCenter,
+              coverageScale: coverageScale,
+            ),
+          ),
+        ),
+        Positioned.directional(
+          textDirection: textDirection,
+          top: state.to.stripRowTop ?? bar.rowTop,
+          height: GlassVerticalBarMetrics.rowHeight,
+          // The row's end: against the strip where the strip is trailing, and
+          // across the content from it where it is leading.
+          end: trailingStrip
+              ? bar.width + GlassVerticalBarMetrics.rowInset
+              : GlassVerticalBarMetrics.titleInset,
+          // The row the title shares, so a large title takes it along as it
+          // scrolls away.
+          child: VerticalBarTitleRow(
+            controller: state.to.largeTitleController,
+            child: Center(
+              child: _PinnedSide(
+                state: state,
+                groupsFor: rowGroups,
+                anchoredAtStart: textDirection == TextDirection.rtl,
+                scaleAlignment: AlignmentDirectional.centerEnd,
+                coverageScale: coverageScale,
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+
+    if (settings != null) {
+      chrome = DefaultButtonSettings(settings: settings, child: chrome);
+    }
+
+    return Positioned.fill(
       child: GlassIsolationScope(
         isolated: true,
         defaultQuality: GlassQuality.premium,
@@ -434,6 +677,131 @@ class GlassNavPinnedHost extends StatelessWidget {
 // =============================================================================
 // Clusters
 // =============================================================================
+
+/// [Stack] subclass that reports a debug [FlutterError] when the pinned
+/// horizontal bar's leading and trailing clusters overlap at rest.
+///
+/// Subclassing [Stack] / [RenderStack] preserves hit-testing, paint order,
+/// `Positioned.directional` layout, and `Stack` / `RenderStack` subtype checks,
+/// with zero release-build overhead.
+class _PinnedBarOverlapStack extends Stack {
+  const _PinnedBarOverlapStack({
+    required this.checkOverlap,
+    super.clipBehavior,
+    super.children,
+  });
+
+  final bool checkOverlap;
+
+  @override
+  _RenderPinnedBarOverlapStack createRenderObject(BuildContext context) {
+    return _RenderPinnedBarOverlapStack(
+      checkOverlap: checkOverlap,
+      alignment: alignment,
+      textDirection: textDirection ?? Directionality.maybeOf(context),
+      fit: fit,
+      clipBehavior: clipBehavior,
+    );
+  }
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    covariant _RenderPinnedBarOverlapStack renderObject,
+  ) {
+    super.updateRenderObject(context, renderObject);
+    renderObject.checkOverlap = checkOverlap;
+  }
+}
+
+class _RenderPinnedBarOverlapStack extends RenderStack {
+  _RenderPinnedBarOverlapStack({
+    required bool checkOverlap,
+    super.alignment,
+    super.textDirection,
+    super.fit,
+    super.clipBehavior,
+  }) : _checkOverlap = checkOverlap;
+
+  static const double _overlapTolerance = 0.5;
+
+  bool _checkOverlap;
+  (double, double, double)? _lastReportedOverlap;
+
+  set checkOverlap(bool value) {
+    if (_checkOverlap == value) return;
+    _checkOverlap = value;
+    assert(() {
+      if (_checkOverlap) {
+        markNeedsLayout();
+      } else {
+        _lastReportedOverlap = null;
+      }
+      return true;
+    }());
+  }
+
+  @override
+  void performLayout() {
+    super.performLayout();
+    assert(() {
+      _debugCheckClusterOverlap();
+      return true;
+    }());
+  }
+
+  void _debugCheckClusterOverlap() {
+    if (!_checkOverlap || !constraints.hasBoundedWidth || size.width <= 0) {
+      _lastReportedOverlap = null;
+      return;
+    }
+    final leading = firstChild;
+    final trailing = leading == null ? null : childAfter(leading);
+    if (leading == null || trailing == null) {
+      _lastReportedOverlap = null;
+      return;
+    }
+    final leadingWidth = leading.size.width;
+    final trailingWidth = trailing.size.width;
+    final availableWidth = size.width;
+    if (leadingWidth <= 0 || trailingWidth <= 0) {
+      _lastReportedOverlap = null;
+      return;
+    }
+    final overflow = leadingWidth + trailingWidth - availableWidth;
+    if (overflow <= _overlapTolerance) {
+      _lastReportedOverlap = null;
+      return;
+    }
+    final signature = (leadingWidth, trailingWidth, availableWidth);
+    if (_lastReportedOverlap == signature) return;
+    _lastReportedOverlap = signature;
+
+    FlutterError.reportError(
+      FlutterErrorDetails(
+        exception: FlutterError.fromParts([
+          ErrorSummary(
+            'GlassNavPinnedHost leading and trailing clusters overlap by '
+            '${overflow.toStringAsFixed(1)} pt.',
+          ),
+          ErrorDescription(
+            'Leading cluster width (${leadingWidth.toStringAsFixed(1)} pt) + '
+            'trailing cluster width (${trailingWidth.toStringAsFixed(1)} pt) '
+            'exceeds available bar width '
+            '(${availableWidth.toStringAsFixed(1)} pt).',
+          ),
+          ErrorHint(
+            'Reduce the number of GlassBarItem entries, shorten '
+            'GlassBarItem.text / GlassBarItem.custom widths, or collapse '
+            'secondary actions into a GlassBarItem.menu.',
+          ),
+        ]),
+        library: 'liquid_glass_widgets',
+        context: ErrorDescription('during layout of $runtimeType'),
+      ),
+    );
+  }
+}
 
 /// Which edge of the bar a cluster is anchored to.
 ///
@@ -453,7 +821,12 @@ enum _BarSide { leading, trailing }
 @immutable
 class GlassNavBarGroup {
   /// Creates a group of items sharing one background.
-  const GlassNavBarGroup({required this.items, required this.background});
+  const GlassNavBarGroup({
+    required this.items,
+    required this.background,
+    this.axis = Axis.horizontal,
+    this.buttonSize,
+  });
 
   /// The items sharing this group's background, leading to trailing.
   final List<GlassBarActionItem> items;
@@ -461,26 +834,63 @@ class GlassNavBarGroup {
   /// How this group's background is drawn, taken from its items.
   final GlassBarItemBackground background;
 
+  /// The direction the group's items run in: along a horizontal bar, or down
+  /// iPhone Duo's vertical strip.
+  final Axis axis;
+
+  /// Optional diameter override for standalone buttons in a horizontal bar.
+  ///
+  /// Defaults to [GlassNavPinnedMetrics.backDiameter] (`44.0`) when null.
+  final double? buttonSize;
+
   /// Whether a glass shell is drawn behind [items].
   bool get glass =>
       background != GlassBarItemBackground.none &&
       background != GlassBarItemBackground.own;
 
-  /// Height of the shell, and of an icon slot inside it.
+  /// Thickness of the shell across the bar: its height in a horizontal bar,
+  /// its width in the vertical strip.
   ///
-  /// A group that shares with nothing is the 44pt circular button iOS 26 draws
-  /// for a lone bar item — at that height the capsule's 22pt radius is clamped
-  /// to exactly half the box, so the rounded rectangle *is* a circle. A shared
-  /// capsule keeps the taller icon-slot height it has always had.
-  double get height => background == GlassBarItemBackground.shared
-      ? GlassNavPinnedMetrics.slot
-      : GlassNavPinnedMetrics.backDiameter;
+  /// A group that shares with nothing is the circular button iOS 26 draws
+  /// for a lone bar item — at that height the capsule's [borderRadius] is
+  /// clamped to exactly half the box, so the rounded rectangle *is* a circle.
+  /// A shared capsule keeps the 2pt taller icon-slot height it has always had.
+  /// In the strip every control is [GlassVerticalBarMetrics.controlExtent]
+  /// wide.
+  double get crossExtent {
+    if (axis == Axis.vertical) return GlassVerticalBarMetrics.controlExtent;
+    final diameter = buttonSize ?? GlassNavPinnedMetrics.backDiameter;
+    return background == GlassBarItemBackground.shared
+        ? diameter +
+            (GlassNavPinnedMetrics.slot - GlassNavPinnedMetrics.backDiameter)
+        : diameter;
+  }
 
-  /// Width of an icon slot inside the shell, square with [height].
-  double get slotWidth => height;
+  /// Corner radius of the group's glass shell before any morph scale.
+  ///
+  /// Half of [crossExtent] so a single-item group (whether `separate` at `44pt`
+  /// or `shared` at `46pt`) is always a true circle and a multi-item capsule
+  /// always has semicircular stadium ends.
+  double get borderRadius => crossExtent / 2.0;
+
+  /// Length of an icon slot along the bar.
+  ///
+  /// Square with [crossExtent] in a horizontal bar. In the strip a lone item
+  /// is a circle too, while a capsule of several gives each item
+  /// [GlassVerticalBarMetrics.itemExtent].
+  double get slotExtent => axis == Axis.vertical &&
+          background == GlassBarItemBackground.shared &&
+          items.length > 1
+      ? GlassVerticalBarMetrics.itemExtent
+      : crossExtent;
 
   /// Press-stretch factor for the shell.
-  double get stretch => background == GlassBarItemBackground.shared
+  ///
+  /// Shared capsules and text pills use [GlassNavPinnedMetrics.capsuleStretch]
+  /// (`0.15`) so wider pills do not over-stretch; circular standalone icons
+  /// keep [GlassNavPinnedMetrics.buttonStretch] (`0.5`).
+  double get stretch => background == GlassBarItemBackground.shared ||
+          items.any((item) => item is GlassBarTextItem)
       ? GlassNavPinnedMetrics.capsuleStretch
       : GlassNavPinnedMetrics.buttonStretch;
 
@@ -495,10 +905,16 @@ class GlassNavBarGroup {
 ///
 /// Runs of [GlassBarItemBackground.shared] items collapse into one group;
 /// every other item stands alone, so it can be given its own shell or none.
+/// A [GlassBarItem.spacer] ends a run, so the items either side of it draw
+/// separate shells.
 ///
 /// Shared with [GlassAppBar]'s in-route fallback; this library is not exported
 /// from the package barrel.
-List<GlassNavBarGroup> groupGlassNavBarItems(List<GlassBarActionItem> items) {
+List<GlassNavBarGroup> groupGlassNavBarItems(
+  List<GlassBarItem> items, {
+  Axis axis = Axis.horizontal,
+  double? buttonSize,
+}) {
   final groups = <GlassNavBarGroup>[];
   var run = <GlassBarActionItem>[];
 
@@ -507,11 +923,18 @@ List<GlassNavBarGroup> groupGlassNavBarItems(List<GlassBarActionItem> items) {
     groups.add(GlassNavBarGroup(
       items: run,
       background: GlassBarItemBackground.shared,
+      axis: axis,
+      buttonSize: buttonSize,
     ));
     run = <GlassBarActionItem>[];
   }
 
   for (final item in items) {
+    // A spacer: the only item that is not an action.
+    if (item is! GlassBarActionItem) {
+      flushRun();
+      continue;
+    }
     assert(
       item.tintColor == null ||
           item.background != GlassBarItemBackground.shared,
@@ -525,7 +948,12 @@ List<GlassNavBarGroup> groupGlassNavBarItems(List<GlassBarActionItem> items) {
       continue;
     }
     flushRun();
-    groups.add(GlassNavBarGroup(items: [item], background: item.background));
+    groups.add(GlassNavBarGroup(
+      items: [item],
+      background: item.background,
+      axis: axis,
+      buttonSize: buttonSize,
+    ));
   }
   flushRun();
   return groups;
@@ -550,27 +978,134 @@ List<GlassNavBarGroup> groupGlassNavBarItems(List<GlassBarActionItem> items) {
   return (from: from, to: to);
 }
 
-/// Whether a group draws anything at [state]'s progress.
+/// Identity carried by the ••• item a crowded strip overflows into, so it
+/// holds its place across routes like any item with an `id`.
+const Object _overflowItemId = #glassNavOverflowItem;
+
+/// Fits a strip's groups into [available] points of height.
 ///
-/// The cluster asks before laying out, so a group that is switched off takes
-/// no gap in the row either. Asked of the materialize phase rather than of a
-/// hard switch: a group part-way through its window is still drawing, and
-/// dropping it there would pop the very transition the window exists to play.
-bool _groupShowsAt(
+/// Natively, a strip that runs out of room keeps what fits from the top and
+/// collapses the rest into a ••• menu at the end: whole groups while they fit,
+/// then as many items of the next as still do — split off into a group of
+/// their own, a lone one standing as a circle — and everything after that
+/// becomes an entry in the menu. A [GlassBarItem.menu] among them contributes
+/// its own entries.
+///
+/// Shared with [GlassPinnedBarChrome]'s in-route strip; this library is not
+/// exported from the package barrel.
+List<GlassNavBarGroup> fitGlassNavStripGroups(
+  List<GlassNavBarGroup> groups,
+  double available,
+) {
+  double extentOf(int count, GlassBarItemBackground background) =>
+      count == 1 || background != GlassBarItemBackground.shared
+          ? count * GlassVerticalBarMetrics.controlExtent
+          : count * GlassVerticalBarMetrics.itemExtent;
+
+  var total = 0.0;
+  for (final group in groups) {
+    if (total > 0) total += GlassVerticalBarMetrics.spacing;
+    total += extentOf(group.items.length, group.background);
+  }
+  if (total <= available) return groups;
+
+  // Room for everything that stays, with the ••• circle held back at the end.
+  final budget = available -
+      GlassVerticalBarMetrics.controlExtent -
+      GlassVerticalBarMetrics.spacing;
+  final kept = <GlassNavBarGroup>[];
+  final overflow = <GlassBarActionItem>[];
+  var used = 0.0;
+  for (final group in groups) {
+    if (overflow.isNotEmpty) {
+      overflow.addAll(group.items);
+      continue;
+    }
+    final gap = kept.isEmpty ? 0.0 : GlassVerticalBarMetrics.spacing;
+    final extent = extentOf(group.items.length, group.background);
+    if (used + gap + extent <= budget) {
+      kept.add(group);
+      used += gap + extent;
+      continue;
+    }
+    var fits = 0;
+    while (fits < group.items.length &&
+        used + gap + extentOf(fits + 1, group.background) <= budget) {
+      fits++;
+    }
+    if (fits > 0) {
+      kept.add(GlassNavBarGroup(
+        items: group.items.sublist(0, fits),
+        background:
+            fits == 1 ? GlassBarItemBackground.separate : group.background,
+        axis: Axis.vertical,
+      ));
+      used += gap + extentOf(fits, group.background);
+    }
+    overflow.addAll(group.items.sublist(fits));
+  }
+
+  final entries = <Widget>[];
+  for (final item in overflow) {
+    if (item is GlassBarMenuItem) {
+      if (entries.isNotEmpty) entries.add(const GlassMenuDivider());
+      entries.addAll(item.menuItems);
+      continue;
+    }
+    if (!item.hasTap) continue;
+    entries.add(GlassMenuItem(
+      title: item.label ?? (item is GlassBarTextItem ? item.title : ''),
+      icon: switch (item) {
+        GlassBarIconItem(:final icon) => icon,
+        GlassBarSheetItem(:final icon) => icon,
+        _ => null,
+      },
+      enabled: item.enabled,
+      onTap:
+          item is GlassBarSheetItem ? () => item.onPresent(null) : item.onTap,
+    ));
+  }
+  if (entries.isEmpty) return kept;
+  return [
+    ...kept,
+    GlassNavBarGroup(
+      items: [
+        GlassBarMenuItem(
+          icon: const Icon(CupertinoIcons.ellipsis),
+          menuItems: entries,
+          id: _overflowItemId,
+          background: GlassBarItemBackground.separate,
+          useRootOverlay:
+              overflow.any((i) => i is GlassBarMenuItem && i.useRootOverlay),
+        ),
+      ],
+      background: GlassBarItemBackground.separate,
+      axis: Axis.vertical,
+    ),
+  ];
+}
+
+/// How much of a group is drawn at [state]'s progress: its materialize phase,
+/// or 1.0 for a group both routes have.
+///
+/// The run asks before laying out, and a group at zero is not built at all.
+/// Asked of the materialize phase rather than of a hard switch: a group
+/// part-way through its window is still drawing, and dropping it there would
+/// pop the very transition the window exists to play.
+double _groupPhaseAt(
   BuildContext context,
   GlassNavPinnedState state,
   GlassNavBarGroup? from,
   GlassNavBarGroup? to,
 ) {
   final sides = _resolveGroupSides(from, to, state.flowProgress);
-  if (sides.from == null && sides.to == null) return false;
+  if (sides.from == null && sides.to == null) return 0.0;
   return GlassNavPinnedHost.phaseFor(
-        context,
-        state,
-        inFrom: sides.from != null,
-        inTo: sides.to != null,
-      ) >
-      0.0;
+    context,
+    state,
+    inFrom: sides.from != null,
+    inTo: sides.to != null,
+  );
 }
 
 /// Identity carried by the automatic back button.
@@ -580,67 +1115,117 @@ bool _groupShowsAt(
 /// positionally against whatever the destination happens to put first.
 const Object _backItemId = #glassNavBackItem;
 
-/// One edge's worth of pinned chrome.
+/// Hold duration before long-pressing the pinned back button opens the
+/// navigation history menu (matches iOS `UINavigationBar`).
+const Duration _kBackHistoryHoldDuration = Duration(milliseconds: 600);
+
+/// Finger travel required after the back-history menu opens before continuous
+/// glide-to-select arms, preventing thumb jitter on finger lift from
+/// activating the topmost ancestor row accidentally.
+const double _kBackHistoryGlideSlop = 10.0;
+
+/// Width of the back-button navigation history menu in logical pixels.
 ///
-/// Resolves each route's items for this side — synthesising the automatic back
-/// button as the leading cluster's first item — splits both into groups, and
-/// renders one [_PinnedGroup] per group. Groups are matched across routes by
-/// position, which is enough while a cluster is one shell in every case the
-/// package renders today.
+/// Matches iOS 27 `_UIContextMenuListView` (`250.0 pt`).
+const double _kBackHistoryMenuWidth = 250.0;
+
+/// The automatic back button, as an ordinary item.
+///
+/// Built here rather than stored on the registration because its label is
+/// localised, and that needs a context. It shares with nothing, which is what
+/// makes a back-only cluster the circle it has always been.
+GlassBarIconItem _backItem(
+  BuildContext context,
+  GlassNavPinnedState state,
+  GlassNavBarRegistration registration,
+) {
+  return GlassBarIconItem(
+    icon: const Icon(CupertinoIcons.back),
+    id: _backItemId,
+    label: Localizations.of<CupertinoLocalizations>(
+          context,
+          CupertinoLocalizations,
+        )?.backButtonLabel ??
+        // The same string DefaultCupertinoLocalizations returns, for apps
+        // that ship no localizations delegates at all.
+        'Back',
+    background: GlassBarItemBackground.separate,
+    onTap: () {
+      final onBack = registration.onBack;
+      if (onBack != null) {
+        onBack();
+      } else {
+        state.topRoute.navigator?.maybePop();
+      }
+    },
+  );
+}
+
+/// Everything one edge of the bar renders for [registration], back button
+/// included, with its spacers still in place to split it into groups.
+List<GlassBarItem> _itemsFor(
+  BuildContext context,
+  GlassNavPinnedState state,
+  GlassNavBarRegistration registration,
+  _BarSide side,
+) {
+  if (side == _BarSide.trailing) return registration.actions;
+  final leading = registration.leading;
+  if (!registration.showsBackButton) return leading;
+  return [_backItem(context, state, registration), ...leading];
+}
+
+/// Whether [item] belongs in iPhone Duo's strip, or in the row beside the
+/// title when [vertical] is false.
+///
+/// A spacer belongs in both, so it still splits whichever items it sits
+/// between.
+bool _goesInStrip(GlassBarItem item, {required bool vertical}) =>
+    item is! GlassBarActionItem || item.goesVertical == vertical;
+
+/// One run of pinned chrome: an edge of the bar, or iPhone Duo's strip.
+///
+/// Resolves each route's groups through [groupsFor] and renders one
+/// [_PinnedGroup] per pair [matchGlassNavGroups] makes of them, so a shell
+/// follows its items when a spacer changes how many groups a route has.
 class _PinnedSide extends StatelessWidget {
   const _PinnedSide({
     required this.state,
-    required this.side,
+    required this.groupsFor,
+    required this.anchoredAtStart,
+    required this.scaleAlignment,
     required this.coverageScale,
+    this.axis = Axis.horizontal,
+    this.minCross = 0.0,
   });
 
   final GlassNavPinnedState state;
-  final _BarSide side;
+
+  /// The groups this run draws for one route, in reading order.
+  final List<GlassNavBarGroup> Function(
+    BuildContext context,
+    GlassNavBarRegistration registration,
+  ) groupsFor;
+
+  /// Whether groups are matched and placed from the box's left edge — its top
+  /// edge in the strip — so each cluster grows away from the edge it is
+  /// pinned to.
+  final bool anchoredAtStart;
+
+  /// The point the run retreats towards when an unregistered route covers it.
+  final AlignmentGeometry scaleAlignment;
 
   /// Retreat factor applied when an unregistered route covers the bar.
   final double coverageScale;
 
-  /// The automatic back button, as an ordinary item.
-  ///
-  /// Built here rather than stored on the registration because its label is
-  /// localised, and that needs a context. It shares with nothing, which is
-  /// what makes a back-only cluster the circle it has always been.
-  GlassBarIconItem _backItem(
-    BuildContext context,
-    GlassNavBarRegistration registration,
-  ) {
-    return GlassBarIconItem(
-      icon: const Icon(CupertinoIcons.back),
-      id: _backItemId,
-      label: Localizations.of<CupertinoLocalizations>(
-            context,
-            CupertinoLocalizations,
-          )?.backButtonLabel ??
-          // The same string DefaultCupertinoLocalizations returns, for apps
-          // that ship no localizations delegates at all.
-          'Back',
-      background: GlassBarItemBackground.separate,
-      onTap: () {
-        final onBack = registration.onBack;
-        if (onBack != null) {
-          onBack();
-        } else {
-          state.topRoute.navigator?.maybePop();
-        }
-      },
-    );
-  }
+  /// The direction groups run in.
+  final Axis axis;
 
-  /// Everything this side renders for one route, back button included.
-  List<GlassBarActionItem> _itemsFor(
-    BuildContext context,
-    GlassNavBarRegistration registration,
-  ) {
-    if (side == _BarSide.trailing) return registration.actionItems;
-    final leading = registration.leadingItems;
-    if (!registration.showsBackButton) return leading;
-    return [_backItem(context, registration), ...leading];
-  }
+  /// Minimum thickness of the run across its axis at rest.
+  ///
+  /// Centres shells vertically inside a taller toolbar without bounding
+  /// `maxHeight`, so the gel swell is never clamped.
+  final double minCross;
 
   @override
   Widget build(BuildContext context) {
@@ -648,72 +1233,592 @@ class _PinnedSide extends StatelessWidget {
 
     // Groups follow the forward choreography: on a pop the roles swap, so
     // the same forward morph plays toward the destination's clusters.
-    final fromGroups =
-        groupGlassNavBarItems(_itemsFor(context, state.flowFrom));
-    final toGroups = groupGlassNavBarItems(_itemsFor(context, state.flowTo));
-    final count = math.max(fromGroups.length, toGroups.length);
-    if (count == 0) return const SizedBox.shrink();
+    final fromGroups = groupsFor(context, state.flowFrom);
+    final toGroups = groupsFor(context, state.flowTo);
+    if (fromGroups.isEmpty && toGroups.isEmpty) return const SizedBox.shrink();
 
-    // Anchored at the box's left edge when this side sits on the left, so each
-    // cluster grows away from the bar edge it is pinned to.
-    final ltr = Directionality.of(context) == TextDirection.ltr;
-    final anchoredAtStart = (side == _BarSide.leading) == ltr;
+    // The groups are laid out in reading order, so which end of the list sits
+    // against the edge the run is pinned to depends on the text direction.
+    final fromStart = axis == Axis.vertical ||
+        anchoredAtStart == (Directionality.of(context) == TextDirection.ltr);
+
+    // A group's place, counted from the pinned edge.
+    int? placeIn(List<GlassNavBarGroup> list, GlassNavBarGroup? group) {
+      if (group == null) return null;
+      final index = list.indexOf(group);
+      return fromStart ? index : list.length - 1 - index;
+    }
+
+    final shells = <_Shell>[
+      for (final pair in matchGlassNavGroups(
+        fromGroups,
+        toGroups,
+        anchoredAtStart: fromStart,
+      ))
+        (
+          from: pair.from,
+          to: pair.to,
+          fromPlace: placeIn(fromGroups, pair.from),
+          toPlace: placeIn(toGroups, pair.to),
+        ),
+    ];
+
+    // Keyed by the place a shell holds on the route it leaves, which is where
+    // it was drawn the frame before, at rest or mid-morph alike: a glass
+    // surface that remounts pops its backdrop. A group only the incoming route
+    // has takes its own place, which is where the next transition will find
+    // it — unless a shell that followed its items still holds that place.
+    final leaving = {
+      for (final shell in shells)
+        if (shell.fromPlace != null) shell.fromPlace,
+    };
+    Key keyOf(_Shell shell) {
+      final place = shell.fromPlace ?? shell.toPlace!;
+      if (shell.fromPlace != null || !leaving.contains(place)) {
+        return ValueKey<int>(place);
+      }
+      return ValueKey<({int entering})>((entering: place));
+    }
 
     // Under a presentation only the group the sheet came out of is still the
     // shell's; the route has the rest. See [GlassNavPinnedState.presenting].
     final presenting = state.presenting;
 
-    GlassNavBarGroup? groupAt(List<GlassNavBarGroup> list, int index) {
-      if (anchoredAtStart) {
-        return index < list.length ? list[index] : null;
-      }
-      final offset = count - list.length;
-      return (index >= offset && index - offset < list.length)
-          ? list[index - offset]
-          : null;
-    }
-
     bool holdsPresenting(GlassNavBarGroup? group) =>
         presenting == null || (group != null && group.contains(presenting));
 
+    // Shells move between their places on the clock their contents morph on.
+    final positionT = GlassNavMorphCurve.instance
+        .transform(GlassNavPinnedMetrics.morphProgressAt(state.flowProgress))
+        .clamp(0.0, 1.0);
+
+    // A group only one route has buds out of a neighbour both routes have,
+    // as iOS 27 grows it out of the shell beside it, and merges back into it
+    // on the way out. Both shells draw into the run's layer for the length of
+    // the transition, so their glass joins while they overlap and parts as
+    // they separate. Not under the plain cross-fade or reduce motion, where
+    // the group materializes on its own, and only between shells drawing the
+    // run's own material: grouped glass takes the layer's settings.
+    final budding = !state.settled &&
+        !state.crossFade &&
+        presenting == null &&
+        state.transition != GlassEffectTransition.identity &&
+        !GlassAccessibilityData.of(context).reduceMotion;
+    bool buds(GlassNavBarGroup group) =>
+        group.glass && !group.items.any(barItemHasCustomShellMaterial);
+
+    // The neighbour a group buds from: the one beyond it, which it pushes
+    // away, or else the one nearer the edge.
+    _Shell? partnerOf(_Shell shell) {
+      if (!budding || (shell.from != null) == (shell.to != null)) return null;
+      final entering = shell.from == null;
+      if (!buds(entering ? shell.to! : shell.from!)) return null;
+      final place = entering ? shell.toPlace! : shell.fromPlace!;
+      for (final offset in const [1, -1]) {
+        for (final other in shells) {
+          final from = other.from;
+          final to = other.to;
+          if (from == null || to == null || !buds(from) || !buds(to)) continue;
+          if ((entering ? other.toPlace : other.fromPlace) == place + offset) {
+            return other;
+          }
+        }
+      }
+      return null;
+    }
+
+    final partners = {for (final shell in shells) shell: partnerOf(shell)};
+
+    // A shell's thickness across a horizontal run at rest, interpolated as
+    // its group's is. See [_RunParentData.restCross].
+    double? restCrossOf(_Shell shell) => axis == Axis.vertical
+        ? null
+        : lerpDouble(
+            (shell.from ?? shell.to)!.crossExtent,
+            (shell.to ?? shell.from)!.crossExtent,
+            positionT,
+          );
+    final reshaping = partners.values.whereType<_Shell>().toSet();
+
+    final children = <Widget>[];
+    for (final shell in shells) {
+      if (!holdsPresenting(shell.to)) continue;
+      final partner = partners[shell];
+      final Widget group;
+      if (partner == null) {
+        final phase = _groupPhaseAt(context, state, shell.from, shell.to);
+        if (phase <= 0.0) continue;
+        // The room leads the glass: a shell has made most of its room while
+        // it is still faint, so it is never drawn over a neighbour at any
+        // strength that shows.
+        final room = Curves.easeOutQuint.transform(phase);
+        group = _RunChild(
+          key: keyOf(shell),
+          fromPlace: shell.fromPlace,
+          toPlace: shell.toPlace,
+          fromRoom: room,
+          toRoom: room,
+          restCross: restCrossOf(shell),
+          child: _PinnedGroup(
+            state: state,
+            from: shell.from,
+            to: shell.to,
+            anchoredAtStart: anchoredAtStart,
+            reshapes: reshaping.contains(shell),
+            grouped: reshaping.contains(shell),
+          ),
+        );
+      } else {
+        // A bud starts inside its partner, flush with the end it leaves
+        // from, and takes its full room on the route that has it, so the
+        // partner moves aside from the first frame; a merge runs the other
+        // way.
+        final entering = shell.from == null;
+        group = _RunChild(
+          key: keyOf(shell),
+          fromPlace: entering ? partner.fromPlace : shell.fromPlace,
+          toPlace: entering ? shell.toPlace : partner.toPlace,
+          fromRoom: entering ? 0.0 : 1.0,
+          toRoom: entering ? 1.0 : 0.0,
+          flushFar: entering
+              ? shell.toPlace! > partner.toPlace!
+              : shell.fromPlace! > partner.fromPlace!,
+          restCross: restCrossOf(shell),
+          child: _PinnedGroup(
+            state: state,
+            from: shell.from,
+            to: shell.to,
+            anchoredAtStart: anchoredAtStart,
+            buds: true,
+            grouped: true,
+          ),
+        );
+      }
+      children.add(group);
+    }
+
+    Widget run = _PinnedRun(
+      axis: axis,
+      anchoredAtStart: anchoredAtStart,
+      spacing: axis == Axis.vertical
+          ? GlassVerticalBarMetrics.spacing
+          : GlassNavPinnedMetrics.groupGap,
+      positionT: positionT,
+      minCross: minCross,
+      children: children,
+    );
+
+    // Unconditional, so no shell remounts when a bud starts: with no grouped
+    // shell in it the layer has nothing to draw and paints straight through.
+    // The blend rises and falls with the parting: none while the bud is still
+    // inside its partner, where it would swell the partner's end, the most as
+    // a bridge between them, and none again by the time they reach their
+    // places.
+    run = AdaptiveLiquidGlassLayer(
+      settings: GlassThemeHelpers.resolveSettings(
+        context,
+        explicit: DefaultButtonSettings.of(context),
+      ),
+      quality: GlassThemeHelpers.resolveQuality(context),
+      blendAmount: _budBlend * math.sin(math.pi * positionT),
+      platformViewBackdrop: state.flowTo.platformViewBackdrop,
+      child: run,
+    );
+
     return Transform.scale(
       scale: coverageScale,
-      alignment: side == _BarSide.leading
-          ? AlignmentDirectional.centerStart
-          : AlignmentDirectional.centerEnd,
-      child: IgnorePointer(
-        ignoring: !state.settled,
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          spacing: GlassNavPinnedMetrics.groupGap,
-          children: [
-            for (var i = 0; i < count; i++)
-              if (holdsPresenting(groupAt(toGroups, i)) &&
-                  _groupShowsAt(
-                    context,
-                    state,
-                    groupAt(fromGroups, i),
-                    groupAt(toGroups, i),
-                  ))
-                _PinnedGroup(
-                  // Keyed by position so a surviving shell keeps its element:
-                  // a glass surface that remounts mid-morph pops its backdrop.
-                  key: ValueKey<int>(i),
-                  state: state,
-                  from: groupAt(fromGroups, i),
-                  to: groupAt(toGroups, i),
-                  anchoredAtStart: anchoredAtStart,
-                ),
-          ],
-        ),
-      ),
+      alignment: scaleAlignment,
+      child: IgnorePointer(ignoring: !state.settled, child: run),
     );
   }
+}
+
+/// How far apart, in logical pixels, a bud and its partner blend at the height
+/// of their parting.
+const double _budBlend = 20.0;
+
+/// One shell [_PinnedSide] draws: a group on either route or both, and where
+/// each sits counted from the pinned edge.
+typedef _Shell = ({
+  GlassNavBarGroup? from,
+  GlassNavBarGroup? to,
+  int? fromPlace,
+  int? toPlace,
+});
+
+/// Where a shell sits in each route's run, and how much of it is drawn.
+class _RunParentData extends ContainerBoxParentData<RenderBox> {
+  /// Place on the outgoing route, counted from the pinned edge.
+  int? fromPlace;
+
+  /// Place on the incoming route, counted from the pinned edge.
+  int? toPlace;
+
+  /// How much of its room the shell takes in the outgoing run, from 0 to 1.
+  double fromRoom = 1.0;
+
+  /// How much of its room the shell takes in the incoming run, from 0 to 1.
+  double toRoom = 1.0;
+
+  /// Whether, sharing a place with the shell it buds from or merges into, the
+  /// shell sits flush with that shell's far end rather than its near one.
+  bool flushFar = false;
+
+  /// The shell's thickness across the run at rest, without its gel swell.
+  ///
+  /// A shell in a horizontal bar walks back half of its swell itself, so it
+  /// is placed across the run by this rather than by its swollen size;
+  /// placed by that, the shells beside a swelling one would sink. Null in the
+  /// strip, where groups centre across their column as they are.
+  double? restCross;
+}
+
+/// Lays a run's shells out at the places [_RunChild] gives them, interpolated
+/// from the outgoing route's run to the incoming one's.
+///
+/// A [Flex] would drop a shell from its layout the frame it stops drawing, and
+/// jump everything beyond it by its width. Here a shell's room grows and
+/// shrinks with its materialize phase instead, so its neighbours open or close
+/// the gap as it materializes or dissolves; and a shell whose items moved to
+/// another place travels there rather than swapping with its neighbours at the
+/// configuration swap.
+class _PinnedRun extends MultiChildRenderObjectWidget {
+  const _PinnedRun({
+    required this.axis,
+    required this.anchoredAtStart,
+    required this.spacing,
+    required this.positionT,
+    this.minCross = 0.0,
+    required super.children,
+  });
+
+  /// The direction shells run in.
+  final Axis axis;
+
+  /// Whether places count from the box's left edge — its top edge in the
+  /// strip — rather than its right.
+  final bool anchoredAtStart;
+
+  /// Gap between two shells.
+  final double spacing;
+
+  /// Interpolation from the outgoing run to the incoming one.
+  final double positionT;
+
+  /// Minimum thickness across the run at rest.
+  final double minCross;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) => _RenderPinnedRun(
+        axis: axis,
+        anchoredAtStart: anchoredAtStart,
+        spacing: spacing,
+        positionT: positionT,
+        minCross: minCross,
+      );
+
+  @override
+  void updateRenderObject(BuildContext context, _RenderPinnedRun renderObject) {
+    renderObject
+      ..axis = axis
+      ..anchoredAtStart = anchoredAtStart
+      ..spacing = spacing
+      ..positionT = positionT
+      ..minCross = minCross;
+  }
+}
+
+class _RenderPinnedRun extends RenderBox
+    with
+        ContainerRenderObjectMixin<RenderBox, _RunParentData>,
+        RenderBoxContainerDefaultsMixin<RenderBox, _RunParentData> {
+  _RenderPinnedRun({
+    required Axis axis,
+    required bool anchoredAtStart,
+    required double spacing,
+    required double positionT,
+    double minCross = 0.0,
+  })  : _axis = axis,
+        _anchoredAtStart = anchoredAtStart,
+        _spacing = spacing,
+        _positionT = positionT,
+        _minCross = minCross;
+
+  Axis _axis;
+  set axis(Axis value) {
+    if (_axis == value) return;
+    _axis = value;
+    markNeedsLayout();
+  }
+
+  bool _anchoredAtStart;
+  set anchoredAtStart(bool value) {
+    if (_anchoredAtStart == value) return;
+    _anchoredAtStart = value;
+    markNeedsLayout();
+  }
+
+  double _spacing;
+  set spacing(double value) {
+    if (_spacing == value) return;
+    _spacing = value;
+    markNeedsLayout();
+  }
+
+  double _positionT;
+  set positionT(double value) {
+    if (_positionT == value) return;
+    _positionT = value;
+    markNeedsLayout();
+  }
+
+  double _minCross;
+  set minCross(double value) {
+    if (_minCross == value) return;
+    _minCross = value;
+    markNeedsLayout();
+  }
+
+  bool get _vertical => _axis == Axis.vertical;
+
+  double _mainOf(Size size) => _vertical ? size.height : size.width;
+
+  double _crossOf(Size size) => _vertical ? size.width : size.height;
+
+  /// Only the cross axis is bounded, as a [Flex] bounds its children.
+  BoxConstraints _childConstraints(BoxConstraints constraints) => _vertical
+      ? BoxConstraints(maxWidth: constraints.maxWidth)
+      : BoxConstraints(maxHeight: constraints.maxHeight);
+
+  @override
+  void setupParentData(RenderBox child) {
+    if (child.parentData is! _RunParentData) {
+      child.parentData = _RunParentData();
+    }
+  }
+
+  /// The run's size, and each child's distance from the anchored edge and
+  /// offset across the run, in child order, given each child's size.
+  (Size, List<double>, List<double>) _arrange(
+    BoxConstraints constraints,
+    Size Function(RenderBox child) sizeOf,
+  ) {
+    final datas = <_RunParentData>[];
+    final sizes = <Size>[];
+    var child = firstChild;
+    while (child != null) {
+      final data = child.parentData! as _RunParentData;
+      datas.add(data);
+      sizes.add(sizeOf(child));
+      child = data.nextSibling;
+    }
+
+    // How far a shell sits from the anchored edge on one route: the room
+    // taken by every shell nearer the edge there, each scaled by how much of
+    // it that shell takes. A shell that takes none there is budding from, or
+    // merging into, the shell whose place it shares, and sits inside it.
+    double? distanceOn(int index, {required bool from}) {
+      int? placeOf(_RunParentData data) => from ? data.fromPlace : data.toPlace;
+      double roomOf(_RunParentData data) => from ? data.fromRoom : data.toRoom;
+      final place = placeOf(datas[index]);
+      if (place == null) return null;
+      var distance = 0.0;
+      for (var j = 0; j < datas.length; j++) {
+        final other = placeOf(datas[j]);
+        if (other == null || other >= place) continue;
+        distance += (_mainOf(sizes[j]) + _spacing) * roomOf(datas[j]);
+      }
+      if (roomOf(datas[index]) == 0.0 && datas[index].flushFar) {
+        for (var j = 0; j < datas.length; j++) {
+          if (j == index || placeOf(datas[j]) != place) continue;
+          if (roomOf(datas[j]) == 0.0) continue;
+          distance += _mainOf(sizes[j]) - _mainOf(sizes[index]);
+          break;
+        }
+      }
+      return distance;
+    }
+
+    // Across the run every shell centres on the thickest one at rest, so a
+    // swelling shell and its neighbours share a centre line.
+    var rest = _minCross;
+    for (var i = 0; i < datas.length; i++) {
+      rest = math.max(rest, datas[i].restCross ?? _crossOf(sizes[i]));
+    }
+
+    final distances = <double>[];
+    final offsets = <double>[];
+    var main = 0.0;
+    var cross = _minCross;
+    for (var i = 0; i < datas.length; i++) {
+      final from = distanceOn(i, from: true);
+      final to = distanceOn(i, from: false);
+      final distance = lerpDouble(from ?? to, to ?? from, _positionT)!;
+      distances.add(distance);
+      main = math.max(main, distance + _mainOf(sizes[i]));
+      final offset = (rest - (datas[i].restCross ?? _crossOf(sizes[i]))) / 2.0;
+      offsets.add(offset);
+      cross = math.max(cross, offset + _crossOf(sizes[i]));
+    }
+    return (
+      constraints.constrain(_vertical ? Size(cross, main) : Size(main, cross)),
+      distances,
+      offsets,
+    );
+  }
+
+  @override
+  void performLayout() {
+    final childConstraints = _childConstraints(constraints);
+    var child = firstChild;
+    while (child != null) {
+      child.layout(childConstraints, parentUsesSize: true);
+      child = childAfter(child);
+    }
+
+    final (runSize, distances, offsets) =
+        _arrange(constraints, (child) => child.size);
+    size = runSize;
+
+    var i = 0;
+    child = firstChild;
+    while (child != null) {
+      final data = child.parentData! as _RunParentData;
+      final distance = distances[i];
+      final main = _anchoredAtStart
+          ? distance
+          : _mainOf(size) - distance - _mainOf(child.size);
+      final cross = data.restCross == null
+          ? (_crossOf(size) - _crossOf(child.size)) / 2.0
+          : offsets[i];
+      i++;
+      data.offset = _vertical ? Offset(cross, main) : Offset(main, cross);
+      child = data.nextSibling;
+    }
+  }
+
+  @override
+  Size computeDryLayout(BoxConstraints constraints) {
+    final childConstraints = _childConstraints(constraints);
+    return _arrange(
+      constraints,
+      (child) => child.getDryLayout(childConstraints),
+    ).$1;
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) =>
+      defaultPaint(context, offset);
+
+  @override
+  bool hitTestChildren(BoxHitTestResult result, {required Offset position}) =>
+      defaultHitTestChildren(result, position: position);
+}
+
+/// Gives one shell its places in a [_PinnedRun].
+class _RunChild extends ParentDataWidget<_RunParentData> {
+  const _RunChild({
+    super.key,
+    required this.fromPlace,
+    required this.toPlace,
+    required this.fromRoom,
+    required this.toRoom,
+    this.flushFar = false,
+    this.restCross,
+    required super.child,
+  });
+
+  final int? fromPlace;
+  final int? toPlace;
+  final double fromRoom;
+  final double toRoom;
+  final bool flushFar;
+  final double? restCross;
+
+  @override
+  void applyParentData(RenderObject renderObject) {
+    final data = renderObject.parentData! as _RunParentData;
+    if (data.fromPlace == fromPlace &&
+        data.toPlace == toPlace &&
+        data.fromRoom == fromRoom &&
+        data.toRoom == toRoom &&
+        data.flushFar == flushFar &&
+        data.restCross == restCross) {
+      return;
+    }
+    data
+      ..fromPlace = fromPlace
+      ..toPlace = toPlace
+      ..fromRoom = fromRoom
+      ..toRoom = toRoom
+      ..flushFar = flushFar
+      ..restCross = restCross;
+    final parent = renderObject.parent;
+    if (parent is RenderObject) parent.markNeedsLayout();
+  }
+
+  @override
+  Type get debugTypicalAncestorWidgetClass => _PinnedRun;
 }
 
 // =============================================================================
 // Item matching
 // =============================================================================
+
+/// Pairs two routes' groups so a shell that survives the transition morphs in
+/// place.
+///
+/// [matchGlassNavActions] one level up. A group pairs first with the group
+/// holding any of its items — by identity, or by `id` where the item has one —
+/// so a shell follows its items when a spacer adds or removes a group beside
+/// it. Groups left over pair by position, counted from the anchored edge as
+/// [anchoredAtStart] describes, and anything still unpaired enters or exits
+/// on its own.
+///
+/// Returned with the incoming groups first, in order, and the groups only the
+/// outgoing route has after them.
+///
+/// Public for testing; held back from the barrel's `show` clause.
+@visibleForTesting
+List<({GlassNavBarGroup? from, GlassNavBarGroup? to})> matchGlassNavGroups(
+  List<GlassNavBarGroup> from,
+  List<GlassNavBarGroup> to, {
+  bool anchoredAtStart = false,
+}) {
+  int slotOf(int index, int length) =>
+      anchoredAtStart ? index : length - 1 - index;
+
+  final matches = List<int?>.filled(to.length, null);
+  final usedFrom = <int>{};
+
+  // Shared items first, for every group, so no group's positional fallback
+  // can take a partner another group's items have already claimed.
+  for (var t = 0; t < to.length; t++) {
+    for (var f = 0; f < from.length; f++) {
+      if (usedFrom.contains(f) || !to[t].items.any(from[f].contains)) continue;
+      matches[t] = f;
+      usedFrom.add(f);
+      break;
+    }
+  }
+  for (var t = 0; t < to.length; t++) {
+    if (matches[t] != null) continue;
+    final wanted = slotOf(t, to.length);
+    for (var f = 0; f < from.length; f++) {
+      if (usedFrom.contains(f) || slotOf(f, from.length) != wanted) continue;
+      matches[t] = f;
+      usedFrom.add(f);
+      break;
+    }
+  }
+
+  return [
+    for (var t = 0; t < to.length; t++)
+      (from: matches[t] == null ? null : from[matches[t]!], to: to[t]),
+    for (var f = 0; f < from.length; f++)
+      if (!usedFrom.contains(f)) (from: from[f], to: null),
+  ];
+}
 
 /// One item's place in the morph between two routes' action clusters.
 ///
@@ -736,13 +1841,20 @@ class GlassNavActionSlot {
   /// Whether this item exists only on the outgoing route.
   bool get isExit => toItem == null;
 
-  /// Whether both sides exist but render different content.
+  /// Whether both sides exist but render different content or visual style.
   bool get crossFades {
     final from = fromItem;
     final to = toItem;
-    return from != null &&
-        to != null &&
-        !_sameContent(from.content, to.content);
+    if (from == null || to == null) return false;
+    if (from.style != to.style ||
+        from.tintColor != to.tintColor ||
+        from.enabled != to.enabled) {
+      return true;
+    }
+    if (from is GlassBarTextItem && to is GlassBarTextItem) {
+      return from.title != to.title || from.textStyle != to.textStyle;
+    }
+    return !_sameContent(from.content, to.content);
   }
 
   /// Whether two content widgets draw the same thing.
@@ -876,8 +1988,9 @@ class _PinnedCluster extends MultiChildRenderObjectWidget {
     required this.widthT,
     required this.positionT,
     required this.morphScale,
-    required this.height,
+    required this.crossExtent,
     required this.anchoredAtStart,
+    this.axis = Axis.horizontal,
     required super.children,
   });
 
@@ -893,15 +2006,19 @@ class _PinnedCluster extends MultiChildRenderObjectWidget {
   /// Uniform gel scale applied to the cluster's real geometry.
   final double morphScale;
 
-  /// Fixed cluster height, before the gel scale.
-  final double height;
+  /// Fixed thickness across the cluster, before the gel scale.
+  final double crossExtent;
 
-  /// Whether items are placed relative to the box's left edge.
+  /// Whether items are placed relative to the box's left edge — its top edge
+  /// in the vertical strip.
   ///
-  /// The cluster's width changes across a morph, so only the anchored edge
+  /// The cluster's length changes across a morph, so only the anchored edge
   /// holds still — items measured from the other one would drift as the shell
   /// resized around them.
   final bool anchoredAtStart;
+
+  /// The direction items run in.
+  final Axis axis;
 
   @override
   RenderObject createRenderObject(BuildContext context) => _RenderPinnedCluster(
@@ -909,8 +2026,9 @@ class _PinnedCluster extends MultiChildRenderObjectWidget {
         widthT: widthT,
         positionT: positionT,
         morphScale: morphScale,
-        clusterHeight: height,
+        crossExtent: crossExtent,
         anchoredAtStart: anchoredAtStart,
+        axis: axis,
       );
 
   @override
@@ -923,8 +2041,9 @@ class _PinnedCluster extends MultiChildRenderObjectWidget {
       ..widthT = widthT
       ..positionT = positionT
       ..morphScale = morphScale
-      ..clusterHeight = height
-      ..anchoredAtStart = anchoredAtStart;
+      ..crossExtent = crossExtent
+      ..anchoredAtStart = anchoredAtStart
+      ..axis = axis;
   }
 }
 
@@ -937,14 +2056,16 @@ class _RenderPinnedCluster extends RenderBox
     required double widthT,
     required double positionT,
     required double morphScale,
-    required double clusterHeight,
+    required double crossExtent,
     required bool anchoredAtStart,
+    required Axis axis,
   })  : _orders = orders,
         _widthT = widthT,
         _positionT = positionT,
         _morphScale = morphScale,
-        _clusterHeight = clusterHeight,
-        _anchoredAtStart = anchoredAtStart;
+        _crossExtent = crossExtent,
+        _anchoredAtStart = anchoredAtStart,
+        _axis = axis;
 
   List<_SlotOrder> _orders;
   set orders(List<_SlotOrder> value) {
@@ -984,10 +2105,10 @@ class _RenderPinnedCluster extends RenderBox
   @override
   bool get alwaysNeedsCompositing => _morphScale != 1.0;
 
-  double _clusterHeight;
-  set clusterHeight(double value) {
-    if (_clusterHeight == value) return;
-    _clusterHeight = value;
+  double _crossExtent;
+  set crossExtent(double value) {
+    if (_crossExtent == value) return;
+    _crossExtent = value;
     markNeedsLayout();
   }
 
@@ -997,6 +2118,26 @@ class _RenderPinnedCluster extends RenderBox
     _anchoredAtStart = value;
     markNeedsLayout();
   }
+
+  Axis _axis;
+  set axis(Axis value) {
+    if (_axis == value) return;
+    _axis = value;
+    markNeedsLayout();
+  }
+
+  bool get _vertical => _axis == Axis.vertical;
+
+  /// Only the cross axis is imposed; children size themselves along the main
+  /// one.
+  BoxConstraints get _childConstraints => _vertical
+      ? BoxConstraints.tightFor(width: _crossExtent)
+      : BoxConstraints.tightFor(height: _crossExtent);
+
+  double _mainOf(Size size) => _vertical ? size.height : size.width;
+
+  Size _sized(double main, double cross) =>
+      _vertical ? Size(cross, main) : Size(main, cross);
 
   @override
   void setupParentData(RenderBox child) {
@@ -1008,21 +2149,18 @@ class _RenderPinnedCluster extends RenderBox
   @override
   void performLayout() {
     final slotCount = _orders.length;
-    // Measured natural width of each slot on each side.
+    // Measured natural length of each slot on each side, along the main axis.
     final fromWidths = List<double?>.filled(slotCount, null);
     final toWidths = List<double?>.filled(slotCount, null);
-
-    // Children size themselves; only the height is imposed.
-    final childConstraints = BoxConstraints.tightFor(height: _clusterHeight);
 
     var child = firstChild;
     while (child != null) {
       final data = child.parentData! as _ClusterParentData;
-      child.layout(childConstraints, parentUsesSize: true);
+      child.layout(_childConstraints, parentUsesSize: true);
       if (data.isFrom) {
-        fromWidths[data.slot] = child.size.width;
+        fromWidths[data.slot] = _mainOf(child.size);
       } else {
-        toWidths[data.slot] = child.size.width;
+        toWidths[data.slot] = _mainOf(child.size);
       }
       child = data.nextSibling;
     }
@@ -1078,15 +2216,15 @@ class _RenderPinnedCluster extends RenderBox
     // re-renders at the true inflated size, and paint scales the children to
     // fill it, so shell and glyphs stretch as one body.
     final width = lerpDouble(fromTotal, toTotal, _widthT)!;
-    final scaled = Size(width * _morphScale, _clusterHeight * _morphScale);
+    final scaled = _sized(width * _morphScale, _crossExtent * _morphScale);
     size = constraints.constrain(scaled);
-    // The bar hosts this cluster in an unbounded row, so the constraint never
-    // bites there; anywhere it did, paint would scale past the box (the
-    // shell's ClipRect contains it, but the layout would be lying).
+    // The bar hosts this cluster in an unbounded row or column, so the
+    // constraint never bites there; anywhere it did, paint would scale past
+    // the box (the shell's ClipRect contains it, but the layout would be
+    // lying).
     assert(
-      size == constraints.constrain(Size(scaled.width, scaled.height)) &&
-          (constraints.biggest.width.isInfinite ||
-              scaled.width <= constraints.maxWidth + 0.001),
+      _mainOf(scaled) <=
+          (_vertical ? constraints.maxHeight : constraints.maxWidth) + 0.001,
       'The gel scale needs an unbounded main axis: a clamped box would paint '
       'outside itself.',
     );
@@ -1108,11 +2246,13 @@ class _RenderPinnedCluster extends RenderBox
         widthOf(slot, from: false),
         _positionT,
       )!;
-      final x = _anchoredAtStart ? edge : width - edge - slotWidth;
-      data.offset = Offset(
-        x + (slotWidth - child.size.width) / 2.0,
-        (_clusterHeight - child.size.height) / 2.0,
-      );
+      final main = (_anchoredAtStart ? edge : width - edge - slotWidth) +
+          (slotWidth - _mainOf(child.size)) / 2.0;
+      if (_vertical) {
+        data.offset = Offset((_crossExtent - child.size.width) / 2.0, main);
+      } else {
+        data.offset = Offset(main, (_crossExtent - child.size.height) / 2.0);
+      }
       child = data.nextSibling;
     }
   }
@@ -1124,12 +2264,11 @@ class _RenderPinnedCluster extends RenderBox
     final slotCount = _orders.length;
     final fromWidths = List<double?>.filled(slotCount, null);
     final toWidths = List<double?>.filled(slotCount, null);
-    final childConstraints = BoxConstraints.tightFor(height: _clusterHeight);
 
     var child = firstChild;
     while (child != null) {
       final data = child.parentData! as _ClusterParentData;
-      final width = child.getDryLayout(childConstraints).width;
+      final width = _mainOf(child.getDryLayout(_childConstraints));
       if (data.isFrom) {
         fromWidths[data.slot] = width;
       } else {
@@ -1156,7 +2295,7 @@ class _RenderPinnedCluster extends RenderBox
       _widthT,
     )!;
     return constraints
-        .constrain(Size(width * _morphScale, _clusterHeight * _morphScale));
+        .constrain(_sized(width * _morphScale, _crossExtent * _morphScale));
   }
 
   /// The paint transform of the gel: a uniform scale about the box origin.
@@ -1308,11 +2447,13 @@ class _ClusterChild extends ParentDataWidget<_ClusterParentData> {
 /// which are not glass — cross-fade freely either way.
 class _PinnedGroup extends StatefulWidget {
   const _PinnedGroup({
-    super.key,
     required this.state,
     required this.from,
     required this.to,
     required this.anchoredAtStart,
+    this.buds = false,
+    this.reshapes = false,
+    this.grouped = false,
   });
 
   final GlassNavPinnedState state;
@@ -1326,6 +2467,23 @@ class _PinnedGroup extends StatefulWidget {
   /// Whether items are placed relative to the box's left edge.
   final bool anchoredAtStart;
 
+  /// Whether this group, which only one route has, buds out of a neighbour or
+  /// merges back into it rather than materializing on its own.
+  ///
+  /// Its glass stays solid throughout, hidden inside the neighbour's until
+  /// they part, and only its items fade.
+  final bool buds;
+
+  /// Whether a group is budding out of this one or merging into it.
+  ///
+  /// The shell reshapes around the bud, so its items blur through the morph
+  /// as they would if they had changed.
+  final bool reshapes;
+
+  /// Whether the shell draws into the run's shared layer rather than one of
+  /// its own, so its glass can join a neighbour's.
+  final bool grouped;
+
   @override
   State<_PinnedGroup> createState() => _PinnedGroupState();
 }
@@ -1333,6 +2491,18 @@ class _PinnedGroup extends StatefulWidget {
 class _PinnedGroupState extends State<_PinnedGroup> {
   /// Drives the pull-down of whichever item is currently the menu trigger.
   final GlassMenuController _menu = GlassMenuController();
+
+  /// Frozen menu items captured when the back-button history menu opens so
+  /// the closing morph never collapses its rows as `popUntil` updates the
+  /// route stack.
+  List<Widget>? _openBackHistoryItems;
+
+  /// Global pointer position when the 600 ms hold on the back button fired.
+  Offset? _backHistoryGlideOrigin;
+
+  /// Whether the finger has moved past [_kBackHistoryGlideSlop] since the
+  /// history menu opened and is actively gliding across rows.
+  bool _backHistoryGlideArmed = false;
 
   /// The morph anchor of this group's shell.
   ///
@@ -1351,6 +2521,70 @@ class _PinnedGroupState extends State<_PinnedGroup> {
     final anchor = _anchor;
     if (anchor != null) widget.state.holdForSheet?.call(item, anchor);
     item.onPresent(anchor);
+  }
+
+  List<Widget> _buildBackHistoryItems(GlassNavPinnedState state) {
+    return <Widget>[
+      for (final entry in state.backHistory)
+        GlassMenuItem(
+          title: entry.title,
+          onTap: () {
+            final nav = state.topRoute.navigator;
+            if (nav != null && entry.route.isActive) {
+              nav.popUntil((route) => identical(route, entry.route));
+            }
+          },
+        ),
+    ];
+  }
+
+  void _openBackHistoryMenu(List<Widget> items) {
+    if (items.isEmpty) return;
+    _openBackHistoryItems = items;
+    HapticFeedback.selectionClick();
+    _menu.open();
+  }
+
+  void _handleBackHistoryLongPressStart(
+    GlassNavPinnedState state,
+    List<Widget> items,
+    LongPressStartDetails details,
+  ) {
+    if (!state.settled || items.isEmpty) return;
+    _backHistoryGlideOrigin = details.globalPosition;
+    _backHistoryGlideArmed = false;
+    _openBackHistoryMenu(items);
+  }
+
+  void _handleBackHistoryLongPressMove(LongPressMoveUpdateDetails details) {
+    if (!_menu.isOpen) return;
+    final origin = _backHistoryGlideOrigin;
+    if (!_backHistoryGlideArmed) {
+      if (origin == null ||
+          (details.globalPosition - origin).distance < _kBackHistoryGlideSlop) {
+        return;
+      }
+      _backHistoryGlideArmed = true;
+    }
+    _menu.glideTo(details.globalPosition);
+  }
+
+  void _handleBackHistoryLongPressEnd(LongPressEndDetails details) {
+    final armed = _backHistoryGlideArmed;
+    _backHistoryGlideOrigin = null;
+    _backHistoryGlideArmed = false;
+    if (armed) {
+      _menu.endGlide();
+    }
+  }
+
+  void _handleBackHistoryLongPressCancel() {
+    final armed = _backHistoryGlideArmed;
+    _backHistoryGlideOrigin = null;
+    _backHistoryGlideArmed = false;
+    if (armed) {
+      _menu.cancelGlide();
+    }
   }
 
   @override
@@ -1412,9 +2646,10 @@ class _PinnedGroupState extends State<_PinnedGroup> {
     // frozen while its neighbours morph.
     final overshoot = (springT - 1.0).clamp(0.0, 1.0);
     final morphing = fromItems.isNotEmpty && toItems.isNotEmpty;
-    final changes = fromItems.length != toItems.length ||
+    final changes = widget.reshapes ||
+        fromItems.length != toItems.length ||
         slots.any((s) => s.isEnter || s.isExit || s.crossFades);
-    final morphScale = !morphing || !changes || state.settled
+    final morphScale = !morphing || !changes || state.settled || state.crossFade
         ? 1.0
         : 1.0 +
             GlassNavPinnedMetrics.swellPulseAt(morphT) -
@@ -1431,12 +2666,14 @@ class _PinnedGroupState extends State<_PinnedGroup> {
     // Drives the materialize window for a group that only one route has. The
     // side has already dropped groups whose phase is zero, so this is only
     // ever a partial phase or a full one.
-    final phase = GlassNavPinnedHost.phaseFor(
-      context,
-      state,
-      inFrom: fromItems.isNotEmpty,
-      inTo: toItems.isNotEmpty,
-    );
+    final phase = widget.buds
+        ? 1.0
+        : GlassNavPinnedHost.phaseFor(
+            context,
+            state,
+            inFrom: fromItems.isNotEmpty,
+            inTo: toItems.isNotEmpty,
+          );
 
     // Geometry for a side that does not exist comes from the side that does,
     // so an entering or exiting group holds its shape rather than resizing.
@@ -1447,13 +2684,30 @@ class _PinnedGroupState extends State<_PinnedGroup> {
     // rest, where that is always the incoming side, but the trigger is rebuilt
     // every frame and must agree with the icons actually on screen. Only the
     // first menu item counts, matching GlassButtonGroup.
+    final activeItems = showsIncoming ? toItems : fromItems;
     GlassBarMenuItem? menuItem;
-    for (final item in showsIncoming ? toItems : fromItems) {
+    for (final item in activeItems) {
       if (item is GlassBarMenuItem) {
         menuItem = item;
         break;
       }
     }
+
+    if (!_menu.isOpen && _openBackHistoryItems != null) {
+      _openBackHistoryItems = null;
+    }
+    final isBackGroup = menuItem == null &&
+        activeItems.length == 1 &&
+        activeItems.first.id == _backItemId;
+    final backHistoryItems = isBackGroup && state.backHistory.isNotEmpty
+        ? _buildBackHistoryItems(state)
+        : const <Widget>[];
+    final canOpenBackHistory =
+        isBackGroup && state.settled && backHistoryItems.isNotEmpty;
+    final effectiveMenuItems = menuItem?.menuItems ??
+        (_menu.isOpen && _openBackHistoryItems != null
+            ? _openBackHistoryItems!
+            : backHistoryItems);
 
     // Where each slot sits within each group, leading to trailing.
     final orders = <_SlotOrder>[];
@@ -1475,19 +2729,32 @@ class _PinnedGroupState extends State<_PinnedGroup> {
 
     // Cross-fade window for a matched item whose content changed, and
     // entering / exiting items during a morph.
-    final q = ((morphT - GlassNavPinnedMetrics.crossFadeStart) /
-            (GlassNavPinnedMetrics.crossFadeEnd -
-                GlassNavPinnedMetrics.crossFadeStart))
-        .clamp(0.0, 1.0);
+    final q = state.crossFade
+        ? p.clamp(0.0, 1.0)
+        : ((morphT - GlassNavPinnedMetrics.crossFadeStart) /
+                (GlassNavPinnedMetrics.crossFadeEnd -
+                    GlassNavPinnedMetrics.crossFadeStart))
+            .clamp(0.0, 1.0);
+
+    // A bud's items fade on the item windows, as an item entering or leaving
+    // a shell does, since its glass never dissolves.
+    final noDestination = toItems.isEmpty && !morphing && !widget.buds;
 
     // Glyph blur, the other half of the native read. An outgoing glyph blurs
     // away as it fades; an incoming one arrives soft and sharpens last. Item
     // contents are not glass, so filtering them is safe — the shell itself
-    // never animates opacity.
-    final outSigma =
-        state.settled ? 0.0 : GlassNavPinnedMetrics.outgoingSigmaAt(morphT);
-    final inSigma =
-        state.settled ? 0.0 : GlassNavPinnedMetrics.incomingSigmaAt(morphT);
+    // never animates opacity. Groups without a destination dissolve as a
+    // unit instead, with no independent glyph blur.
+    final outSigma = state.settled || state.crossFade || noDestination
+        ? 0.0
+        : GlassNavPinnedMetrics.outgoingSigmaAt(morphT);
+    final inSigma = state.settled || state.crossFade || noDestination
+        ? 0.0
+        : GlassNavPinnedMetrics.incomingSigmaAt(morphT);
+
+    // In the plain cross-fade or when dissolving without a destination,
+    // glyphs fade with their group's glass.
+    final fadesWithGroup = (state.crossFade || noDestination) && !morphing;
 
     // An item whose content is itself glass cannot be faded or blurred from
     // outside: painted under an opacity or image-filter layer it has no
@@ -1556,20 +2823,29 @@ class _PinnedGroupState extends State<_PinnedGroup> {
         if (toItem == null) {
           // Exiting item: smoothly fade out with (1 - q) across the transition window.
           // While transition is in-flight, keep mounted in morphing groups so natural width is preserved.
-          final visible =
-              state.settled ? !showsIncoming : (morphing || q < 1.0);
+          // A bud is the same: its partner makes room for it from the start.
+          final visible = state.settled
+              ? !showsIncoming
+              : (morphing ||
+                  widget.buds ||
+                  (fadesWithGroup ? phase > 0.0 : q < 1.0));
           if (visible) {
             children.add(clusterChild(
               slot: i,
               isFrom: true,
-              opacity: state.settled ? 1.0 : (1.0 - q),
+              opacity: state.settled
+                  ? 1.0
+                  : fadesWithGroup
+                      ? phase
+                      : (1.0 - q),
               blurSigma: outSigma,
               item: fromItem,
               child: _ClusterItem(
                 item: fromItem,
                 enabled: false,
-                slotWidth: fromGroup.slotWidth,
-                tintColor: fromItem.tintColor,
+                crossExtent: fromGroup.crossExtent,
+                slotExtent: fromGroup.slotExtent,
+                axis: fromGroup.axis,
               ),
             ));
           }
@@ -1588,8 +2864,9 @@ class _PinnedGroupState extends State<_PinnedGroup> {
             child: _ClusterItem(
               item: fromItem,
               enabled: false,
-              slotWidth: fromGroup.slotWidth,
-              tintColor: fromItem.tintColor,
+              crossExtent: fromGroup.crossExtent,
+              slotExtent: fromGroup.slotExtent,
+              axis: fromGroup.axis,
             ),
           ));
         }
@@ -1599,21 +2876,53 @@ class _PinnedGroupState extends State<_PinnedGroup> {
         if (fromItem == null) {
           // Entering item: smoothly fade in with q across the transition window.
           // While transition is in-flight, keep mounted in morphing groups so natural width is preserved.
-          final visible = state.settled ? showsIncoming : (morphing || q > 0.0);
+          // A bud is the same: its partner makes room for it from the start.
+          final visible = state.settled
+              ? showsIncoming
+              : (morphing ||
+                  widget.buds ||
+                  (fadesWithGroup ? phase > 0.0 : q > 0.0));
           if (visible) {
             children.add(clusterChild(
               slot: i,
               isFrom: false,
-              opacity: state.settled ? 1.0 : q,
+              opacity: state.settled
+                  ? 1.0
+                  : fadesWithGroup
+                      ? phase
+                      : q,
               blurSigma: inSigma,
               item: toItem,
               child: _ClusterItem(
                 item: toItem,
                 enabled: state.settled,
-                slotWidth: toGroup.slotWidth,
-                tintColor: toItem.tintColor,
+                crossExtent: toGroup.crossExtent,
+                slotExtent: toGroup.slotExtent,
+                axis: toGroup.axis,
                 onMenuTap: identical(toItem, menuItem) ? _menu.open : null,
                 onSheetTap: _presentSheet,
+                onLongPressStart: canOpenBackHistory && toItem.id == _backItemId
+                    ? (details) => _handleBackHistoryLongPressStart(
+                          state,
+                          backHistoryItems,
+                          details,
+                        )
+                    : null,
+                onLongPressMoveUpdate:
+                    canOpenBackHistory && toItem.id == _backItemId
+                        ? _handleBackHistoryLongPressMove
+                        : null,
+                onLongPressEnd: canOpenBackHistory && toItem.id == _backItemId
+                    ? _handleBackHistoryLongPressEnd
+                    : null,
+                onLongPressCancel:
+                    canOpenBackHistory && toItem.id == _backItemId
+                        ? _handleBackHistoryLongPressCancel
+                        : null,
+                onAccessibilityLongPress:
+                    canOpenBackHistory && toItem.id == _backItemId
+                        ? () => _openBackHistoryMenu(backHistoryItems)
+                        : null,
               ),
             ));
           }
@@ -1627,15 +2936,43 @@ class _PinnedGroupState extends State<_PinnedGroup> {
                 : crossFades
                     ? (state.settled ? 1.0 : q)
                     : 1.0,
-            blurSigma: crossFades ? inSigma : 0.0,
+            // Reshaping, the item blurs on the way into the morph and
+            // sharpens on the way out, as the shell's do natively.
+            blurSigma: crossFades
+                ? inSigma
+                : widget.reshapes
+                    ? math.min(outSigma, inSigma)
+                    : 0.0,
             item: toItem,
             child: _ClusterItem(
               item: toItem,
               enabled: state.settled,
-              slotWidth: toGroup.slotWidth,
-              tintColor: toItem.tintColor,
+              crossExtent: toGroup.crossExtent,
+              slotExtent: toGroup.slotExtent,
+              axis: toGroup.axis,
               onMenuTap: identical(toItem, menuItem) ? _menu.open : null,
               onSheetTap: _presentSheet,
+              onLongPressStart: canOpenBackHistory && toItem.id == _backItemId
+                  ? (details) => _handleBackHistoryLongPressStart(
+                        state,
+                        backHistoryItems,
+                        details,
+                      )
+                  : null,
+              onLongPressMoveUpdate:
+                  canOpenBackHistory && toItem.id == _backItemId
+                      ? _handleBackHistoryLongPressMove
+                      : null,
+              onLongPressEnd: canOpenBackHistory && toItem.id == _backItemId
+                  ? _handleBackHistoryLongPressEnd
+                  : null,
+              onLongPressCancel: canOpenBackHistory && toItem.id == _backItemId
+                  ? _handleBackHistoryLongPressCancel
+                  : null,
+              onAccessibilityLongPress:
+                  canOpenBackHistory && toItem.id == _backItemId
+                      ? () => _openBackHistoryMenu(backHistoryItems)
+                      : null,
             ),
           ));
         }
@@ -1649,8 +2986,10 @@ class _PinnedGroupState extends State<_PinnedGroup> {
       widthT: widthT,
       positionT: clampedT,
       morphScale: morphScale,
-      height: lerpDouble(fromGroup.height, toGroup.height, clampedT)!,
+      crossExtent:
+          lerpDouble(fromGroup.crossExtent, toGroup.crossExtent, clampedT)!,
       anchoredAtStart: widget.anchoredAtStart,
+      axis: toGroup.axis,
       children: children,
     );
 
@@ -1666,8 +3005,12 @@ class _PinnedGroupState extends State<_PinnedGroup> {
     // shell is anchored top-edge at its bar corner, and natively the swell
     // moves both edges outward, so half of any growth is walked back.
     final f = morphScale <= 0.01 ? 0.0 : (1.0 - 1.0 / morphScale) / 2.0;
+    // The strip centres each group across its column, so there only the
+    // main axis needs walking back.
+    final vertical = toGroup.axis == Axis.vertical;
     return GlassMaterializeEffect(
       progress: phase,
+      plain: state.crossFade,
       // The window this group traverses is the incoming one exactly when it is
       // the incoming route that has it; the profile follows from the same
       // fact, so a pop reverses both together.
@@ -1675,11 +3018,16 @@ class _PinnedGroupState extends State<_PinnedGroup> {
           ? GlassMaterializeProfile.entrance
           : GlassMaterializeProfile.exit,
       // It swells from the bar edge its cluster is pinned to.
-      alignment:
-          widget.anchoredAtStart ? Alignment.centerLeft : Alignment.centerRight,
+      alignment: vertical
+          ? Alignment.topCenter
+          : widget.anchoredAtStart
+              ? Alignment.centerLeft
+              : Alignment.centerRight,
       scaleFrom: GlassNavPinnedMetrics.materializeScaleFrom,
       child: FractionalTranslation(
-        translation: Offset(widget.anchoredAtStart ? -f : f, -f),
+        translation: vertical
+            ? Offset(0, -f)
+            : Offset(widget.anchoredAtStart ? -f : f, -f),
         // The sheet morphs the whole shell, as the menu does — see
         // [GlassBarItem.sheet] — so the trigger wraps the shell and not the
         // tapped item's slot.
@@ -1688,13 +3036,18 @@ class _PinnedGroupState extends State<_PinnedGroup> {
             _anchor = anchor;
             return GlassMenu(
               controller: _menu,
-              items: menuItem?.menuItems ?? const <Widget>[],
+              items: effectiveMenuItems,
               menuAlignment: menuItem?.menuAlignment,
               // The fallback is never read: with no menu item there is no
               // trigger to open one. It matches GlassMenu's own default.
-              menuWidth: menuItem?.menuWidth ?? 200,
+              menuWidth: menuItem?.menuWidth ??
+                  (isBackGroup ? _kBackHistoryMenuWidth : 200),
               menuHeight: menuItem?.menuHeight,
+              settings: menuItem?.menuSettings,
+              autoAdjustToScreen: true,
               platformViewBackdrop: platformViewBackdrop,
+              useRootOverlay: menuItem?.useRootOverlay ?? false,
+              menuSemanticLabel: isBackGroup ? 'Navigation history' : null,
               triggerBuilder: (context, _) => toGroup.glass
                   ? _buildShell(
                       cluster: cluster,
@@ -1703,15 +3056,23 @@ class _PinnedGroupState extends State<_PinnedGroup> {
                         toGroup.stretch,
                         clampedT,
                       )!,
+                      borderRadius: lerpDouble(
+                        fromGroup.borderRadius,
+                        toGroup.borderRadius,
+                        clampedT,
+                      )!,
                       morphScale: morphScale,
                       platformViewBackdrop: platformViewBackdrop,
-                      // Forward tintColor from a single-item separate group.
-                      // Multi-item shared groups never have tintColor
-                      // (asserted in groupGlassNavBarItems), so items.first is
-                      // always the only item.
-                      tintColor: toGroup.items.length == 1
-                          ? toGroup.items.first.tintColor
-                          : null,
+                      interactive: toGroup.items.any((item) => item.enabled),
+                      settings: resolveMorphingBarGroupSettings(
+                        context,
+                        fromGlass: fromGroup.glass,
+                        fromItems: fromGroup.items,
+                        toGlass: toGroup.glass,
+                        toItems: toGroup.items,
+                        t: clampedT,
+                        settled: state.settled,
+                      ),
                     )
                   : cluster,
             );
@@ -1733,32 +3094,34 @@ class _PinnedGroupState extends State<_PinnedGroup> {
   Widget _buildShell({
     required Widget cluster,
     required double stretch,
+    required double borderRadius,
     required double morphScale,
     required bool platformViewBackdrop,
-    Color? tintColor,
+    required bool interactive,
+    LiquidGlassSettings? settings,
   }) {
-    // Build LiquidGlassSettings only when a tint is requested.
-    // GlassBodyMode.clear performs direct alpha-composite tinting, preserving
-    // the exact design-token hex value while retaining specular and Fresnel
-    // rim physics — matching iOS 26's Metal path for coloured bar buttons.
-    final settings = tintColor != null
-        ? LiquidGlassSettings(
-            glassColor: tintColor, bodyMode: GlassBodyMode.clear)
-        : null;
     return GlassButton.custom(
       onTap: () {},
       platformViewBackdrop: platformViewBackdrop,
       // The radius scales with the gel so the shape stays a true scaled
       // capsule rather than squaring off as it inflates.
       shape: LiquidRoundedRectangle(
-        borderRadius: GlassNavPinnedMetrics.capsuleRadius * morphScale,
+        borderRadius: borderRadius * morphScale,
       ),
       // Sized by the measured cluster, exactly as GlassButtonGroup.icons
       // sizes to its content.
       width: null,
       height: null,
-      stretch: stretch,
-      useOwnLayer: true,
+      // When every item in the capsule is disabled, suppress press lift,
+      // stretch, and glow while keeping the neutral glass shell at full
+      // clarity (never wrapping the glass in an ancestor Opacity).
+      interactionScale: interactive ? null : 1.0,
+      stretch: interactive ? stretch : 0.0,
+      glowRadius: interactive ? null : 0.0,
+      glowOpacity: interactive ? null : 0.0,
+      ambientBaseLight: interactive ? null : 0.0,
+      pressLightColor: interactive ? null : const Color(0x00000000),
+      useOwnLayer: !widget.grouped,
       canRequestFocus: false,
       excludeFromSemantics: true,
       settings: settings,
@@ -1799,29 +3162,38 @@ class _OwnGlassDissolve extends StatelessWidget {
 
 /// One item's content inside the cluster.
 ///
-/// Icons are padded to the standard slot width; custom content is measured at
-/// whatever width it wants, which is what lets it sit in the bar at all.
+/// Icons are padded to the standard slot width; text items size to their
+/// styled label with horizontal pill padding and a minimum width equal to the
+/// shell's cross extent; custom content is measured at whatever width it wants.
 class _ClusterItem extends StatelessWidget {
   const _ClusterItem({
     required this.item,
     required this.enabled,
-    required this.slotWidth,
-    this.tintColor,
+    required this.crossExtent,
+    required this.slotExtent,
+    this.axis = Axis.horizontal,
     this.onMenuTap,
     this.onSheetTap,
+    this.onLongPressStart,
+    this.onLongPressMoveUpdate,
+    this.onLongPressEnd,
+    this.onLongPressCancel,
+    this.onAccessibilityLongPress,
   });
 
   final GlassBarActionItem item;
   final bool enabled;
 
-  /// Tint colour forwarded from [GlassBarActionItem.tintColor].
-  ///
-  /// When non-null, the icon/label foreground is set to high-contrast white
-  /// or black so content remains readable over the coloured glass capsule.
-  final Color? tintColor;
+  /// Cross-axis thickness of the group shell (capsule height in a horizontal
+  /// bar, strip width in a vertical strip).
+  final double crossExtent;
 
-  /// Width an icon is padded to, matching the height of the group it sits in.
-  final double slotWidth;
+  /// Length an icon is padded to along the bar, matching the group it sits
+  /// in.
+  final double slotExtent;
+
+  /// The direction the group runs in.
+  final Axis axis;
 
   /// Opens the capsule's pull-down.
   ///
@@ -1834,46 +3206,51 @@ class _ClusterItem extends StatelessWidget {
   /// in. Supplied on the same terms as [onMenuTap].
   final void Function(GlassBarSheetItem item)? onSheetTap;
 
+  /// Starts a `600 ms` hold gesture (used by the back-button history menu).
+  final GestureLongPressStartCallback? onLongPressStart;
+
+  /// Tracks finger motion after [onLongPressStart] for continuous
+  /// slide-to-select.
+  final GestureLongPressMoveUpdateCallback? onLongPressMoveUpdate;
+
+  /// Ends a continuous slide-to-select gesture.
+  final GestureLongPressEndCallback? onLongPressEnd;
+
+  /// Cancels an in-progress slide-to-select gesture.
+  final GestureLongPressCancelCallback? onLongPressCancel;
+
+  /// Opens the back-button history menu via assistive technology long-press.
+  final VoidCallback? onAccessibilityLongPress;
+
   @override
   Widget build(BuildContext context) {
-    // Promoted to a local so the switch below and the sheet branch further
-    // down can both narrow it.
+    // Promoted to a local so the sheet branch below can narrow it.
     final item = this.item;
     final interactive = enabled && item.enabled;
 
-    Widget content = switch (item) {
-      GlassBarIconItem(:final icon) => SizedBox(
-          width: slotWidth,
-          child: Center(child: icon),
-        ),
-      GlassBarMenuItem(:final icon) => SizedBox(
-          width: slotWidth,
-          child: Center(child: icon),
-        ),
-      GlassBarSheetItem(:final icon) => SizedBox(
-          width: slotWidth,
-          child: Center(child: icon),
-        ),
-      GlassBarCustomItem(:final child) => child,
-    };
-
-    content = IconTheme.merge(
-      data: IconThemeData(
-        size: GlassNavPinnedMetrics.iconSize,
-        // When a tint colour is active, flip the foreground to high-contrast
-        // white or black so it remains readable over the coloured capsule.
-        // Falls back to the standard CupertinoColors.label when untinted.
-        color: tintColor != null
-            ? (tintColor!.computeLuminance() > 0.35
-                ? const Color(0xFF000000)
-                : const Color(0xFFFFFFFF))
-            : CupertinoColors.label.resolveFrom(context),
-      ),
-      child: content,
+    Widget content = buildBarItemSlotContent(
+      context,
+      item: item,
+      crossExtent: crossExtent,
+      slotExtent: slotExtent,
+      iconSize: GlassNavPinnedMetrics.iconSize,
+      axis: axis,
+      imposeCrossExtent: false,
     );
 
     if (!item.enabled) {
       content = Opacity(opacity: 0.5, child: content);
+    }
+
+    if (!item.hasTap && onMenuTap == null) {
+      if (item.label != null && item.label!.isNotEmpty) {
+        return Semantics(
+          container: true,
+          label: item.label,
+          child: ExcludeSemantics(child: content),
+        );
+      }
+      return Semantics(explicitChildNodes: true, child: content);
     }
 
     // A sheet item morphs the whole shell, so the group presents it.
@@ -1881,14 +3258,57 @@ class _ClusterItem extends StatelessWidget {
     final onTap = item is GlassBarSheetItem
         ? () => present == null ? item.onPresent(null) : present(item)
         : (onMenuTap ?? item.onTap);
+    final hasLabel = item.label != null && item.label!.isNotEmpty;
+
+    if (onLongPressStart != null) {
+      return Semantics(
+        button: true,
+        enabled: item.enabled ? null : false,
+        label: hasLabel ? item.label : null,
+        onTap: interactive ? onTap : null,
+        onLongPress: interactive ? onAccessibilityLongPress : null,
+        child: RawGestureDetector(
+          behavior: HitTestBehavior.opaque,
+          excludeFromSemantics: true,
+          gestures: interactive
+              ? <Type, GestureRecognizerFactory>{
+                  TapGestureRecognizer: GestureRecognizerFactoryWithHandlers<
+                      TapGestureRecognizer>(
+                    () => TapGestureRecognizer(debugOwner: this),
+                    (TapGestureRecognizer instance) {
+                      instance.onTap = onTap;
+                    },
+                  ),
+                  LongPressGestureRecognizer:
+                      GestureRecognizerFactoryWithHandlers<
+                          LongPressGestureRecognizer>(
+                    () => LongPressGestureRecognizer(
+                      duration: _kBackHistoryHoldDuration,
+                      debugOwner: this,
+                    ),
+                    (LongPressGestureRecognizer instance) {
+                      instance
+                        ..onLongPressStart = onLongPressStart
+                        ..onLongPressMoveUpdate = onLongPressMoveUpdate
+                        ..onLongPressEnd = onLongPressEnd
+                        ..onLongPressCancel = onLongPressCancel;
+                    },
+                  ),
+                }
+              : const <Type, GestureRecognizerFactory>{},
+          child: hasLabel ? ExcludeSemantics(child: content) : content,
+        ),
+      );
+    }
 
     return Semantics(
       button: true,
-      label: item.label,
+      enabled: item.enabled ? null : false,
+      label: hasLabel ? item.label : null,
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: interactive ? onTap : null,
-        child: content,
+        child: hasLabel ? ExcludeSemantics(child: content) : content,
       ),
     );
   }

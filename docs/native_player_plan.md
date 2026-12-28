@@ -5309,3 +5309,107 @@ bash scripts/build_ohos_local.sh
 4. Phase 1 是否必须同时包含调试面板（建议至少包含 Surface/vo/HDR 关键行）。
 
 以上开放项不阻塞 Phase 0；开工时确认即可。
+
+---
+
+### Phase 766：iOS / Erika 全量补齐（erika_flutter 0.2.1 → 0.3.9）
+
+**目标**：iOS 保持 Erika 单引擎（已拍板不换 MPV），把「引擎有能力但 HIMI 未接」的缺口全量补齐。
+
+**阶段 0 升级**：vendored `third_party/erika_flutter` 同步 0.3.9（上游 AimesSoft/liberika）。
+重打两处本地补丁（pubspec 裁 linux/ohos、android gradle 不打包 libc++_shared）；上游已原生修复
+AimesSoft/Erika→liberika 下载地址，URL 补丁退役。`native_artifacts.properties` 换 0.3.9 SHA。
+守卫测试：`test/services/erika_vendor_patch_guard_test.dart`。
+
+**阶段 1 字幕三件套**：`NipaErikaAdapter.setProperty` 接 `subtitle.scale`/`subtitle.margin.y`/
+`subtitle.delay`（纯映射 `erika_subtitle_mapping.dart`）；延迟改走 0.3.9 引擎级
+`setSubtitleDelay`，并修掉 `_maybeApplySubtitleDelay` 在 MPV/MDK 遗留的「原生属性 + 重写轨」
+双重偏移（`PlayerScreen.subtitleDelayViaFileRewrite` 收口）；位图字幕档只禁大小/位置、保留延迟行
+（`SubtitleStylePanel.styleEnabled`）；`registerSubtitleMemoryFont` 接 `assets/subfont.ttf`。
+测试：`test/player_core/erika_subtitle_*_test.dart`、`test/screens/subtitle_style_panel_test.dart`。
+
+**阶段 2 状态与兜底**：`ErikaEventKind.ended` 事件驱动自动切集（关闭位置猜测兜底）；抽出
+`DebugMetricsSource` 接口（`debug_metrics_source.dart`）解耦 `DebugMetricsCollector`，新增
+`ErikaDebugSource` 让 iOS 首次出调试面板（Metal/EDR/PQ 输出实况）；`render_backend.dart` 加
+Metal 后端（DV 支持）；解码胶囊确认恒 MPV-only。测试：`test/services/erika_debug_source_test.dart`。
+
+**阶段 3 系统媒体集成**：`setMediaMetadata` + `setSystemMediaNavigation`（`ErikaSystemMediaCapable`
++ `himi.ErikaSystemMediaPlayer`），锁屏/控制中心显示片名/剧名/季集/封面、上/下集按钮经
+`erika.systemMediaNavigation` 事件闭环；`allowBackgroundPlayback` 设置项（默认 true，
+`erikaBackgroundPlayback`）。测试：`test/services/erika_system_media_test.dart`。
+
+**阶段 4 iOS 体验优化**：画质增强 → Erika 原生超分（`resolveErikaUpscaler`：Anime4K CNN /
+ArtCNN / MetalFX / VSR / FSR1，R8F64 桌面专用已规避）；续播 `open(startPosition:)`（false
+回退 seek）；章节（`chapters()`）+ 当前台词（`subtitleText()`）进诊断快照（与「剧集选集」
+语义分离）。测试：`test/services/erika_upscaler_test.dart`。
+
+**注意**：Erika 仅 iOS（694 起 Android TV 已移除），本阶段改动只作用于 iOS 播放栈。
+
+### Phase 767（待办）：iOS 倍速「电流声」= 上游 0.3.9 未在 iOS 走 tempo 阶段
+
+**现象**：iOS（Erika 单引擎）倍速播放（rate≠1）时，音频有类似电流/点击的杂音；与片源无关，是 iOS 路径结构性问题。
+
+**根因（上游 bug，已定位）**：
+
+- 0.3.9 的 iOS AudioQueue 输出 `crates/erika/src/apple.rs`：`push()` 直接
+  `buffer.push_frame(frame)`，`set_playback_rate` 仅 `buffer.set_playback_rate(rate)`
+  （ring buffer 层简单变速），**没有时间伸缩（SoundTouch tempo）阶段** → 倍速时
+  PCM 不连续/被简单重采样 → 电流声。
+- 上游修复 `173b002 fix(audio): eliminate clicks and underruns during playback-rate
+  changes`（2026-12-18，作者 MCDFSteve，**main 上、未发版**）：
+  - iOS 引入 `AudioTempoStage`（SoundTouch），`push` 前 `tempo.process(frame)` →
+    `push_prepared_frame`；
+  - `set_playback_rate` 同步 tempo + buffer；新增 `can_accept_audio_frame` 背压；
+  - 同改 `crates/erika/src/audio.rs`(+507/-49)、`playback.rs`、
+    android/linux/ohos/windows。
+- ⚠️ PR #306/#308 **仅 web 后端**（`media.wasm` 内编 SoundTouch），**不改 iOS**；
+  PR 正文明确 `macOS/iOS/Windows/Android/OpenHarmony: untouched`，勿误判为已修。
+
+**处理决定**：等上游发 **v0.3.10**（含 173b002 的预编译 artifact）再升级 vendored，
+不自建源码构建（源码构建需 macOS + `xtask deps build --all` 编 ffmpeg/dav1d/libass…，
+首编 0.5–2h，成本高且需验 ABI）。
+
+**升级 SOP（v0.3.10 发布后执行）**：
+
+1. 重新 vendored 上游 `erika_flutter` 0.3.10 到 `third_party/erika_flutter`
+2. 重打两处本地补丁（`pubspec.yaml` 裁 linux/ohos 平台、android gradle 不打包
+   `libc++_shared`；见 `erika_vendor_patch_guard_test`）
+3. `third_party/erika_flutter/native_artifacts.properties`：
+   `ERIKA_NATIVE_VERSION=0.3.10` + 更新各平台 SHA（尤其 `ERIKA_IOS_SHA256`）
+4. 跑 `test/services/erika_vendor_patch_guard_test.dart` + 全量回归
+5. 真机验证：iPhone 分别 1.25x / 1.5x / 2x 听电流声是否消失
+
+**跟踪**：盯 https://github.com/AimesSoft/liberika/releases（现最新 v0.3.9，等 v0.3.10）。
+
+### Phase 817：安装包瘦身（每端只装自己的引擎）
+
+**动机**：安卓/TV APK 过大。根因是 pubspec 全局依赖 ⇒ 每个平台都打包了「别的引擎」的原生库。
+
+**实测**：
+
+- 旧安卓 arm64 包：`liberika_capi.so` 37MB（Erika，**安卓从不用**）、`libmdk+libfvp` ~3.3MB（TV 引擎）、`libbarhopper_v3` 4.9MB（MLKit 扫码）；其余为 MPV/ffmpeg、flutter、agora 等必需项。
+- 旧 iOS ipa（未压缩解出 124MB）：`mdk.framework` 7.8MB + `fvp.framework` 220KB **完全无用**（iOS 只有 Erika），`erika_flutter.framework` 36MB 必需 → 裁 fvp ios 可省 ~8MB。
+
+**做法**：
+- `third_party/erika_flutter/pubspec.yaml` plugin.platforms 移除 **android / windows**（安卓、Windows 都不创建 Erika）→ 安卓不再打 `liberika_capi.so`（37MB/包），Windows 不再打 `erika_capi.dll`。
+- `third_party/fvp/pubspec.yaml` plugin.platforms 移除 **ios**（iOS 只用 Erika）→ ipa 不再打 mdk-sdk；**android 保留**（TV 双引擎）。
+- `lib/main.dart`：新增 `Platform.isIOS` 分支跳过 fvp/mdk 初始化（裁 fvp ios 后不能再 `fvp.registerWith`）。
+- `android/app/build.gradle`：`androidComponents.onVariants` 按 flavor 排除 jniLibs——phone 排除 `libfvp.so`/`libmdk.so`；tv 排除 `libbarhopper_v3.so`（TV「加入房间」弹窗被 `ExcludeFocus` 屏蔽 D-pad，点不到扫码，安全）。
+- `release.yml`：artifact 由一个大 `android-apk`（227MB）拆成 `android-phone` / `android-tv`；产物矩阵校验新增「瘦身断言」（phone 不得含 erika/fvp/mdk，tv 不得含 erika/barhopper），瘦身失效直接 CI 红。
+
+**守卫**：`test/services/erika_vendor_patch_guard_test.dart` 增加 android/windows 裁剪断言 + fvp ios 裁剪断言。
+
+**未做（留待验证 Windows 真机后）**：Windows 仍打包 fvp/mdk（Windows 只用 MPV，但 `fvp.registerWith` 目前仍在 Windows 调用，未验证运行时前不动）；如需再瘦，gate 后可移除 fvp windows 平台。
+
+**验证**：出测试包，安卓手机 + TV 真机确认启动/播放/房间/扫码正常。
+
+**817b 白屏事故与止血（重要）**：首版瘦身把手机包的 `libfvp.so`/`libmdk.so` 也删了，
+安卓手机**启动白屏**——`lib/main.dart` 顶层（**不在 try 内**）会调
+`fvp.registerWith` + `mdk.setLogHandler`，库被删后抛 `UnsatisfiedLinkError`
+→ `main()` 中断 → `runApp` 未执行。`FvpPlugin` 静态块的 `catch
+(UnsatisfiedLinkError)` 只能保护 C 侧 loadLibrary，护不住 Dart 直接调原生 API。
+止血（方案 B）：CI 瘦身步**手机包不再删 fvp/mdk**（保留 erika 37MB 瘦身，安全），
+仅 TV 包删扫码库。手机包体积 +约 3MB。
+后续（方案 A，待评估）：`main.dart` 用 `kPhoneEdition` 门控手机跳过
+`fvp.registerWith`/`mdk.setLogHandler`（仅留 `MediaKit.ensureInitialized`），
+再恢复手机删 fvp/mdk。

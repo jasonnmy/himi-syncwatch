@@ -38,6 +38,11 @@ uniform float uFresnelStrength;
 // 34: uBodyMode — 0.0 = adaptive (default, iOS 26 Glass.regular), 1.0 = clear (iOS 26 Glass.clear).
 // In clear mode, luminance normalization is bypassed for direct alpha compositing.
 uniform float uBodyMode;
+// 35..38: uRimConfig — (rimShade, rimLight, rimShadeEnds, visibility)
+uniform vec4 uRimConfig;
+// 39..42: uFace — CoreAnimation glassFace tone transform:
+//   x: faceBlack, y: faceWhite (y <= x disables), z: faceMaxLuma, w: faceFillAlpha
+uniform vec4 uFace;
 
 uniform sampler2D uBackground; // The captured background texture
 // Slot 22 (uData5.z): specular sharpness level — passed as float 0.0/1.0/2.0, cast to int.
@@ -100,6 +105,9 @@ const float kThicknessRimBoost    = 0.15;  // Rim opacity boost per unit thickne
 const vec3 LUMA_WEIGHTS = vec3(0.2126, 0.7152, 0.0722);
 
 vec3 applyGlassColorLW(vec3 liquidColor, vec4 glassColor) {
+    if (glassColor.a <= 0.001) {
+        return liquidColor;
+    }
     float backdropLuminance = dot(liquidColor, LUMA_WEIGHTS);
     float glassLuminance    = dot(glassColor.rgb, LUMA_WEIGHTS);
 
@@ -130,6 +138,9 @@ vec3 applyGlassColorLW(vec3 liquidColor, vec4 glassColor) {
 float meniscusAbsorption(
     float distFromEdge, float zone, vec2 surfNormal,
     vec2 lightDir, float strength) {
+    if (strength <= 0.001 || distFromEdge >= zone) {
+        return 1.0;
+    }
     // [1] Hemisphere lens profile: r_norm maps edge→interior to 0→1.
     float r_norm = clamp(distFromEdge / zone, 0.0, 1.0);
     float lensTh = sqrt(max(0.0, 1.0 - r_norm * r_norm));
@@ -164,6 +175,18 @@ void main() {
   float uBackdropLuma       = uData5.w; // VQ4: 0.15=dark platform, 0.85=light platform
   vec2 uBackgroundOrigin    = uData7.xy;
   vec2 uBackgroundSize      = uData7.zw;
+  float uRimShade           = uRimConfig.x;
+  float uRimLight           = uRimConfig.y;
+  float uRimShadeEnds       = uRimConfig.z;
+  float uVisibility         = clamp(uRimConfig.w, 0.0, 1.0);
+  bool hasNativeRim         = (uRimShade > 0.001) || (uRimLight > 0.001);
+  // AdaptiveGlass._withoutNativeMaterial folds +0.5*rimLight into lightIntensity
+  // as a no-shader stand-in. Recover the true directional lightIntensity when
+  // this shader renders uRimLight natively so ios26Light/ios27Light don't get a
+  // harsh n=16 specular spike while ios26Dark retains its 0.22 directional term.
+  float effectiveLightIntensity = (uRimLight > 0.001)
+      ? max(0.0, uLightIntensity - 0.5 * uRimLight)
+      : uLightIntensity;
 
   // ---- STAGE 0: COORDINATE SYNC ----
   vec2 pixelCoord = FlutterFragCoord().xy;
@@ -201,12 +224,20 @@ void main() {
   float maxQLen = length(maxQ);
   float dist = maxQLen + min(max(q.x, q.y), 0.0) - r;
   float smoothing = 1.0 / uScale.x;
-  float mask = 1.0 - smoothstep(-smoothing, smoothing, dist);
+  // Under the light iOS 27 outline (rimShade) the edge ramps over one physical
+  // pixel instead of two, as on the Premium path: the widget's clip already
+  // anti-aliases the silhouette, and the wider ramp let the backdrop through
+  // the outline's own pixels (a third of the outermost, a sixth of the next).
+  bool lightRim = uRimShade > 0.001 && uBackdropLuma >= 0.5;
+  float edgeAA = lightRim ? 0.5 * smoothing : smoothing;
+  float mask = 1.0 - smoothstep(-edgeAA, edgeAA, dist);
 
-  if (mask <= 0.0) {
+  // Skip shading outside the shape or when fully dematerialized without an
+  // early return (multiple returns in main() alongside samplers can fail
+  // Windows HLSL/FXC; flutter#190809).
+  if (mask <= 0.0 || uVisibility <= 0.0) {
     fragColor = vec4(0.0);
-    return;
-  }
+  } else {
 
   // ---- STAGE 2: SURFACE NORMALS ----
   // Since gradient is analytically derived from maximum positive divergence,
@@ -225,9 +256,10 @@ void main() {
   float normalZ = sqrt(max(0.0, 1.0 - dot(surfaceNormal, surfaceNormal)));
 
   // ---- STAGE 3: HAIRLINE MASK ----
+  float distFromEdge = abs(dist);
   float effectiveBorder = kBorderThickness + uIndicatorWeight * 0.2;
   float effectiveSmoothing = smoothing * (1.0 + uIndicatorWeight * 0.2);
-  float borderMask = 1.0 - smoothstep(0.0, effectiveSmoothing, abs(dist) - effectiveBorder);
+  float borderMask = 1.0 - smoothstep(0.0, effectiveSmoothing, distFromEdge - effectiveBorder);
 
   // ---- STAGE 3.5: SYNTHETIC DENSITY PHYSICS ----
   // Performance Optimization: When a parent container provides blur (Batch-Blur O(1) optimization),
@@ -283,86 +315,143 @@ void main() {
   // or 0.0. We avoid length(), division, and normalize() entirely.
   // length(surfaceNormal + tangent*0.2) = sqrt(1.0 + 0.04) = 1.0198039
   // 1.0 / 1.0198039 = 0.9805806
-  vec2 anisoN = isEdge 
-      ? (surfaceNormal + vec2(-surfaceNormal.y, surfaceNormal.x) * 0.2) * 0.9805806
-      : vec2(0.0);
-
-  float lightCatch = max(dot(anisoN, uLightDirection), 0.0);
-  float kickCatch  = max(dot(anisoN, -uLightDirection), 0.0);
-
-  float keySpecular;
-  float kickSpecular;
-  if (specLevel == 0) {
-    // soft: n=8 — 3 multiplies
-    float lc2 = lightCatch * lightCatch;
-    float lc4 = lc2 * lc2;
-    keySpecular = lc4 * lc4;
-    float kc2 = kickCatch * kickCatch;
-    float kc4 = kc2 * kc2;
-    kickSpecular = kc4 * kc4;
-  } else if (specLevel == 1) {
-    // medium: n=16 — 4 multiplies (iOS 26 default)
-    float lc2 = lightCatch * lightCatch;
-    float lc4 = lc2 * lc2;
-    float lc8 = lc4 * lc4;
-    keySpecular = lc8 * lc8;
-    float kc2 = kickCatch * kickCatch;
-    float kc4 = kc2 * kc2;
-    float kc8 = kc4 * kc4;
-    kickSpecular = kc8 * kc8;
-  } else {
-    // sharp: n=32 — 5 multiplies
-    float lc2 = lightCatch * lightCatch;
-    float lc4 = lc2 * lc2;
-    float lc8 = lc4 * lc4;
-    float lc16 = lc8 * lc8;
-    keySpecular = lc16 * lc16;
-    float kc2 = kickCatch * kickCatch;
-    float kc4 = kc2 * kc2;
-    float kc8 = kc4 * kc4;
-    float kc16 = kc8 * kc8;
-    kickSpecular = kc16 * kc16;
-  }
-  keySpecular  *= uLightIntensity * densitySpecularBoost;
-  kickSpecular *= uLightIntensity * kKickIntensity * densitySpecularBoost;
-  // ---- STAGE 5: GLASS ALPHA ----
-  // glassColor.a IS the opacity. 
   float glassAlpha = clamp(uGlassColor.a, 0.0, 1.0);
-
-  // ---- STAGE 6: RIM & BEVEL LAYER ----
   float thicknessOffset = (uThickness - kThicknessReference) / kThicknessReference;
-  float totalSpecular = keySpecular + kickSpecular;
-  float rimBaseWithIntensity = max(kMinRimVisibility, kRimBaseOpacity * uLightIntensity * kRimIntensityScale);
-  float rimBrightness = rimBaseWithIntensity + thicknessOffset * 0.10 + (densityFactor * 0.05);
-  vec3 rimColorBase = vec3(1.0) * (rimBrightness + totalSpecular * kRimSpecularMix);
-
-  // Directional light influence for a subtle lit-side bonus.
-  float normalDotLight = max(0.0, dot(surfaceNormal, uLightDirection));
-  float normalDotOpposite = max(0.0, dot(surfaceNormal, -uLightDirection));
-  float directionalInfluence = normalDotLight + normalDotOpposite * 0.8;
-  directionalInfluence *= directionalInfluence; // squared for tighter highlight
-
-  // Constant base rim (structural edge) + small directional bonus.
-  // iOS 26 uses near-invisible rims in light mode — the glass edge is
-  // defined by subtle refraction and shadow, not by an opaque border.
-  //
-  // smoothstep(0.3, 0.5, luma) creates a sharp binary-like transition:
-  //   dark  (luma=0.15) → smoothstep=0.0 → rimFade=1.0  (FULL rim, untouched)
-  //   light (luma=0.85) → smoothstep=1.0 → rimFade=0.08 (near-invisible rim)
-  // Dark mode is completely unaffected.
+  float totalSpecular = 0.0;
   float rimFade = 1.0 - smoothstep(0.3, 0.5, uBackdropLuma) * 0.92;
-  float rimAlphaBase = kRimAlphaBase * rimFade + 0.15 * directionalInfluence * uLightIntensity;
-  rimAlphaBase *= uRefractiveIndex;
-  rimAlphaBase += totalSpecular * kRimAlphaSpecular * rimFade;
-  rimAlphaBase *= (1.0 + thicknessOffset * kThicknessRimBoost) * (1.0 + densityFactor * 0.1);
-  rimAlphaBase *= borderMask;
-  rimAlphaBase = clamp(rimAlphaBase, 0.0, 1.0);
+  vec3 rimColorBase = vec3(0.0);
+  float rimAlphaBase = 0.0;
+  if (isEdge || borderMask > 0.001) {
+    vec2 anisoN = isEdge
+        ? (surfaceNormal + vec2(-surfaceNormal.y, surfaceNormal.x) * 0.2) * 0.9805806
+        : vec2(0.0);
 
-  // ---- STAGE 7: EXTRAS (fresnel) ----
+    float lightCatch = max(dot(anisoN, uLightDirection), 0.0);
+    float kickCatch  = max(dot(anisoN, -uLightDirection), 0.0);
+
+    float keySpecular;
+    float kickSpecular;
+    if (specLevel == 0) {
+      // soft: n=8 — 3 multiplies
+      float lc2 = lightCatch * lightCatch;
+      float lc4 = lc2 * lc2;
+      keySpecular = lc4 * lc4;
+      float kc2 = kickCatch * kickCatch;
+      float kc4 = kc2 * kc2;
+      kickSpecular = kc4 * kc4;
+    } else if (specLevel == 1) {
+      // medium: n=16 — 4 multiplies (iOS 26 default)
+      float lc2 = lightCatch * lightCatch;
+      float lc4 = lc2 * lc2;
+      float lc8 = lc4 * lc4;
+      keySpecular = lc8 * lc8;
+      float kc2 = kickCatch * kickCatch;
+      float kc4 = kc2 * kc2;
+      float kc8 = kc4 * kc4;
+      kickSpecular = kc8 * kc8;
+    } else {
+      // sharp: n=32 — 5 multiplies
+      float lc2 = lightCatch * lightCatch;
+      float lc4 = lc2 * lc2;
+      float lc8 = lc4 * lc4;
+      float lc16 = lc8 * lc8;
+      keySpecular = lc16 * lc16;
+      float kc2 = kickCatch * kickCatch;
+      float kc4 = kc2 * kc2;
+      float kc8 = kc4 * kc4;
+      float kc16 = kc8 * kc8;
+      kickSpecular = kc16 * kc16;
+    }
+    keySpecular  *= effectiveLightIntensity * densitySpecularBoost;
+    kickSpecular *= effectiveLightIntensity * kKickIntensity * densitySpecularBoost;
+
+    // ---- STAGE 6: RIM & BEVEL LAYER ----
+    totalSpecular = keySpecular + kickSpecular;
+    float rimBaseWithIntensity = max(kMinRimVisibility, kRimBaseOpacity * effectiveLightIntensity * kRimIntensityScale);
+    float rimBrightness = rimBaseWithIntensity + thicknessOffset * 0.10 + (densityFactor * 0.05);
+    rimColorBase = vec3(1.0) * (rimBrightness + totalSpecular * kRimSpecularMix);
+
+    // Directional light influence for a subtle lit-side bonus.
+    float normalDotLight = max(0.0, dot(surfaceNormal, uLightDirection));
+    float normalDotOpposite = max(0.0, dot(surfaceNormal, -uLightDirection));
+    float directionalInfluence = normalDotLight + normalDotOpposite * 0.8;
+    directionalInfluence *= directionalInfluence; // squared for tighter highlight
+
+    rimAlphaBase = kRimAlphaBase * rimFade + 0.15 * directionalInfluence * effectiveLightIntensity;
+    rimAlphaBase *= uRefractiveIndex;
+    rimAlphaBase += totalSpecular * kRimAlphaSpecular * rimFade;
+    rimAlphaBase *= (1.0 + thicknessOffset * kThicknessRimBoost) * (1.0 + densityFactor * 0.1);
+    rimAlphaBase *= borderMask;
+  }
+
+  // ---- STAGE 7: EXTRAS (fresnel & iOS 26 / iOS 27 native rimLight / rimShade) ----
   // uFresnelStrength (slot 33) scales the grazing-angle rim. Default 1.0 = calibrated
   // iOS 26 baseline. 0.0 removes the rim highlight entirely.
   float adaptiveStrength = mix(1.2, 0.8, uBackdropLuma);
-  float fresnel = (1.0 - normalZ) * borderMask * 0.10 * adaptiveStrength * uFresnelStrength;
+  float effectiveFresnelStrength = hasNativeRim
+      ? max(uFresnelStrength, 0.25)
+      : uFresnelStrength;
+  float fresnel = (1.0 - normalZ) * borderMask * 0.10 * adaptiveStrength * effectiveFresnelStrength;
+
+  // Native iOS 26 / iOS 27 rim light (soft cos³ lobe at ends of light axis, inset
+  // with core + tail) and iOS 27 rim shade (dark hairline across light axis),
+  // matching liquid_glass_render.frag while maintaining a continuous perimeter
+  // rim in Standard mode.
+  float nativeRimLight = 0.0;
+  float nativeRimShade = 0.0;
+  if (hasNativeRim) {
+    if (distFromEdge < 10.0) {
+      float along = dot(surfaceNormal, uLightDirection);
+      float lit   = max(along, 0.0);
+      float opp   = max(-along, 0.0);
+      float lobe  = lit * lit * lit + 0.85 * opp * opp * opp;
+
+      // Replace the harsh n=16 vertical specular bar with a smooth perimeter rim
+      // that stays continuous across the sides/corners and rises via cos³ at the
+      // top and bottom lobes, plus any explicit directional specular (ios26Dark).
+      // The light line is a full half point inside the clip: the native one
+      // sits just outside the frame, where this path cannot draw, so taking the
+      // outermost half point keeps its weight (the anti-aliased pixel plus one
+      // at full strength) instead of fading over the bevel.
+      float hairline = lightRim
+          ? 1.0 - smoothstep(0.6, 0.85, distFromEdge)
+          : 1.0 - smoothstep(0.30, 1.10, distFromEdge);
+      float hairlineGate = 1.0 - hairline * step(0.001, uRimShade);
+      float nativeRimBright = 0.28 + 0.14 * uRimLight * lobe
+                            + totalSpecular * kRimSpecularMix
+                            + thicknessOffset * 0.06 + densityFactor * 0.04;
+      rimColorBase = vec3(clamp(nativeRimBright, 0.0, 1.0));
+      float nativeRimFade = mix(0.32, 0.08, step(0.5, uBackdropLuma));
+      float nativeRimAlpha = (0.42 + 0.20 * uRimLight * lobe + totalSpecular * kRimAlphaSpecular)
+                           * nativeRimFade * (1.0 + densityFactor * 0.1) * borderMask * hairlineGate;
+      rimAlphaBase = clamp(nativeRimAlpha, 0.0, 1.0);
+
+      if (uRimLight > 0.001) {
+        float inset = max(distFromEdge - 0.75, 0.0);
+        float core  = exp(-inset / 1.5);
+        float tail  = exp(-inset / 5.5);
+        float ease  = mix(0.92, 0.58, step(0.5, uBackdropLuma));
+        nativeRimLight = clamp(
+            uRimLight * lobe * ease * (0.165 * core + 0.038 * tail) * hairlineGate,
+            0.0,
+            1.0);
+      }
+      if (uRimShade > 0.001 && distFromEdge < 2.0) {
+        // cos^2 falloff and the Premium step (0.314), as measured on iOS 27.2;
+        // see liquid_glass_render.frag.
+        float across   = max(0.0, 1.0 - along * along);
+        float shadeWeight = mix(0.22, 0.314, step(0.5, uBackdropLuma));
+        nativeRimShade = clamp(
+            uRimShade * shadeWeight * mix(uRimShadeEnds, 1.0, across) * hairline,
+            0.0,
+            1.0);
+      }
+    } else {
+      rimAlphaBase = 0.0;
+    }
+  } else {
+    rimAlphaBase = clamp(rimAlphaBase, 0.0, 1.0);
+  }
 
   // ---- STAGE 8: FINAL COMPOSITE ----
   float vertCoord = localLogical.y / max(uSize.y, 1.0);
@@ -375,7 +464,6 @@ void main() {
   //   20% white lift is enough to be distinct without looking frosty.
   // Hoist edgeInfluence to outer scope — used for refraction (PATH A) and
   // meniscus rim darkening (all paths). Must be declared before PATH A/B split.
-  float distFromEdge = abs(dist);
   const float edgeZone = 10.0;
   float edgeInfluence = smoothstep(edgeZone, 0.0, distFromEdge);
   edgeInfluence *= edgeInfluence; // quadratic falloff for natural lens curve
@@ -411,7 +499,22 @@ void main() {
       vec3 outRgb2 = rimColorBase * rimAlphaBase + pmRgb2 * (1.0 - rimAlphaBase);
       pmRgb2 = outRgb2 + vec3(0.05) * uIndicatorWeight + vec3(fresnel);
       // Meniscus rim darkening (PATH A fallback — no valid texture)
-      pmRgb2 *= meniscusAbsorption(distFromEdge, edgeZone, surfaceNormal, uLightDirection, uEdgeAbsorption);
+      float absorbDarken2 = (1.0 - meniscusAbsorption(distFromEdge, edgeZone, surfaceNormal, uLightDirection, uEdgeAbsorption))
+                          * mix(0.55, 0.28, isLightFallback);
+      pmRgb2 *= (1.0 - absorbDarken2);
+      outA2   = outA2 + absorbDarken2 * (1.0 - outA2);
+      if (nativeRimLight > 0.0) {
+        if (lightRim) {
+          pmRgb2 += vec3(nativeRimLight);
+        } else {
+          pmRgb2 = pmRgb2 * (1.0 - nativeRimLight) + vec3(nativeRimLight);
+          outA2  = outA2 + nativeRimLight * (1.0 - outA2);
+        }
+      }
+      if (nativeRimShade > 0.0) {
+        pmRgb2 *= (1.0 - nativeRimShade);
+        outA2   = outA2 + nativeRimShade * (1.0 - outA2);
+      }
       fragColor = vec4(clamp(pmRgb2, 0.0, 1.0) * mask, outA2 * mask);
     } else {
       // Normal PATH A — background texture is valid.
@@ -428,7 +531,11 @@ void main() {
       #endif
 
       vec3 bgRgb;
-      if (uChromaticAberration < 0.001) {
+      if (edgeInfluence < 1e-4) {
+        // Flat interior — zero refraction offset and zero chromatic dispersion,
+        // so refractedUV == uv and we can reuse testRgb directly (0 extra taps).
+        bgRgb = testRgb;
+      } else if (uChromaticAberration < 0.001) {
         // No chromatic aberration — single bilinear fetch.
         bgRgb = texture(uBackground, refractedUV).rgb;
       } else {
@@ -454,12 +561,33 @@ void main() {
       float ambientDarken = clamp((uAmbientStrength * 0.25 + 0.08) * (1.0 + densityFactor * 0.5) + bottomDarken, 0.0, 0.8);
       vec3 darkenedBg = saturatedBg * (1.0 - ambientDarken);
 
-      // PATH A body: use luminosity-preserving glass tint (applyGlassColorLW) in adaptive mode.
-      // In clear mode (uBodyMode > 0.5, iOS 26 Glass.clear), bypass luminosity normalization
-      // and directly alpha composite the glass color over the background.
+      // PATH A body: CoreAnimation glassFace when active (uFace.y > uFace.x),
+      // else luminosity-preserving tint (adaptive) or direct mix (clear).
       vec3 bodyColor;
       if (uBodyMode > 0.5) {
         bodyColor = mix(saturatedBg, uGlassColor.rgb, uGlassColor.a);
+      } else if (uFace.y > uFace.x) {
+        float faceL = clamp(bgLuminance, 0.0, 1.0);
+        float mappedL = uFace.x + (uFace.y - uFace.x) * faceL;
+        vec3 faceRgb = clamp(vec3(mappedL) + (bgRgb - vec3(faceL)) * 1.2, 0.0, 1.0);
+        float outL = dot(faceRgb, LUMA_WEIGHTS);
+        if (uFace.z > 0.001 && outL > uFace.z) {
+          faceRgb *= uFace.z / max(outL, 0.001);
+        }
+        if (uFace.w > 0.001) {
+          faceRgb = mix(faceRgb, vec3(1.0), uFace.w);
+        } else if (uFace.w < -0.001) {
+          faceRgb = mix(faceRgb, vec3(0.0), -uFace.w);
+        }
+        float gcChroma = max(max(uGlassColor.r, uGlassColor.g), uGlassColor.b)
+                       - min(min(uGlassColor.r, uGlassColor.g), uGlassColor.b);
+        if (gcChroma > 0.04 && uGlassColor.a > 0.001) {
+          vec3 darkTint = uGlassColor.rgb * 0.45;
+          vec3 brightTint = mix(uGlassColor.rgb, vec3(1.0), 0.35);
+          bodyColor = mix(faceRgb, mix(darkTint, brightTint, faceL), uGlassColor.a);
+        } else {
+          bodyColor = faceRgb;
+        }
       } else {
         bodyColor = applyGlassColorLW(darkenedBg, uGlassColor);
       }
@@ -478,6 +606,8 @@ void main() {
 
       // [1] Hemisphere lens profile + [2] light-modulated absorption (PATH A normal)
       finalColor *= meniscusAbsorption(distFromEdge, edgeZone, surfaceNormal, uLightDirection, uEdgeAbsorption);
+      finalColor = clamp(finalColor + vec3(nativeRimLight), 0.0, 1.0);
+      finalColor = max(finalColor - vec3(nativeRimShade), 0.0);
 
       fragColor = vec4(finalColor * mask, mask);
     }
@@ -508,13 +638,25 @@ void main() {
     
     pmA = pmA + ambientDarken * (1.0 - pmA);
 
+    // CoreAnimation dark-mode face smoke (PATH B, no backdrop texture):
+    // pulls bright backdrops down to smoked dark glass on Web/Skia/Desktop
+    // proportionally to the preset's maxLuma ceiling and black fill alpha.
+    if (uFace.y > uFace.x && isClear < 0.5 && isLight < 0.5) {
+      float smokeA = clamp((1.0 - uFace.z) * 0.65 + max(-uFace.w, 0.0), 0.0, 0.72);
+      vec3 smokeRgb = vec3(uFace.x) * smokeA;
+      pmRgb = smokeRgb + pmRgb * (1.0 - smokeA);
+      pmA   = smokeA + pmA * (1.0 - smokeA);
+    }
+
     // Rim color: full white in dark mode, no dimming needed in light mode
     // because rimAlphaBase is already near-zero via rimFade.
     vec3 pathBRimColor = rimColorBase;
 
-    // Minimum border floor: only active in dark mode (rimFade=1.0).
+    // Minimum border floor: only active in dark mode (rimFade=1.0) on non-native rims.
     // In light mode rimFade≈0.08, so this floor is effectively zero.
-    float minRimAlpha = borderMask * 0.06 * rimFade;
+    float minRimAlpha = (hasNativeRim && effectiveLightIntensity <= 0.001)
+        ? 0.0
+        : borderMask * 0.06 * rimFade;
     float effectiveRimAlpha = max(rimAlphaBase, minRimAlpha);
 
     // Rim composited over body.
@@ -526,15 +668,39 @@ void main() {
     pmRgb += vec3(0.05) * uIndicatorWeight;
     pmRgb += vec3(fresnel);
 
+    // [1] Hemisphere + [2] light-modulated absorption (PATH B — no background texture)
+    // Uses premultiplied srcOver darkening before nativeRimLight so the inner
+    // meniscus shadow darkens the backdrop without dimming the top specular glint.
+    float absorbDarken = (1.0 - meniscusAbsorption(distFromEdge, edgeZone, surfaceNormal, uLightDirection, uEdgeAbsorption))
+                       * mix(0.55, 0.28, isLight) * (1.0 - isClear);
+    pmRgb *= (1.0 - absorbDarken);
+    pmA    = pmA + absorbDarken * (1.0 - pmA);
+
+    if (nativeRimLight > 0.0) {
+      if (lightRim) {
+        // Added, as on the Premium path: blending towards white has no room
+        // left over a near-white body, where the native highlight still shows.
+        pmRgb += vec3(nativeRimLight);
+      } else {
+        pmRgb = pmRgb * (1.0 - nativeRimLight) + vec3(nativeRimLight);
+        pmA   = pmA + nativeRimLight * (1.0 - pmA);
+      }
+    }
+    if (nativeRimShade > 0.0) {
+      pmRgb *= (1.0 - nativeRimShade);
+      pmA    = pmA + nativeRimShade * (1.0 - pmA);
+    }
+
     // Interactive glow: active state on switches/sliders (restored from main).
     float glowMask = step(0.01, uGlowIntensity);
     pmRgb += vec3(uGlowIntensity * 0.3 * glowMask);
     pmA = max(pmA, uGlowIntensity * 0.3 * glowMask);
 
-    // [1] Hemisphere + [2] light-modulated absorption (PATH B — no background texture)
-    pmRgb *= meniscusAbsorption(distFromEdge, edgeZone, surfaceNormal, uLightDirection, uEdgeAbsorption);
-
     fragColor = vec4(clamp(pmRgb, 0.0, 1.0) * mask, pmA * mask);
   }
+  if (uVisibility < 1.0) {
+    fragColor *= uVisibility;
+  }
+  } // end mask > 0.0
 }
 

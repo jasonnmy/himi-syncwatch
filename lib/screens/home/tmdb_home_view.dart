@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:himi_syncwatch/core/himi_text.dart';
 import 'package:himi_syncwatch/widgets/glass/glass_refresh_indicator.dart';
 
 import 'package:himi_syncwatch/utils/asset_image.dart';
@@ -6,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:himi_syncwatch/models/tmdb_item.dart';
 import 'package:himi_syncwatch/models/tmdb_platform.dart';
+import 'package:himi_syncwatch/providers/hero_ratings_provider.dart';
 import 'package:himi_syncwatch/providers/settings_provider.dart';
 import 'package:himi_syncwatch/providers/tmdb_provider.dart';
 import 'package:himi_syncwatch/widgets/glass/glass_config.dart';
@@ -18,9 +20,12 @@ import 'package:himi_syncwatch/widgets/hover_scroll_row.dart';
 import 'package:himi_syncwatch/widgets/tmdb_availability_image.dart';
 import 'package:himi_syncwatch/widgets/tmdb_discover_disc.dart';
 import 'package:himi_syncwatch/widgets/tmdb_platform_card.dart';
+import 'package:himi_syncwatch/widgets/poster_hero.dart';
 import 'package:himi_syncwatch/widgets/tmdb_poster_card.dart';
 import 'package:himi_syncwatch/widgets/tmdb_resume_bar.dart';
 import 'package:himi_syncwatch/widgets/tv/tv_focusable.dart';
+import 'package:himi_syncwatch/widgets/skeleton.dart';
+import '../../core/ui_tokens.dart';
 
 /// TMDB 聚合首页：跨服务器续播 + 流媒体平台 + 趋势/热门栏目。
 class TmdbHomeView extends ConsumerWidget {
@@ -33,7 +38,8 @@ class TmdbHomeView extends ConsumerWidget {
     final tvMode = ref.watch(settingsProvider.select((s) => s.tvMode));
 
     return async.when(
-      loading: () => const Center(child: CircularProgressIndicator()),
+      // 802：骨架屏（hero + 横栏）替代整屏转圈。
+      loading: () => const _TmdbHomeSkeleton(),
       error: (e, _) => _ErrorView(
         error: e.toString(),
         onRetry: () => refreshTmdbHome(ref),
@@ -101,15 +107,26 @@ class _HomeListState extends ConsumerState<_HomeList> {
     super.dispose();
   }
 
+  /// 图片 URL 去 query 的基地址（scheme+host+path）——`_heroSources` 查表键
+  /// 用基地址（698 N4-4/N4-5d）：升清/虚化只重写 query 参数，基地址不变，
+  /// 升清后的 URL 仍能路由到跨服务器 token 条目（tap→详情不断链）。
+  static String _urlBase(String url) {
+    final uri = Uri.tryParse(url);
+    if (uri == null || !uri.hasScheme) return url;
+    return '${uri.scheme}://${uri.authority}${uri.path}';
+  }
+
   HomeHeroItem _toHero(TmdbHeroEntry entry) {
-    final serverUrl = entry.item.backdropWideUrl;
-    if (serverUrl != null) {
-      _heroSources[serverUrl] = entry;
-      final ambient = ambientBackdropUrl(serverUrl);
-      if (ambient != null) _heroSources[ambient] = entry;
+    // 698 N1：轮播只获取电影封面（Primary 海报）；基地址注册（虚化层/
+    // 升清层派生 URL 同基地址，天然命中，不再单注册）。
+    final poster = entry.item.posterUrl;
+    if (poster != null && poster.isNotEmpty) {
+      _heroSources[_urlBase(poster)] = entry;
     }
     final logo = entry.item.logoUrl;
-    if (logo != null && logo.isNotEmpty) _heroSources[logo] = entry;
+    if (logo != null && logo.isNotEmpty) {
+      _heroSources[_urlBase(logo)] = entry;
+    }
     return HomeHeroItem.fromMediaItem(entry.item, payload: entry);
   }
 
@@ -119,8 +136,9 @@ class _HomeListState extends ConsumerState<_HomeList> {
     int? cacheWidth,
     bool transparent = false,
     Widget? errorWidget,
+    FilterQuality filterQuality = FilterQuality.low,
   }) {
-    final entry = _heroSources[url];
+    final entry = _heroSources[_urlBase(url)];
     if (entry == null) {
       return errorWidget ?? const SizedBox.shrink();
     }
@@ -153,10 +171,11 @@ class _HomeListState extends ConsumerState<_HomeList> {
       });
     }
     _heroSources.clear();
-    final showHero = !widget.tvMode;
-    final heroAsync = showHero ? ref.watch(tmdbHeroItemsProvider) : null;
-    final heroes = heroAsync?.valueOrNull ?? const <TmdbHeroEntry>[];
-    final heroLoading = heroAsync?.isLoading ?? false;
+    // 729：TV 也显示首页轮播（与 Windows 一致）。此前 TV 关闭 hero，
+    // 导致首页无顶部大图/轮播、氛围背景也不跟随。
+    final heroAsync = ref.watch(tmdbHeroItemsProvider);
+    final heroes = heroAsync.valueOrNull ?? const <TmdbHeroEntry>[];
+    final heroLoading = heroAsync.isLoading;
     if (_heroIndex >= heroes.length) _heroIndex = 0;
     final hero =
         heroes.isEmpty ? null : heroes[_heroIndex.clamp(0, heroes.length - 1)];
@@ -170,10 +189,13 @@ class _HomeListState extends ConsumerState<_HomeList> {
       return _EmptyHome(tvMode: widget.tvMode);
     }
 
-    final showCarousel = showHero && carouselEnabled;
-    final heroHeight = MediaQuery.sizeOf(context).height * 0.42;
+    final showCarousel = carouselEnabled;
+    // 698：轮播/详情页海报高度单源（屏高 × 0.55，钳位 300~640）。
+    final heroHeight = widget.tvMode
+        ? HomeHeroCarousel.carouselHeightOfLean(context)
+        : HomeHeroCarousel.carouselHeightOf(context);
     final headerCount =
-        (showHero && (hero != null || heroLoading || sectionsLoading)) ? 1 : 0;
+        (hero != null || heroLoading || sectionsLoading) ? 1 : 0;
     final weeklyIndex = sections.indexWhere((s) => s.key == 'trending_week');
     final discInsertAfter =
         weeklyIndex >= 0 ? weeklyIndex : sections.length - 1;
@@ -183,7 +205,6 @@ class _HomeListState extends ConsumerState<_HomeList> {
     );
 
     final content = <Widget>[
-      if (widget.tvMode) discSection,
       if (headerCount > 0)
         hero == null
             ? _HeroSkeleton(height: heroHeight)
@@ -195,6 +216,12 @@ class _HomeListState extends ConsumerState<_HomeList> {
                     controller: _heroController,
                     height: heroHeight,
                     imageBuilder: _heroImage,
+                    ratingsService: ref.watch(heroRatingsServiceProvider),
+                    // TV 宽屏 + 稳妥轻量：16:9 横图、无逐帧视差、8s 切换。
+                    wide: widget.tvMode,
+                    lean: widget.tvMode,
+                    // 792：全平台统一 8s（5s 被嫌切太快）。
+                    interval: const Duration(seconds: 8),
                     onPageChanged: (value) =>
                         setState(() => _heroIndex = value),
                     onTap: (item) {
@@ -208,6 +235,8 @@ class _HomeListState extends ConsumerState<_HomeList> {
                     entry: hero,
                     onTap: () => _openHero(context, hero),
                   ),
+      // TV：光盘栏保持在顶部（轮播之下、续播/平台之上）。
+      if (widget.tvMode) discSection,
       if (widget.resume.isNotEmpty)
         TmdbResumeBar(
           entries: widget.resume,
@@ -256,7 +285,10 @@ class _HomeListState extends ConsumerState<_HomeList> {
             bottom: GlassConfig.bottomReserveOf(context),
           ),
           itemCount: content.length,
-          itemBuilder: (context, index) => content[index],
+          // 687：列表单项包 RepaintBoundary（服务端首页同款）——玻璃/阴影
+          // 逐项隔离重绘，否则滚屏整列表逐帧重绘（TMDB 模式滑动卡顿根因）。
+          itemBuilder: (context, index) =>
+              RepaintBoundary(child: content[index]),
         ),
       ),
     );
@@ -264,13 +296,7 @@ class _HomeListState extends ConsumerState<_HomeList> {
     return Stack(
       fit: StackFit.expand,
       children: [
-        if (showCarousel && hero != null)
-          HomeHeroBackground(
-            imageUrl: _toHero(hero).imageUrl,
-            baseColor: Theme.of(context).scaffoldBackgroundColor,
-            heroHeight: heroHeight,
-            imageBuilder: _heroImage,
-          ),
+        //（698 N49：HomeHeroBackground 收敛——全局氛围层接管，防双糊。）
         list,
       ],
     );
@@ -300,27 +326,28 @@ class _HeroSkeleton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return SizedBox(
-      height: height,
-      child: const DecoratedBox(
-        decoration: BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomLeft,
-            colors: [Color(0xFF202329), Color(0xFF111317)],
-          ),
-        ),
-        child: Center(
-          child: SizedBox(
-            width: 22,
-            height: 22,
-            child: CircularProgressIndicator(
-              strokeWidth: 2,
-              color: Colors.white24,
-            ),
-          ),
-        ),
-      ),
+    // 802：hero 占位改走骨架色板（双主题）+ 共享微光，不再转圈。
+    return SkeletonHero(height: height);
+  }
+}
+
+/// 802：TMDB 首页整页加载骨架——hero 同高 + 横栏占位。
+class _TmdbHomeSkeleton extends StatelessWidget {
+  const _TmdbHomeSkeleton();
+
+  @override
+  Widget build(BuildContext context) {
+    final heroHeight = HomeHeroCarousel.carouselHeightOf(context);
+    return ListView(
+      physics: const NeverScrollableScrollPhysics(),
+      children: [
+        SkeletonHero(height: heroHeight),
+        const SizedBox(height: 18),
+        const SkeletonPosterRow(),
+        const SizedBox(height: 22),
+        const SkeletonPosterRow(itemWidth: 150, count: 3),
+        const SizedBox(height: 24),
+      ],
     );
   }
 }
@@ -342,7 +369,8 @@ class _Hero extends StatelessWidget {
             MediaQuery.devicePixelRatioOf(context))
         .round();
     final item = entry.item;
-    final imageUrl = item.backdropWideUrl;
+    // 698 N1：轮播只获取电影封面（Primary 海报）。
+    final imageUrl = item.posterUrl;
     return SizedBox(
       height: height,
       child: Stack(
@@ -380,8 +408,8 @@ class _Hero extends StatelessWidget {
                   item.name,
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: Colors.white,
+                  style: TextStyle(
+                    color: HimiText.primary(context),
                     fontSize: 28,
                     fontWeight: FontWeight.bold,
                     shadows: [Shadow(color: Colors.black, blurRadius: 6)],
@@ -395,7 +423,7 @@ class _Hero extends StatelessWidget {
                     if (item.communityRating != null)
                       '★ ${item.communityRating!.toStringAsFixed(1)}',
                   ].join('  ·  '),
-                  style: const TextStyle(color: Colors.white70, fontSize: 13),
+                  style: TextStyle(color: HimiText.secondary(context), fontSize: 13),
                 ),
                 if (item.overview?.isNotEmpty == true) ...[
                   const SizedBox(height: 8),
@@ -403,8 +431,8 @@ class _Hero extends StatelessWidget {
                     item.overview!,
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                        color: Colors.white70, fontSize: 13, height: 1.4),
+                    style: TextStyle(
+                        color: HimiText.secondary(context), fontSize: 13, height: 1.5),
                   ),
                 ],
                 const SizedBox(height: 14),
@@ -412,7 +440,8 @@ class _Hero extends StatelessWidget {
                   radius: 22,
                   onTap: onTap,
                   child: GlassContainer(
-                    borderRadius: BorderRadius.circular(22),
+                    degradeWhileScrolling: true,
+                    borderRadius: BorderRadius.circular(UiTokens.radiusLg),
                     padding:
                         const EdgeInsets.symmetric(horizontal: 18, vertical: 9),
                     child: const Row(
@@ -466,12 +495,12 @@ class _EmptyHome extends ConsumerWidget {
             child: TmdbDiscoverDisc(tvMode: tvMode),
           ),
         if (!loading && !hasContent)
-          const Padding(
+          Padding(
             padding: EdgeInsets.fromLTRB(24, 40, 24, 24),
             child: Text(
               'TMDB 暂无聚合内容\n请确认服务器媒体带 TMDB id，或换个观看区域',
               textAlign: TextAlign.center,
-              style: TextStyle(color: Colors.white70),
+              style: TextStyle(color: HimiText.secondary(context)),
             ),
           ),
       ],
@@ -512,12 +541,14 @@ class _PlatformBar extends ConsumerWidget {
             arrowAnchorHeight: _height,
             itemCount: tmdbPlatforms.length,
             itemBuilder: (context, index) {
-              return Padding(
-                padding: const EdgeInsets.only(right: 8),
-                child: _PlatformCard(
-                  platform: tmdbPlatforms[index],
-                  width: cardWidth,
-                  allowServerPosters: allowServerPosters,
+              return RepaintBoundary(
+                child: Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: _PlatformCard(
+                    platform: tmdbPlatforms[index],
+                    width: cardWidth,
+                    allowServerPosters: allowServerPosters,
+                  ),
                 ),
               );
             },
@@ -628,20 +659,24 @@ class _SectionRow extends StatelessWidget {
             itemCount: section.items.length,
             itemBuilder: (context, index) {
               final entry = section.items[index];
-              return SizedBox(
-                width: 110,
+              return RepaintBoundary(child: SizedBox(
+                // 703e B1：卡片紧凑化 -15%（对标 SenPlayer）。
+                width: 94,
                 child: Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 4),
                   child: TmdbPosterCard(
                     key:
                         ValueKey('tmdbPoster_${section.key}_${entry.tmdb.key}'),
                     item: entry.tmdb,
+                    // 773（A）：卡片展开全入口——标签 = 详情落点 id
+                    //（导航 `/detail/{entry.item.id}`）。
+                    heroTag: posterHeroTag(entry.item.id),
                     imageBase: imageBase,
-                    width: 102,
+                    width: 88,
                     poster: TmdbAvailabilityImage(
                       entry: entry,
                       imageBase: imageBase,
-                      cacheWidth: (102 * MediaQuery.devicePixelRatioOf(context))
+                      cacheWidth: (88 * MediaQuery.devicePixelRatioOf(context))
                           .round(),
                       posterSize: 'w154',
                       fadeInDuration: const Duration(milliseconds: 120),
@@ -651,7 +686,7 @@ class _SectionRow extends StatelessWidget {
                     ),
                   ),
                 ),
-              );
+              ));
             },
           ),
         ),
@@ -673,8 +708,8 @@ class _ConfigPrompt extends StatelessWidget {
           children: [
             const Icon(Icons.key_off_outlined, size: 56, color: Colors.grey),
             const SizedBox(height: 16),
-            const Text('TMDB 聚合模式未配置',
-                style: TextStyle(fontSize: 18, color: Colors.white70)),
+            Text('TMDB 聚合模式未配置',
+                style: TextStyle(fontSize: 18, color: HimiText.secondary(context))),
             const SizedBox(height: 8),
             const Text(
               '填入自己的 TMDB API Key 或 v4 Read Token 后，'
@@ -714,8 +749,8 @@ class _ErrorView extends StatelessWidget {
         children: [
           const Icon(Icons.cloud_off, size: 56, color: Colors.grey),
           const SizedBox(height: 16),
-          const Text('TMDB 加载失败',
-              style: TextStyle(fontSize: 18, color: Colors.white70)),
+          Text('TMDB 加载失败',
+              style: TextStyle(fontSize: 18, color: HimiText.secondary(context))),
           const SizedBox(height: 8),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 32),

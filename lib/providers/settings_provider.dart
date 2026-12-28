@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:himi_syncwatch/models/app_settings.dart';
 import 'package:himi_syncwatch/models/top_bar_clock_format.dart';
+import 'package:himi_syncwatch/services/himi_secure_storage.dart';
 
 const _storageKey = 'himi_app_settings';
 
@@ -15,7 +16,9 @@ final settingsProvider =
 
 class SettingsNotifier extends StateNotifier<AppSettings> {
   SettingsNotifier({FlutterSecureStorage? storage})
-      : _storage = storage ?? const FlutterSecureStorage(),
+      // 713（G1）：设置非机密 → 门面路由普通 JSON 文件（原子写），
+      // 免疫 .dat 损坏风暴；旧值经门面一次性迁移。
+      : _storage = storage ?? HimiSecureStorage(plainKeys: {_storageKey}),
         super(const AppSettings());
 
   final FlutterSecureStorage _storage;
@@ -52,6 +55,17 @@ class SettingsNotifier extends StateNotifier<AppSettings> {
   Future<void> update({
     String? decodeMode,
     String? playerKernel,
+    bool? anime4kEnabled,
+    String? anime4kMode,
+    String? anime4kQuality,
+    bool? anime4kIn4k,
+    bool? anime4kOnHdr,
+    bool? sdrToHdr,
+    int? sdrToHdrTargetNits,
+    bool? dynamicBrightness,
+    bool? dvFel,
+    bool? audioPassthrough,
+    bool? audioPassthroughFallback,
     int? mdkBufferMinMs,
     int? mdkBufferMaxMs,
     int? mdkDemuxCacheRanges,
@@ -60,14 +74,23 @@ class SettingsNotifier extends StateNotifier<AppSettings> {
     bool? updatePromptEnabled,
     bool? showSyncDebug,
     bool? showNetworkSpeed,
+    int? mpvMaxBufferMb,
+    int? mpvMaxBufferSecs,
     bool? skipIntroOutroEnabled,
+    bool? useServerSegments,
     bool? autoSkipIntroOutroEnabled,
     TopBarClockFormat? topBarClockFormat,
     double? playbackSpeed,
     bool? stereoDownmix,
+    bool? erikaBackgroundPlayback,
+    String? erikaUpscalerChoice,
+    int? erikaReadAheadMb,
+    int? erikaBackBufferMb,
     String? audioRenderer,
     bool? deepDiagnostics,
     bool? glassUi,
+    String? navBarStyle,
+    String? appearanceMode,
     String? versionPreference,
     String? serverViewMode,
     String? homeSourceMode,
@@ -75,6 +98,7 @@ class SettingsNotifier extends StateNotifier<AppSettings> {
     String? tmdbApiBase,
     String? tmdbImageBase,
     String? tmdbWatchRegion,
+    String? omdbApiKey,
     bool? traktAutoSync,
     int? traktSyncIntervalMinutes,
     String? traktDisabledServerIds,
@@ -125,6 +149,17 @@ class SettingsNotifier extends StateNotifier<AppSettings> {
       // 手动改动解码方式即标记「用户已设置」，TV 模式默认硬解不再覆盖
       decodeModeUserSet: decodeMode != null ? true : null,
       playerKernel: playerKernel,
+      anime4kEnabled: anime4kEnabled,
+      anime4kMode: anime4kMode,
+      anime4kQuality: anime4kQuality,
+      anime4kIn4k: anime4kIn4k,
+      anime4kOnHdr: anime4kOnHdr,
+      sdrToHdr: sdrToHdr,
+      sdrToHdrTargetNits: sdrToHdrTargetNits,
+      dynamicBrightness: dynamicBrightness,
+      dvFel: dvFel,
+      audioPassthrough: audioPassthrough,
+      audioPassthroughFallback: audioPassthroughFallback,
       mdkBufferMinMs: mdkBufferMinMs,
       mdkBufferMaxMs: mdkBufferMaxMs,
       mdkDemuxCacheRanges: mdkDemuxCacheRanges,
@@ -133,16 +168,25 @@ class SettingsNotifier extends StateNotifier<AppSettings> {
       updatePromptEnabled: updatePromptEnabled,
       showSyncDebug: showSyncDebug,
       showNetworkSpeed: showNetworkSpeed,
+      mpvMaxBufferMb: mpvMaxBufferMb,
+      mpvMaxBufferSecs: mpvMaxBufferSecs,
       skipIntroOutroEnabled: skipIntroOutroEnabled,
+      useServerSegments: useServerSegments,
       autoSkipIntroOutroEnabled: autoSkipIntroOutroEnabled,
       topBarClockFormat: topBarClockFormat,
       playbackSpeed: playbackSpeed,
       stereoDownmix: stereoDownmix,
+      erikaBackgroundPlayback: erikaBackgroundPlayback,
+      erikaUpscalerChoice: erikaUpscalerChoice,
+      erikaReadAheadMb: erikaReadAheadMb,
+      erikaBackBufferMb: erikaBackBufferMb,
       audioRenderer: audioRenderer,
       // 手动改动音频后端即标记「用户已设置」，旧默认值迁移不再覆盖
       audioRendererUserSet: audioRenderer != null ? true : null,
       deepDiagnostics: deepDiagnostics,
       glassUi: glassUi,
+      navBarStyle: navBarStyle,
+      appearanceMode: appearanceMode,
       versionPreference: versionPreference,
       serverViewMode: serverViewMode,
       homeSourceMode: homeSourceMode,
@@ -150,6 +194,7 @@ class SettingsNotifier extends StateNotifier<AppSettings> {
       tmdbApiBase: tmdbApiBase,
       tmdbImageBase: tmdbImageBase,
       tmdbWatchRegion: tmdbWatchRegion,
+      omdbApiKey: omdbApiKey,
       traktAutoSync: traktAutoSync,
       traktSyncIntervalMinutes: traktSyncIntervalMinutes,
       traktDisabledServerIds: traktDisabledServerIds,

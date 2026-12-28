@@ -447,6 +447,12 @@ class GlassGlowLayerState extends State<GlassGlowLayer>
     );
   }
 
+  late final Listenable _glowListenable = Listenable.merge([
+    _offsetController,
+    _alphaController,
+    _radiusController,
+  ]);
+
   @override
   Widget build(BuildContext context) {
     final inherited =
@@ -454,11 +460,7 @@ class GlassGlowLayerState extends State<GlassGlowLayer>
     final avoidsRefraction = inherited?.avoidsRefraction ?? false;
 
     return ListenableBuilder(
-      listenable: Listenable.merge([
-        _offsetController,
-        _alphaController,
-        _radiusController,
-      ]),
+      listenable: _glowListenable,
       builder: (context, child) {
         final animatedAlpha = _baseColor.a * _alphaController.value;
 
@@ -469,6 +471,7 @@ class GlassGlowLayerState extends State<GlassGlowLayer>
           glowColor: _baseColor.withValues(
             alpha: animatedAlpha * _baseOpacity,
           ),
+          touchIntensity: _baseColor.a > 0 ? _alphaController.value : 0.0,
           glowOffset: _offsetController.value,
           glowBlurRadius: _baseBlurRadius,
           glowSpreadRadius: _baseSpreadRadius,
@@ -487,6 +490,7 @@ class _RenderGlassGlowLayerWidget extends SingleChildRenderObjectWidget {
     required this.pulse,
     required this.glowRadius,
     required this.glowColor,
+    this.touchIntensity = 0.0,
     required this.glowOffset,
     required this.glowBlurRadius,
     required this.glowSpreadRadius,
@@ -498,6 +502,7 @@ class _RenderGlassGlowLayerWidget extends SingleChildRenderObjectWidget {
   final double pulse;
   final double glowRadius;
   final Color glowColor;
+  final double touchIntensity;
   final Offset glowOffset;
   final double glowBlurRadius;
   final double glowSpreadRadius;
@@ -510,6 +515,7 @@ class _RenderGlassGlowLayerWidget extends SingleChildRenderObjectWidget {
       pulse: pulse,
       glowRadius: glowRadius,
       glowColor: glowColor,
+      touchIntensity: touchIntensity,
       glowOffset: glowOffset,
       glowBlurRadius: glowBlurRadius,
       glowSpreadRadius: glowSpreadRadius,
@@ -527,6 +533,7 @@ class _RenderGlassGlowLayerWidget extends SingleChildRenderObjectWidget {
       ..pulse = pulse
       ..glowRadius = glowRadius
       ..glowColor = glowColor
+      ..touchIntensity = touchIntensity
       ..glowOffset = glowOffset
       ..glowBlurRadius = glowBlurRadius
       ..glowSpreadRadius = glowSpreadRadius
@@ -538,6 +545,7 @@ class _RenderGlassGlowLayer extends RenderProxyBox {
   _RenderGlassGlowLayer({
     required double glowRadius,
     required Color glowColor,
+    double touchIntensity = 0.0,
     required Offset glowOffset,
     required double glowBlurRadius,
     required double glowSpreadRadius,
@@ -546,6 +554,7 @@ class _RenderGlassGlowLayer extends RenderProxyBox {
     CustomClipper<Path>? clipper,
   })  : _glowRadius = glowRadius,
         _glowColor = glowColor,
+        _touchIntensity = touchIntensity,
         _glowOffset = glowOffset,
         _glowBlurRadius = glowBlurRadius,
         _glowSpreadRadius = glowSpreadRadius,
@@ -641,6 +650,14 @@ class _RenderGlassGlowLayer extends RenderProxyBox {
     markNeedsPaint();
   }
 
+  double _touchIntensity;
+  double get touchIntensity => _touchIntensity;
+  set touchIntensity(double value) {
+    if (_touchIntensity == value) return;
+    _touchIntensity = value;
+    _propagateToAncestorLiquidGlass();
+  }
+
   Offset _glowOffset;
   Offset get glowOffset => _glowOffset;
   set glowOffset(Offset value) {
@@ -702,9 +719,9 @@ class _RenderGlassGlowLayer extends RenderProxyBox {
         if (_canTransformToAncestor(p)) {
           _needsAncestorPropagation = false;
           final layerPos = localToGlobal(_glowOffset, ancestor: p);
-          p.setTouchSpecular(layerPos, _glowColor.a);
+          p.setTouchSpecular(layerPos, _touchIntensity);
         } else {
-          p.setTouchSpecular(_glowOffset, _glowColor.a);
+          p.setTouchSpecular(_glowOffset, _touchIntensity);
           if (!_needsAncestorPropagation && attached) {
             _needsAncestorPropagation = true;
             WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -799,7 +816,28 @@ class _RenderGlassGlowLayer extends RenderProxyBox {
         canvas.save();
         canvas.translate(offset.dx, offset.dy);
         canvas.clipPath(_getClipPath(size));
-        canvas.drawCircle(_glowOffset, radius, paint);
+        // Bound the drawn primitive to the clip rect inflated by 3σ of the
+        // blur filter whenever the glow circle completely encloses it. The
+        // RadialGradient shader still uses the full unclipped (center, radius),
+        // and 3σ gives full Gaussian kernel support across every pixel inside
+        // `size`, so the clipped output is visually identical while preventing
+        // Impeller from allocating oversized offscreen blur textures for large
+        // glowRadius multipliers (e.g. glowRadius: 4–30 on a 44 pt button).
+        final blurPad = _glowBlurRadius > 0 ? _glowBlurRadius * 3.0 : 0.0;
+        final clipBounds = (Offset.zero & size).inflate(blurPad);
+        final maxDx = math.max(
+          (_glowOffset.dx - clipBounds.left).abs(),
+          (clipBounds.right - _glowOffset.dx).abs(),
+        );
+        final maxDy = math.max(
+          (_glowOffset.dy - clipBounds.top).abs(),
+          (clipBounds.bottom - _glowOffset.dy).abs(),
+        );
+        if (maxDx * maxDx + maxDy * maxDy <= radius * radius) {
+          canvas.drawRect(clipBounds, paint);
+        } else {
+          canvas.drawCircle(_glowOffset, radius, paint);
+        }
         canvas.restore();
       } else {
         canvas.drawCircle(offset + _glowOffset, radius, paint);

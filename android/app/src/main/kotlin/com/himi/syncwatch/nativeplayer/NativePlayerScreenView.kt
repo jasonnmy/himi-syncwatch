@@ -50,6 +50,8 @@ class NativePlayerScreenView(
     private val surfaceSizeProvider: () -> Pair<Int, Int> = { 0 to 0 },
     /** surface 视频层提供者（液态玻璃 PixelCopy 采样源；null = 降级 tint）。 */
     private val surfaceViewProvider: () -> android.view.SurfaceView? = { null },
+    /** 694：诊断日志出口（宿主接到 commandSink → Dart LogService → himi_logs）。 */
+    private val logSink: (String) -> Unit = {},
 ) : FrameLayout(ctx) {
 
     /** 视图 → 宿主 → Dart 的交互回调。 */
@@ -97,6 +99,9 @@ class NativePlayerScreenView(
         /** 697：关闭播放调试面板（等价于在设置里关掉「播放调试面板」）。 */
         fun onCloseDebugPanel()
 
+        /** 694：调试面板「A4K」隐藏开关（真机验证入口）。 */
+        fun onToggleAnime4K()
+
         /** 房间模式「资源面板」开关（对齐 Flutter `_showPanel`）。 */
         fun onToggleResourcePanel()
 
@@ -126,7 +131,15 @@ class NativePlayerScreenView(
         /** 手势：相对 seek（横拖/甩动；对齐 Flutter `_seekRelative`，±60s 上限）。 */
         fun onSeekRelative(deltaMs: Long)
 
-        /** 手势：左侧纵拖调亮度（增量 0..1，写入控件窗 `screenBrightness`）。 */
+        /**
+         * 当前真实亮度（0..1，滑杆语义）——手势柱条的基准。
+         *
+         * 803：旧实现柱条硬编码从 1.0 起步，与系统实际亮度脱节，用户
+         * 「往下拖」的前半段写的就是当前值附近的值 → 体感「没多大变化」。
+         */
+        fun currentBrightness01(): Double
+
+        /** 手势：左侧纵拖调亮度（增量 0..1，写入 surface 窗 + 控件窗）。 */
         fun onGestureBrightness(delta01: Double)
 
         /**
@@ -388,7 +401,12 @@ class NativePlayerScreenView(
         playPauseProvider = { playPauseButton },
         // 跨界 hop 两端（Flutter hopRight/hopLeft）：左组尾 = 传输组末项
         //（nextButton，无下一集时是空占位仍可聚焦）；右组头 = trailing 首项。
-        leftTailProvider = { nextButton },
+        // 694：左组尾 = 跳过片头/片尾（TV 时紧挨播放组，对齐 Flutter leading）；
+        // 右组头 = 弹幕。跨界 hop 两端（Flutter hopRight/hopLeft）。
+        leftTailProvider = {
+            if (lastState.tvMode && skipPromptChip.visibility == VISIBLE) skipPromptChip
+            else nextButton
+        },
         rightHeadProvider = { danmakuButton },
         controlsVisibleProvider = { controlsVisible },
         onSeekRelative = { deltaMs ->
@@ -407,12 +425,63 @@ class NativePlayerScreenView(
         onExtendAutoHide = { scheduleAutoHide() },
     )
 
-    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
-        // TV 模式才接管遥控器语义；手机（触摸）不拦按键。
-        if (lastState.tvMode && tvKeyRouter.handleKey(keyCode, event)) {
+    /**
+     * 694 真机回归（遥控按了没反应/看不到焦点）：改覆写 **dispatchKeyEvent**
+     * 而非 `onKeyDown`——ViewGroup 分发模型里 `onKeyDown` 只在「根自身持焦」
+     * 时才被调用；子控件持焦（正常状态）时按键直达子视图链、路由器根本不
+     * 运行（旧注释「onKeyDown 在事件进入子视图链之前调用」的前提不成立）。
+     * `dispatchKeyEvent` 任何焦点状态都会被调：先走 tvKeyRouter，未消费的
+     * fallthrough 给 super（焦点导航/控件点击）。
+     */
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            logSink("[key] code=${event.keyCode} repeat=${event.repeatCount} focus=${findFocus()?.javaClass?.simpleName}")
+        }
+        // 694：返回键双保险——DOWN/UP 都吞掉，UP 走 handleBack 三层语义
+        //（关面板/片尾卡 → 隐控件 → 退出）。防 Dialog 默认取消路径
+        //（旧 setCancelable(true) + dismiss→close 把整个原生 UI 关掉露出
+        // 黑底，真机「面板开着按返回跳黑屏」根因）。
+        if (event.keyCode == KeyEvent.KEYCODE_BACK ||
+            event.keyCode == KeyEvent.KEYCODE_ESCAPE
+        ) {
+            if (event.action == KeyEvent.ACTION_UP) handleBack()
             return true
         }
-        return super.onKeyDown(keyCode, event)
+        // 694：面板模态焦点约束（对齐 Flutter FocusScope）——面板/标记卡
+        // 开着时方向键只在面板内遍历，不外逃到底栏/进度条。
+        val modalRoot: android.view.ViewGroup? = when {
+            segmentCardOpen -> segmentCard
+            activePanel != null -> panelContainer
+            else -> null
+        }
+        if (modalRoot != null && event.action == KeyEvent.ACTION_DOWN) {
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN -> {
+                    val rows = focusableRowsOf(modalRoot)
+                    val cur = rows.indexOfFirst { it.hasFocus() }
+                    val step = if (event.keyCode == KeyEvent.KEYCODE_DPAD_UP) -1 else 1
+                    // 694：焦点被裸 View 持走时（cur<0）落到首行，不再静默不动。
+                    val target =
+                        if (cur < 0) rows.firstOrNull() else rows.getOrNull(cur + step)
+                    target?.requestFocus()
+                    return true
+                }
+                KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                    // 先给焦点行自己处理（滑杆步进），否则消化防外逃。
+                    val focused = modalRoot.findFocus()
+                    if (focused != null && focused !== modalRoot &&
+                        focused.dispatchKeyEvent(event)
+                    ) {
+                        return true
+                    }
+                    return true
+                }
+            }
+        }
+        if (lastState.tvMode && tvKeyRouter.handleKey(event.keyCode, event)) {
+            return true
+        }
+        return super.dispatchKeyEvent(event)
     }
 
     // ── 视图 ──────────────────────────────────────────────────────
@@ -430,6 +499,10 @@ class NativePlayerScreenView(
      * 锁定态只保留单击（Flutter：`_lockController.locked ? null : ...`）。
      */
     private val tapLayer = View(context).apply {
+        // 694：手势层显式不可聚焦——裸 View 抢走 DPAD 焦点（不画环）会让
+        // 自愈误判「已持焦」，真机「焦点再也不出现」根因（himi_logs focus=View）。
+        isFocusable = false
+        isFocusableInTouchMode = false
         isClickable = true
         setBackgroundColor(Color.TRANSPARENT)
         setOnClickListener {
@@ -437,8 +510,11 @@ class NativePlayerScreenView(
             // tap → 会把刚弹出的片头片尾卡立刻收走（真机回归「面板弹出就
             // 自动收回」）。长按后短窗内忽略 tap。
             if (System.currentTimeMillis() < suppressTapUntilMs) return@setOnClickListener
-            // 锁定态点屏不显示顶栏（Flutter：只浮现左缘解锁钮）。
-            if (lastState.locked) return@setOnClickListener
+            // 698 N80：锁定态点屏浮现锁钮并重起自动隐藏（对齐 Flutter）。
+            if (lastState.locked) {
+                setControlsVisible(true)
+                return@setOnClickListener
+            }
             if (activePanel != null) {
                 closePanel()
                 return@setOnClickListener
@@ -664,6 +740,16 @@ class NativePlayerScreenView(
     private var brightness01 = 1.0
     private var volume01 = 1.0
 
+    /**
+     * 803：柱条基准同步（拖拽开始时调用）——亮度取宿主真实值、音量取
+     * 播放器当前音量，避免硬编码 1.0 造成的「起点错位」。
+     */
+    private fun syncDragBaseline() {
+        brightness01 = (listener?.currentBrightness01() ?: brightness01)
+            .coerceIn(0.0, 1.0)
+        volume01 = lastState.volume.coerceIn(0.0, 1.0)
+    }
+
     /** 柱条 800ms 后隐藏（独立句柄，与手势提示互不干扰）。 */
     private fun scheduleVerticalBarHide() {
         hideVerticalBar?.let { mainHandler.removeCallbacks(it) }
@@ -758,7 +844,12 @@ class NativePlayerScreenView(
         context,
         object : android.view.GestureDetector.SimpleOnGestureListener() {
 
-            override fun onDown(e: MotionEvent): Boolean = true
+            override fun onDown(e: MotionEvent): Boolean {
+                // 803：每次新触摸先把柱条基准同步到真实值（亮度/音量），
+                // 否则拖拽起点恒 100%（体感「没多大变化」的直接原因之一）。
+                syncDragBaseline()
+                return true
+            }
 
             // 双击：播放/暂停。
             override fun onDoubleTap(e: MotionEvent): Boolean {
@@ -1000,6 +1091,12 @@ class NativePlayerScreenView(
     private val skipPromptIcon = TextView(context)
     private val skipPromptLabel = TextView(context)
     private val trailingGroup = LinearLayout(context)
+
+    // 695：媒体徽章行（进度条上方右对齐）+ 视频详细信息按钮（底栏最右）。
+    private val mediaBadgeRow = LinearLayout(context)
+
+    /** 695：视频详细信息按钮（持久实例——TV 焦点链要求跨重建稳定）。 */
+    private var mediaInfoButtonView: View? = null
     /** trailing 的测量级缩放容器（等价 Flutter FittedBox(scaleDown)）。 */
     private val trailingBox = ScaleDownBox(context)
     private val bottomSpeedChip = LinearLayout(context)
@@ -1070,6 +1167,9 @@ class NativePlayerScreenView(
     // GONE → 控件全消失（真机回归「只有画面没控件」）。
     private val panelScrim = View(context).apply {
         // 深色面板用中等遮罩区分层次（587：黑 45%）。
+        // 694：遮罩显式不可聚焦（防裸 View 抢 DPAD 焦点）。
+        isFocusable = false
+        isFocusableInTouchMode = false
         setBackgroundColor(NPTheme.SCRIM_DIM)
         visibility = GONE
         setOnClickListener { closePanel() }
@@ -1094,6 +1194,9 @@ class NativePlayerScreenView(
     private val decodePopover = LinearLayout(context)
     private val segmentCard = LinearLayout(context)
     private val segmentScrim = View(context).apply {
+        // 694：遮罩显式不可聚焦（防裸 View 抢 DPAD 焦点）。
+        isFocusable = false
+        isFocusableInTouchMode = false
         setBackgroundColor(NPTheme.SCRIM_DIM)
         visibility = GONE
         setOnClickListener {
@@ -1131,6 +1234,125 @@ class NativePlayerScreenView(
     private val roomBroadcastIcon = TextView(context)
 
     // ── 视图装配 ──────────────────────────────────────────────────
+
+    /**
+     * 695：重建媒体徽章行内容——进度条上方**居中**、玻璃矩形圆角胶囊；
+     * 仅非房间（产品拍板）。每次状态推送调用（assemble 建容器，本函数填内容）。
+     */
+    private fun updateMediaBadges() {
+        mediaBadgeRow.removeAllViews()
+        val badges = parseMediaBadges(lastState.mediaInfoJson)
+        // 698 N79：锁定态徽章行随其他控件一起隐藏（否则锁定后仍残留、
+        // 且不自动隐藏）。
+        if (lastState.isRoom || badges.isEmpty() || lastState.locked) {
+            mediaBadgeRow.visibility = View.GONE
+            return
+        }
+        mediaBadgeRow.orientation = LinearLayout.HORIZONTAL
+        mediaBadgeRow.gravity = Gravity.END
+        for (b in badges) {
+            val chip = TextView(context)
+            chip.text = b
+            chip.setTextColor(Color.WHITE)
+            chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            chip.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            // 圆角矩形（radius 6 + 纵向内距 3，非药丸/椭圆——695 真机回归）
+            chip.background = glassBackground(6)
+            chip.setPadding(dp(8), dp(3), dp(8), dp(3))
+            mediaBadgeRow.addView(chip, llp(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, 6))
+        }
+        mediaBadgeRow.visibility = View.VISIBLE
+    }
+
+    /** 695：解析 Dart 预格式化 JSON 的徽章列表。 */
+    private fun parseMediaBadges(json: String?): List<String> {
+        if (json.isNullOrEmpty()) return emptyList()
+        return try {
+            val arr = org.json.JSONObject(json).optJSONArray("badges") ?: return emptyList()
+            (0 until arr.length()).map { arr.optString(it) }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    /**
+     * 695：「视频详细信息」面板——可滚动；每个分组一张矩形玻璃卡片；
+     * 组内每条信息纵向独占一行（左中文标签、右英文值）。数据为 Dart
+     * 预格式化 JSON，本方法只解析渲染（四壳同构）。
+     */
+    /** 695：解析详情分组（Dart 预格式化 JSON）。 */
+    private fun parseMediaGroups(json: String?): List<Pair<String, List<Pair<String, String>>>> {
+        if (json.isNullOrEmpty()) return emptyList()
+        return try {
+            val groups = org.json.JSONObject(json).optJSONArray("groups")
+                ?: return emptyList()
+            (0 until groups.length()).map { gi ->
+                val g = groups.getJSONObject(gi)
+                val rows = g.optJSONArray("rows")
+                val pairs = if (rows == null) {
+                    emptyList()
+                } else {
+                    (0 until rows.length()).map { ri ->
+                        val r = rows.getJSONObject(ri)
+                        Pair(r.optString("label"), r.optString("value"))
+                    }
+                }
+                Pair(g.optString("title"), pairs)
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    /**
+     * 695：「视频详细信息」体——走既有侧板（openPanel 分发）；每个分组
+     * 一张矩形玻璃卡片；组内每条信息纵向独占一行（左中文标签、右英文值）。
+     */
+    private fun buildMediaInfoContent() {
+        val col = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        for ((title, rows) in parseMediaGroups(lastState.mediaInfoJson)) {
+            if (rows.isEmpty()) continue
+            val card = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                background = glassBackground(10)
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+            }
+            val gt = TextView(context).apply {
+                text = title
+                setTextColor(Color.argb(178, 255, 255, 255))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            }
+            card.addView(gt, lp(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+            for ((label, value) in rows) {
+                val row = LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                val lv = TextView(context).apply {
+                    text = label
+                    setTextColor(Color.argb(138, 255, 255, 255))
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                }
+                row.addView(lv, lp(dp(96), dp(24)))
+                val vv = TextView(context).apply {
+                    text = value
+                    setTextColor(Color.WHITE)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                    gravity = Gravity.END
+                }
+                row.addView(
+                    vv,
+                    LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f),
+                )
+                card.addView(row, lp(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+            }
+            col.addView(card, LinearLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT,
+            ).also { it.topMargin = dp(8) })
+        }
+        panelContainer.addView(scrollWrap(col))
+    }
 
     /** 组装层级：tapLayer → topBar → bottomBar → 面板层。 */
     private fun buildHierarchy() {
@@ -1211,6 +1433,9 @@ class NativePlayerScreenView(
             // 关闭 = 关设置项（下次进播放页不再自动弹）。
             listener?.onCloseDebugPanel()
         }
+        debugPanel.onToggleAnime4K = {
+            listener?.onToggleAnime4K()
+        }
         // 限高：分组全展开时约 30 行，小屏上必须可滚动而不是溢出屏幕。
         debugPanel.applyMaxHeight(resources.displayMetrics.heightPixels)
 
@@ -1258,6 +1483,10 @@ class NativePlayerScreenView(
         // 路径必须自己接一次，rebuildBars() 里的调用保留供 TV 重排后重绑。
         configureSeekListeners()
         configureTransportListeners()
+        // 694：与上两条同款坑——applyFocusability 此前也只在 rebuildBars()
+        // 里调（仅 tvMode 翻转触发）；初始化路径自己建一次焦点链 + 种焦，
+        // 防「遥控看不到任何焦点」。
+        applyFocusability()
     }
 
     /**
@@ -1273,6 +1502,14 @@ class NativePlayerScreenView(
         // 否则对已有 parent 的子视图重复 addView 会抛 IllegalStateException。
         topBar.removeAllViews()
         clockWrap.removeAllViews()
+        // 694 真机回归（TV 黑屏根因）：TV 首次 applyState 触发 rebuildBars
+        // 二次进入本函数时，topTail 未清空 → topTail.addView(networkText) 抛
+        // "The specified child already has a parent" → 原生 UI 打开失败回退
+        // Flutter 表面路径 → 有声无画（手机 tvMode=false 不触发 rebuild 所以
+        // 一直正常）。topTail 与 chip 自身子项一并清空（speedChip 每次重建
+        // iconView/label，不清会叠加子 View）。
+        topTail.removeAllViews()
+        speedChip.removeAllViews()
         topBar.orientation = LinearLayout.HORIZONTAL
         topBar.gravity = Gravity.CENTER_VERTICAL
         applyBarInsets()
@@ -1352,6 +1589,24 @@ class NativePlayerScreenView(
         )
         topTail.addView(speedChip, llp(LinearLayout.LayoutParams.WRAP_CONTENT, dp(32), 8))
 
+        // 解码胶囊（SW/HW/HW+）：放引擎（内核）控件左侧，点击循环切换。
+        decodeChip.setTextColor(Color.WHITE)
+        decodeChip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+        decodeChip.gravity = Gravity.CENTER
+        decodeChip.includeFontPadding = false
+        decodeChip.setPadding(dp(9), dp(6), dp(9), dp(6))
+        decodeChip.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        // 771：去玻璃胶囊（用户拍板，全播放器壳统一）——透明底白字。
+        decodeChip.background = null
+        decodeChip.isClickable = true
+        decodeChip.minimumHeight = dp(32)
+        decodeChip.setOnClickListener { cycleDecodeMode() }
+        // 694 布局对齐：TV 的解码/内核胶囊在**底栏**（Flutter TV 同款序：
+        // 弹幕 → 解码 → 内核 → 画质…），手机挂顶栏尾簇。
+        if (!lastState.tvMode) {
+            topTail.addView(decodeChip, llp(LinearLayout.LayoutParams.WRAP_CONTENT, dp(34), 8))
+        }
+
         // 内核胶囊（显示短名，点击打开右侧内核面板）
         kernelChip.setTextColor(Color.WHITE)
         kernelChip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
@@ -1364,17 +1619,14 @@ class NativePlayerScreenView(
         // 与图标胶囊同高（32dp）：内容不同的芯片各自成高 → 高低不齐。
         kernelChip.minimumHeight = dp(32)
         kernelChip.setOnClickListener { openPanel(PANEL_KERNEL) }
-        topTail.addView(kernelChip, llp(LinearLayout.LayoutParams.WRAP_CONTENT, dp(34), 8))
+        if (!lastState.tvMode) {
+            topTail.addView(kernelChip, llp(LinearLayout.LayoutParams.WRAP_CONTENT, dp(34), 8))
+        }
 
         // 字幕样式胶囊（tune 图标，点击打开右侧显示调节面板）
         configureIconChip(subtitleStyleChip, NativePlayerIcons.ICON_TUNE)
         subtitleStyleChip.setOnClickListener { openPanel(PANEL_DISPLAY) }
         topTail.addView(subtitleStyleChip, llp(dp(30), dp(30), 8))
-
-        // 解码胶囊（memory 图标，点击打开右侧解码模式面板）
-        configureIconChip(decodeChip, NativePlayerIcons.ICON_MEMORY)
-        decodeChip.setOnClickListener { openPanel(PANEL_DECODE) }
-        topTail.addView(decodeChip, llp(dp(30), dp(30), 8))
 
         // 画面比例（循环切换）
         videoFitIcon.typeface = NativePlayerIcons.typeface(context)
@@ -1430,7 +1682,7 @@ class NativePlayerScreenView(
         )
     }
 
-    /** 顶栏玻璃图标胶囊（内核/字幕样式/解码共用）。 */
+    /** 顶栏图标胶囊（字幕样式用）。771：去玻璃胶囊——透明底白图标。 */
     private fun configureIconChip(chip: TextView, codePoint: Int) {
         chip.text = String(Character.toChars(codePoint))
         chip.typeface = NativePlayerIcons.typeface(context)
@@ -1439,7 +1691,7 @@ class NativePlayerScreenView(
         chip.gravity = Gravity.CENTER
         chip.includeFontPadding = false
         chip.setPadding(dp(6), dp(6), dp(6), dp(6))
-        chip.background = chipBackground(false)
+        chip.background = null
         chip.isClickable = true
         // 统一最小高（照抄鸿蒙 Chip/IconChip 观感一致）：文本芯片与图标
         // 芯片内容高度不同 → 各自成高，同排高低不齐（截图回归）。
@@ -1530,30 +1782,196 @@ class NativePlayerScreenView(
             speedChip, kernelChip, subtitleStyleChip, decodeChip,
             videoFitIcon, rotateIcon, prevButton, playPauseButton, nextButton,
             lockButton, bottomSpeedChip, panelToggleButton,
+            // 694：跳过片头/片尾胶囊必须可聚焦（Flutter _skipPromptFocusNode
+            // 对齐；此前漏掉 → TV 遥控选不中跳过）。
+            skipPromptChip,
+            // 694：进度条必须可聚焦（此前完全不在链上 → 遥控到不了进度条）。
+            // 左右键快进退由 TvKeyRouter 特例接管（对齐 Flutter SeekBar 语义）。
+            seekBar,
         ) + (0 until trailingGroup.childCount).map { trailingGroup.getChildAt(it) }
-        focusables.forEach { makeFocusable(it) }
+        // 694：环圆角对齐 Flutter（胶囊 10 / 常规 8）。
+        val capsules = setOf<View>(
+            speedChip, kernelChip, subtitleStyleChip, decodeChip,
+            bottomSpeedChip, skipPromptChip,
+        )
+        focusables.forEach {
+            makeFocusable(
+                it,
+                radiusDp = if (capsules.contains(it)) NPTheme.RADIUS_CHIP else 8,
+            )
+        }
+        // 694：可聚焦性就绪后**强制**聚焦播放/暂停键（Flutter hopLeft/hopRight
+        // 中枢）——刚重建完 bars 焦点本就重置，无条件抢占安全。
+        post { forcePlayPauseFocus() }
     }
 
-    /** 把一个控件变成 D-pad 可达：可聚焦 + 聚焦时画 3px #C1C2FE 环。 */
-    private fun makeFocusable(view: View) {
-        view.isFocusable = true
-        view.isFocusableInTouchMode = false
-        if (view is TextView || view is LinearLayout) {
-            val base = view.background
-            view.setOnFocusChangeListener { v, hasFocus ->
-                v.background = if (hasFocus) {
-                    GradientDrawable().apply {
-                        shape = GradientDrawable.RECTANGLE
-                        cornerRadius = dp(NPTheme.RADIUS_CHIP).toFloat()
-                        setColor(Color.TRANSPARENT)
-                        setStroke(dp(NPTheme.SEEK_FOCUS_RING), NPTheme.FOCUS_RING)
-                    }
-                } else {
-                    base
-                }
-                // 【不改几何】焦点只画环（照抄鸿蒙 BORDER_FOCUS）：旧实现
-                // scaleX/Y 1.1 会连带放大命中区 → 焦点态相邻控件误触。
+    /**
+     * 694 TV 焦点种子：控件可见且无人持焦时补种到播放/暂停键。触发点：
+     * 控件重新显示（自动隐藏后焦点被清）/ 面板关闭归还失败 / 窗口重新
+     * 获得输入焦点（遥控唤醒）。
+     */
+    private fun seedTvFocusIfEmpty() {
+        if (!lastState.tvMode || !controlsVisible) return
+        if (hasValidControlFocus()) {
+            logSink("[focus] seed-skip 持焦=${findFocus()?.javaClass?.simpleName}")
+            return
+        }
+        requestFocusAny("seed")
+    }
+
+    /**
+     * 694 焦点自愈（每个状态推送 ~200ms 一次）：面板开着且焦点丢了/跑出面板
+     * → 焦点回面板行（面板内正常移动**不干预**——真机「面板内上下移不动」
+     * 根因是旧版每次推送都无条件 restore 拉回记录行）；否则无有效焦点 →
+     * 补种。覆盖一切丢焦路径（点跳过/设标记/隐藏再现/切引擎）。
+     */
+    private fun healTvFocus() {
+        if (!lastState.tvMode || !controlsVisible) return
+        if (activePanel != null || segmentCardOpen) {
+            val root: android.view.ViewGroup =
+                if (segmentCardOpen) segmentCard else panelContainer
+            val cur = findFocus()
+            val inside =
+                cur != null && cur !== this && cur.isShown && rootIsAncestor(cur, root)
+            if (!inside) restorePanelFocus()
+            return
+        }
+        if (!hasValidControlFocus()) requestFocusAny("heal")
+    }
+
+    /**
+     * 694：「有效持焦」判据 = 焦点在**带焦点标记的控件**上（makeFocusable
+     * 打标）且可见。真机根因（himi_logs 实证 focus=View）：焦点会被无标记的
+     * 裸 View（手势层/遮罩等）持走——不画环看不见，旧判据又当「已持焦」
+     * 跳过补种 → 「控件再现后焦点再也不出现」。
+     */
+    private fun hasValidControlFocus(): Boolean {
+        val cur = findFocus() ?: return false
+        return cur !== this && cur.isShown && cur.tag === focusMarker
+    }
+
+    /** 694：逐级兜底聚焦（playPause 失败不再静默放弃）。 */
+    private fun requestFocusAny(reason: String) {
+        for (v in listOf<View>(playPauseButton, prevButton, nextButton, seekBar)) {
+            if (v.isShown && v.requestFocus()) {
+                logSink("[focus] $reason → ${v.javaClass.simpleName} ok=true")
+                return
             }
+        }
+        val rows = (0 until trailingGroup.childCount)
+            .map { trailingGroup.getChildAt(it) }
+            .filter { it.isShown && it.tag === focusMarker }
+        val ok = rows.firstOrNull()?.requestFocus() == true
+        logSink("[focus] $reason → fallback ok=$ok rows=${rows.size}")
+    }
+
+    private fun rootIsAncestor(view: View, root: android.view.ViewGroup): Boolean {
+        var p: android.view.ViewParent? = view.parent
+        while (p != null) {
+            if (p === root) return true
+            p = p.parent
+        }
+        return false
+    }
+
+    /**
+     * 694：显式焦点链（对齐 Flutter TV 导航模型——Flutter 用 hopLeft/hopRight
+     * + focusNode 显式管跳转；几何搜索在 ScaleDownBox/权重空槽间不可靠，是
+     * 「字幕/音轨/选集/倍速到不了」的根因）。按 Flutter 底栏序逐接
+     * nextFocusRight/Left（动态跳过 GONE），纵向行内 ↑ ↔ 进度条 ↓ ↔ 播放键。
+     * applyState 可见性更新后重接。
+     */
+    private fun wireFocusChain() {
+        if (!lastState.tvMode) return
+        val row = listOfNotNull(
+            prevButton, playPauseButton, nextButton,
+            skipPromptChip, danmakuButton, decodeChip, kernelChip,
+            versionButton, displayAdjustButton, subtitleButton, audioButton,
+            episodeButton, bottomSpeedChip, panelToggleButton,
+        ).filter { it.visibility == VISIBLE }
+        row.forEach { if (it.id == View.NO_ID) it.id = View.generateViewId() }
+        if (seekBar.id == View.NO_ID) seekBar.id = View.generateViewId()
+        for (i in row.indices) {
+            val cur = row[i]
+            cur.nextFocusLeftId = if (i > 0) row[i - 1].id else View.NO_ID
+            cur.nextFocusRightId = if (i < row.size - 1) row[i + 1].id else View.NO_ID
+            cur.nextFocusUpId = seekBar.id
+            if (cur !== playPauseButton) cur.nextFocusDownId = playPauseButton.id
+        }
+        seekBar.nextFocusDownId = playPauseButton.id
+    }
+
+    /** 694：重建 bars 后强制聚焦播放键（带兜底链与取证）。 */
+    private fun forcePlayPauseFocus() {
+        if (!lastState.tvMode || !controlsVisible) return
+        requestFocusAny("rebuild")
+    }
+
+    /** 694：遥控唤醒窗口（真实输入焦点时序）→ 兜底补种。 */
+    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+        super.onWindowFocusChanged(hasWindowFocus)
+        if (hasWindowFocus) {
+            logSink("[focus] windowFocus gain cur=${findFocus()?.javaClass?.simpleName}")
+            post { seedTvFocusIfEmpty() }
+        }
+    }
+
+    /** 694：焦点标记——makeFocusable 的控件打标；有效持焦判据用它过滤裸 View。 */
+    private val focusMarker = Any()
+
+    /**
+     * 把一个控件变成 D-pad 可达：可聚焦 + 聚焦时画 Flutter TvFocusable
+     * 同款焦点环（3px 主色描边 + 55% 主色发光 + 1.06 缩放动画）。
+     *
+     * [radiusDp]：Flutter 规范——胶囊 10、常规控件 8。
+     */
+    private fun makeFocusable(view: View, radiusDp: Int = 8) {
+        // 695：遥控焦点（可聚焦 + 焦点环 + touch 聚焦）是 TV 专属——真机
+        // 回归：手机模式点按控件即持焦画环，看起来像 TV 遥控焦点。手机
+        // 模式一律不建（单点收口，覆盖全部 6 处调用：底栏控件/面板行/搜索框）。
+        if (!lastState.tvMode) return
+        view.isFocusable = true
+        // 694：必须允许 touch mode 聚焦——真机（手机 TV 模式）触摸后进入
+        // touch mode，focusableInTouchMode=false 的视图 requestFocus() 一律
+        // 返回 false（「fallback ok=false rows=7」连环根因）。与 Flutter
+        // TvFocusable 点击可聚焦语义一致。
+        view.isFocusableInTouchMode = true
+        view.tag = focusMarker
+        // 694：环对任意 View 绘制（旧类型门槛让 GlassSeekBarView 入链也
+        // 不画环）。基线各自保存/恢复。
+        val base = view.background
+        val baseForeground = view.foreground
+        fun ring(): android.graphics.drawable.Drawable {
+            // 完全对齐 Flutter TvFocusable：Border.all(primary, 3px) +
+            // BoxShadow(primary 55%, blur 14)。发光用粗半透明描边层模拟。
+            val glow = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(radiusDp).toFloat()
+                setColor(Color.TRANSPARENT)
+                setStroke(dp(6), NPTheme.FOCUS_GLOW)
+            }
+            val core = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(radiusDp).toFloat()
+                setColor(Color.TRANSPARENT)
+                setStroke(dp(NPTheme.SEEK_FOCUS_RING), NPTheme.FOCUS_RING)
+            }
+            return android.graphics.drawable.LayerDrawable(arrayOf(glow, core))
+        }
+        view.setOnFocusChangeListener { v, hasFocus ->
+            // 环同时挂 background + foreground（真机「看不到任何焦点」保险：
+            // 个别控件的背景层会盖住 background 环；foreground 恒在内容之上）。
+            v.background = if (hasFocus) ring() else base
+            v.foreground = if (hasFocus) ring() else baseForeground
+            // 694：聚焦缩放 1.06（90ms 减速，对齐 Flutter PressableScale）。
+            // 与 Flutter AnimatedScale 同语义：命中区随视觉缩放。
+            v.animate()
+                .setDuration(90)
+                .setInterpolator(android.view.animation.DecelerateInterpolator())
+                .scaleX(if (hasFocus) 1.06f else 1.0f)
+                .scaleY(if (hasFocus) 1.06f else 1.0f)
+                .start()
+            logSink("[focus] ${v.javaClass.simpleName}@${Integer.toHexString(v.hashCode())} → $hasFocus")
         }
     }
 
@@ -1590,6 +2008,10 @@ class NativePlayerScreenView(
         bottomBar.addView(logoImage, lp(dp(NPTheme.LOGO_WIDTH), dp(NPTheme.LOGO_HEIGHT)))
         logoSpacer.visibility = GONE
         bottomBar.addView(logoSpacer, lp(LayoutParams.MATCH_PARENT, dp(4)))
+        // 695：媒体徽章行（进度条上方居中、玻璃矩形圆角胶囊、不遮挡标识图；
+        // 仅非房间，产品拍板）。内容由 updateMediaBadges() 按状态推送刷新——
+        // 组装时 mediaInfoJson 常为空（首帧），只挂容器，勿在此处建内容。
+        bottomBar.addView(mediaBadgeRow, lp(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
         // 进度条行：时间(56/78) · Slider · 时间
         seekRow.orientation = LinearLayout.HORIZONTAL
@@ -1701,6 +2123,17 @@ class NativePlayerScreenView(
             openPanel(PANEL_DANMAKU)
         }
         trailingGroup.addView(danmakuButton, llp(dp(32), dp(32)))
+        // 694 布局对齐 Flutter TV：解码 → 内核 跟在弹幕后（手机挂顶栏尾簇）。
+        if (lastState.tvMode) {
+            trailingGroup.addView(
+                decodeChip,
+                llp(LinearLayout.LayoutParams.WRAP_CONTENT, dp(34), NPTheme.CONTROL_GAP),
+            )
+            trailingGroup.addView(
+                kernelChip,
+                llp(LinearLayout.LayoutParams.WRAP_CONTENT, dp(34), NPTheme.CONTROL_GAP),
+            )
+        }
         versionButton = badgeButton(
             NativePlayerIcons.ICON_HIGH_QUALITY,
             { badgeText(lastState.versions.size) },
@@ -1758,6 +2191,22 @@ class NativePlayerScreenView(
         applyPressFeedback(panelToggleButton)
         trailingGroup.addView(panelToggleButton, llp(dp(32), dp(32), NPTheme.CONTROL_GAP))
 
+        // 695：视频详细信息按钮（底栏最右；仅非房间显示，产品拍板）。
+        // **成员实例复用**（同兄弟按钮）：临时实例每次重建会丢焦点标记（TV
+        // 遥控到不了）；持久实例在 applyFocusability 时入链、重建 re-add 不变。
+        //
+        // 房间/单人切换不重建底栏（rebuildBars 只在手机↔TV 切换时触发），
+        // 所以这里恒 add，由 [applyLayoutMode] 按 `isRoom` 统一显隐——否则
+        // 构建期判一次 isRoom 会残留到房间模式（真机：房间底栏多一个信息钮）。
+        val infoBtn = mediaInfoButtonView
+            ?: iconButton(NativePlayerIcons.ICON_INFO) {
+                openPanel(PANEL_MEDIA_INFO)
+            }.also { mediaInfoButtonView = it }
+        trailingGroup.addView(
+            infoBtn,
+            llp(dp(32), dp(32), NPTheme.CONTROL_GAP),
+        )
+
         // HDR 徽标：Flutter 控制层**没有**这个元素（只在调试面板里体现），
         // 原生多画一个会与 Flutter 观感不一致 → 移除，HDR 信息走诊断行。
 
@@ -1777,14 +2226,17 @@ class NativePlayerScreenView(
         leadingSlot.addView(leadingGroup)
         leadingGroup.layoutParams = LinearLayout.LayoutParams(dp(NPTheme.TIME_CELL), dp(44))
         // 跳过胶囊挂在锁钮列后（同鸿蒙 leading 槽顺序）。
-        leadingSlot.addView(
-            skipPromptChip,
-            llp(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                8,
-            ),
-        )
+        // 694：TV 改挂 trailingGroup 首位（对齐 Flutter TV 序），仅手机留此。
+        if (!lastState.tvMode) {
+            leadingSlot.addView(
+                skipPromptChip,
+                llp(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    8,
+                ),
+            )
+        }
         leadingSlot.layoutParams = LinearLayout.LayoutParams(
             0,
             dp(NPTheme.TRANSPORT_PLAY),
@@ -1811,9 +2263,39 @@ class NativePlayerScreenView(
             1f,
         )
 
-        buttonRow.addView(leadingSlot)
-        buttonRow.addView(transportGroup)
-        buttonRow.addView(trailingBox)
+        // 694 布局对齐 Flutter PlayerBottomRow：TV(centered=false) = 传输组
+        // 置左 + trailing 贴右、中间留白；手机(centered=true) = 锁列权重槽 |
+        // 传输组居中 | trailing 权重槽（等宽 → 传输组精确居中）。
+        if (lastState.tvMode) {
+            trailingBox.layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                dp(NPTheme.TRANSPORT_PLAY),
+            )
+            buttonRow.addView(transportGroup)
+            // 694：跳过片头/片尾紧挨播放组右侧、留白之前（对齐 Flutter
+            // PlayerBottomRow 的 leading 表语义：[transport][leading]…[trailing]）。
+            buttonRow.addView(
+                skipPromptChip,
+                llp(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    8,
+                ),
+            )
+            buttonRow.addView(
+                View(context).apply {
+                    // 694：留白槽显式不可聚焦（防裸 View 抢焦点）。
+                    isFocusable = false
+                    isFocusableInTouchMode = false
+                },
+                LinearLayout.LayoutParams(0, 1, 1f),
+            )
+            buttonRow.addView(trailingBox)
+        } else {
+            buttonRow.addView(leadingSlot)
+            buttonRow.addView(transportGroup)
+            buttonRow.addView(trailingBox)
+        }
         // 控件行与进度条行间距 8（Flutter SizedBox(height: 8)）。
         bottomBar.addView(
             buttonRow,
@@ -1872,6 +2354,11 @@ class NativePlayerScreenView(
         val host = FrameLayout(context).apply {
             clipChildren = false
             clipToPadding = false
+            // 694：host 也热——OK/点击落在 host（角标区）时转发给 onClick
+            //（真机「字幕/音轨/选集 OK 点不开面板」根因：listener 只挂在
+            // 内层 icon，而 D-pad OK 作用在可聚焦的 host 上）。
+            isClickable = true
+            setOnClickListener { onClick() }
         }
         host.addView(iconButton(codePoint, onClick), lp(dp(28), dp(28), Gravity.CENTER))
         val badge = TextView(context).apply {
@@ -2260,16 +2747,36 @@ class NativePlayerScreenView(
         val available = videoAreaWidth()
         val target = (available * 0.42f).toInt()
         // 694：弹幕弹窗加宽到 480dp——搜索结果（剧名·集名）完整显示。
-        val maxDp = if (panel == PANEL_DANMAKU) 480 else NPTheme.PANEL_MAX_WIDTH
+        val maxDp = if (panel == PANEL_DANMAKU || panel == PANEL_MEDIA_INFO) 480 else NPTheme.PANEL_MAX_WIDTH
         return target.coerceIn(dp(NPTheme.PANEL_MIN_WIDTH.toInt()), dp(maxDp.toInt()))
     }
 
     /** 打开面板（同类型再点为切换关闭）。 */
     private fun openPanel(panel: String) {
-        activePanel = if (activePanel == panel) null else panel
+        val closing = activePanel == panel
+        if (!closing) {
+            // 焦点源先捕获（renderOverlays 尾部会把焦点移进面板）。
+            focusBeforePanel = focusBeforePanel ?: findFocus()
+            panelFocusRowIndex = 0
+            if (panel == PANEL_EPISODE) {
+                // 694：选集面板打开焦点自动锁定**当前集**（对齐 Flutter
+                // autofocus=当前集），requestFocus 自动滚动到可见。
+                val cur = lastState.episodes
+                    .indexOfFirst { it.index == lastState.currentEpisodeIndex }
+                if (cur >= 0) panelFocusRowIndex = cur
+            }
+        }
+        activePanel = if (closing) null else panel
         listener?.onOpenPanel(panel)
         renderOverlays()
         scheduleAutoHide()
+        // 694 遥控对齐（Flutter：OK 开面板 → 焦点给面板首项；关闭 →
+        // 焦点归还给打开面板的控件）。开面板的聚焦由 renderOverlays 尾部
+        // restorePanelFocus **同步**完成（旧 post 异步与面板重建竞态 →
+        // 「打开面板有时有焦点有时没有」根因）。
+        if (closing) {
+            restoreFocusAfterPanel()
+        }
     }
 
     /** 关闭面板。 */
@@ -2281,6 +2788,69 @@ class NativePlayerScreenView(
         NativeLogoLoader.cancelPending()
         listener?.onClosePanel()
         renderOverlays()
+        restoreFocusAfterPanel()
+    }
+
+    /** 694：面板打开前的焦点源（关闭后归还，对齐 Flutter _closeSelectorPanel）。 */
+    private var focusBeforePanel: View? = null
+
+    private fun restoreFocusAfterPanel() {
+        val target = focusBeforePanel
+        focusBeforePanel = null
+        if (target != null && target.isAttachedToWindow && target.visibility == VISIBLE) {
+            target.requestFocus()
+            return
+        }
+        // 694：原焦点不可归还（已卸载/隐藏）→ 兜底补种，防遥控失焦。
+        seedTvFocusIfEmpty()
+    }
+
+    /** 694：面板重建保焦——记录当前焦点行索引（重建后按序号恢复）。 */
+    private var panelFocusRowIndex = 0
+
+    /**
+     * 面板内可聚焦行（深度优先，跳过不可见）。
+     * 694：按**焦点标记**收集而非 isFocusable——面板 ScrollView 自身可聚焦，
+     * 旧判据把它当「行」（focus=ScrollView、上下移不动、面板无焦点根因）。
+     */
+    private fun focusableRowsOf(root: android.view.ViewGroup): List<View> {
+        val out = mutableListOf<View>()
+        fun walk(v: View) {
+            if (v.visibility != VISIBLE) return
+            if (v.tag === focusMarker) {
+                out.add(v)
+                return
+            }
+            if (v is android.view.ViewGroup) {
+                for (i in 0 until v.childCount) walk(v.getChildAt(i))
+            }
+        }
+        for (i in 0 until root.childCount) walk(root.getChildAt(i))
+        return out
+    }
+
+    private fun rememberPanelFocus(root: android.view.ViewGroup) {
+        val focusedInView = root.findFocus() ?: return
+        val idx = focusableRowsOf(root).indexOf(focusedInView)
+        if (idx >= 0) panelFocusRowIndex = idx
+    }
+
+    /**
+     * 694 面板焦点稳定（「打开面板有时有焦点有时没有」根因：renderOverlays
+     * 每次 removeAllViews 重建会拆掉刚聚焦的行）：重建/开面板后把焦点放回
+     * 记录的行索引（首项兜底）。同步调用，无 post 竞态。
+     */
+    private fun restorePanelFocus() {
+        val root = when {
+            activePanel != null -> panelContainer
+            segmentCardOpen -> segmentCard
+            else -> return
+        }
+        val rows = focusableRowsOf(root)
+        if (rows.isEmpty()) return
+        val target = rows.getOrElse(panelFocusRowIndex) { rows.first() }
+        val ok = target.requestFocus()
+        logSink("[focus] panel-restore idx=$panelFocusRowIndex/${rows.size} ok=$ok")
     }
 
     /**
@@ -2335,6 +2905,8 @@ class NativePlayerScreenView(
             } else {
                 panelScrim.visibility = VISIBLE
                 panelContainer.visibility = VISIBLE
+                // 694 面板重建保焦：重建前记录焦点行索引（重建后恢复）。
+                rememberPanelFocus(panelContainer)
                 panelContainer.removeAllViews()
                 // 选集面板全高贴边（Flutter fullBleed：top/bottom/right 0、右圆角放平）；
                 // 常规面板上下避让（top safe+48 / bottom 116+safe），**拉伸全高**
@@ -2380,6 +2952,7 @@ class NativePlayerScreenView(
                 }
                 panelContainer.addView(panelHeader(panelTitle(panel)))
                 when (panel) {
+                    PANEL_MEDIA_INFO -> buildMediaInfoContent()
                     PANEL_SPEED -> buildSpeedContent()
                     PANEL_AUDIO -> buildTrackContent(
                         lastState.tracks.filter { it.type == "audio" },
@@ -2406,14 +2979,18 @@ class NativePlayerScreenView(
         }
         // 片头片尾卡
         if (segmentCardOpen) {
+            rememberPanelFocus(segmentCard)
             renderSegmentCard()
         } else {
             segmentCard.visibility = GONE
             segmentScrim.visibility = GONE
         }
+        // 694：重建/开面板后焦点稳定落位（索引优先、首项兜底，同步调用）。
+        restorePanelFocus()
     }
 
     private fun panelTitle(panel: String): String = when (panel) {
+        PANEL_MEDIA_INFO -> "视频详细信息"
         PANEL_SPEED -> "倍速"
         PANEL_AUDIO -> "音轨"
         PANEL_SUBTITLE -> "字幕"
@@ -2443,6 +3020,10 @@ class NativePlayerScreenView(
     /** 面板内容滚动包裹（weight 1 撑满拉伸面板，超长滚动）。 */
     private fun scrollWrap(content: View): ScrollView =
         ScrollView(context).apply {
+            // 694：滚动容器显式不可聚焦——它自身可聚焦会被当「行」
+            //（focus=ScrollView、面板上下移不动根因）。
+            isFocusable = false
+            isFocusableInTouchMode = false
             isFillViewport = true
             addView(content)
             layoutParams = LinearLayout.LayoutParams(
@@ -2466,6 +3047,8 @@ class NativePlayerScreenView(
             setPadding(dp(NPTheme.PANEL_PAD_H), dp(NPTheme.PANEL_PAD_V), dp(NPTheme.PANEL_PAD_H), dp(NPTheme.PANEL_PAD_V))
             isClickable = true
             setOnClickListener { onTap() }
+            // 694 遥控对齐：面板行可聚焦（D-pad 可达、OK 触发，同 Flutter）。
+            makeFocusable(this)
             addView(
                 TextView(context).apply {
                     text = label
@@ -2584,6 +3167,8 @@ class NativePlayerScreenView(
                     listener?.onSelectEpisode(ep.index)
                     closePanel()
                 }
+                // 694 遥控对齐：选集卡可聚焦（D-pad 选择、OK 切集）。
+                makeFocusable(this)
             }
             // 封面：选中主色描边框（2dp）+ 内裁圆角 8（外框 10）。
             val cover = ImageView(context).apply {
@@ -2687,6 +3272,8 @@ class NativePlayerScreenView(
                 setPadding(dp(NPTheme.PANEL_PAD_H), dp(NPTheme.PANEL_PAD_V), dp(NPTheme.PANEL_PAD_H), dp(NPTheme.PANEL_PAD_V))
                 isClickable = true
                 setOnClickListener { listener?.onToggleDanmaku() }
+                // 694 遥控对齐：弹幕开关行可聚焦。
+                makeFocusable(this)
                 addView(
                     TextView(context).apply {
                         text = "弹幕"
@@ -2735,6 +3322,8 @@ class NativePlayerScreenView(
                 }
             })
         }
+        // 694：搜索框入焦点行（带标记，面板方向键可达）。
+        makeFocusable(keywordInput)
         list.addView(
             LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -2755,6 +3344,8 @@ class NativePlayerScreenView(
                         setOnClickListener {
                             listener?.onSearchDanmaku(keywordInput.text.toString())
                         }
+                        // 694 遥控对齐：搜索按钮可聚焦。
+                        makeFocusable(this)
                     },
                 )
             },
@@ -2828,6 +3419,8 @@ class NativePlayerScreenView(
             setPadding(dp(NPTheme.PANEL_PAD_H), dp(8), dp(NPTheme.PANEL_PAD_H), dp(8))
             isClickable = true
             setOnClickListener { listener?.onBindDanmaku(hit.episodeId) }
+            // 694 遥控对齐：搜索结果行可聚焦（D-pad 可达、OK 绑定）。
+            makeFocusable(this)
             addView(
                 TextView(context).apply {
                     text = if (hit.animeTitle.isEmpty()) {
@@ -2879,6 +3472,8 @@ class NativePlayerScreenView(
                     listener?.onSwitchEngine(opt.id)
                     closePanel()
                 }
+                // 694 遥控对齐：引擎选项行可聚焦（D-pad 选择、OK 切换）。
+                makeFocusable(this)
             }
             // 单行「短名 · 简介」（对齐 Flutter PlayerKernelPanel 的
             // `label: '${shortLabel} · ${descriptionOf(engine)}'`；旧实现
@@ -3078,6 +3673,29 @@ class NativePlayerScreenView(
             valueText,
             LinearLayout.LayoutParams(dp(NPTheme.ADJUST_VALUE_WIDTH), LinearLayout.LayoutParams.WRAP_CONTENT),
         )
+        // 694 遥控对齐：滑杆行可聚焦，左右键步进（对齐 Flutter Slider 聚焦
+        // 后方向键调节；OK 不拦截）。
+        makeFocusable(row)
+        row.setOnKeyListener { _, keyCode, event ->
+            if (event.action == KeyEvent.ACTION_UP) {
+                return@setOnKeyListener keyCode == KeyEvent.KEYCODE_DPAD_LEFT ||
+                    keyCode == KeyEvent.KEYCODE_DPAD_RIGHT
+            }
+            if (event.action != KeyEvent.ACTION_DOWN) return@setOnKeyListener false
+            val direction = when (keyCode) {
+                KeyEvent.KEYCODE_DPAD_LEFT -> -1.0
+                KeyEvent.KEYCODE_DPAD_RIGHT -> 1.0
+                else -> return@setOnKeyListener false
+            }
+            val next = (bar.value + direction * step)
+                .coerceIn(rangeMin, rangeMax)
+                .toFloat()
+            bar.value = next
+            valueText.text = format(next.toDouble())
+            onChange(next.toDouble())
+            scheduleAutoHide()
+            true
+        }
         return row
     }
 
@@ -3180,6 +3798,8 @@ class NativePlayerScreenView(
             setPadding(dp(12), dp(10), dp(12), dp(10))
             isClickable = true
             setOnClickListener { onTap() }
+            // 694 遥控对齐：面板行可聚焦（D-pad 可达、OK 触发，同 Flutter）。
+            makeFocusable(this)
             if (selected) setBackgroundColor(NPTheme.SEL_BG)
             // 每行底边通栏分隔线：用行容器的前景 drawable 画，不额外插 View
             //（插 View 会让行高多 1px，与 Flutter 的 border 内描边不同）。
@@ -3294,13 +3914,22 @@ class NativePlayerScreenView(
 
     /** 解码档位中文标签：与 Flutter 播放页 `DecodeModePanel` 同值。 */
     private fun decodeModeLabel(mode: String): String = when (mode) {
-        "auto" -> "智能"
-        "hw" -> "硬解"
-        "sw" -> "软解"
-        else -> mode
+        "sw" -> "SW"
+        "hwplus" -> "HW+"
+        else -> "HW"
     }
 
-    /** 解码档位说明（Flutter DecodeModePanel `descriptions`）。 */
+    /** 694：解码模式循环（MPV 三档 SW→HW→HW+；MDK/Erika 两档 SW→HW）。 */
+    private fun cycleDecodeMode() {
+        val modes =
+            if (lastState.engineLabel == "MPV") listOf("sw", "hw", "hwplus")
+            else listOf("sw", "hw")
+        val idx = modes.indexOf(lastState.decodeMode)
+        val next = modes[if (idx < 0) 0 else (idx + 1) % modes.size]
+        listener?.onSetDecodeMode(next)
+    }
+
+    /** 解码档位说明（与 ArkTS decodeModeDesc 同值）。 */
     private fun decodeModeDesc(mode: String): String = when (mode) {
         "auto" -> "优先硬解，失败回退软解"
         "hw" -> "纯硬解，失败不回退"
@@ -3402,6 +4031,8 @@ class NativePlayerScreenView(
             setPadding(dp(12), dp(6), dp(12), dp(6))
             isClickable = true
             setOnClickListener { onTap() }
+            // 694 遥控对齐：面板行可聚焦（D-pad 可达、OK 触发，同 Flutter）。
+            makeFocusable(this)
         }
 
     private fun segmentRow(codePoint: Int, title: String, hint: String, onTap: () -> Unit): LinearLayout =
@@ -3411,6 +4042,8 @@ class NativePlayerScreenView(
             setPadding(dp(NPTheme.PANEL_PAD_H), dp(NPTheme.PANEL_PAD_V), dp(NPTheme.PANEL_PAD_H), dp(NPTheme.PANEL_PAD_V))
             isClickable = true
             setOnClickListener { onTap() }
+            // 694 遥控对齐：面板行可聚焦（D-pad 可达、OK 触发，同 Flutter）。
+            makeFocusable(this)
             addView(
                 TextView(context).apply {
                     text = String(Character.toChars(codePoint))
@@ -4175,6 +4808,8 @@ class NativePlayerScreenView(
     }
 
     private fun applyState() {
+        // 695：媒体徽章随状态推送刷新（组装期数据未到，必须在此重建）。
+        updateMediaBadges()
         val state = lastState
         val now = System.currentTimeMillis()
 
@@ -4193,6 +4828,7 @@ class NativePlayerScreenView(
         speedLabel.text = trimSpeed(state.speed)
         bottomSpeedLabel.text = trimSpeed(state.speed)
         kernelChip.text = state.engineLabel
+        decodeChip.text = decodeModeLabel(state.decodeMode)
         videoFitIcon.text = String(
             Character.toChars(
                 when (state.videoFit) {
@@ -4375,6 +5011,10 @@ class NativePlayerScreenView(
                 renderOverlays()
             }
         }
+        // 694：可见性更新后重接显式焦点链（GONE 项动态跳过）；
+        // 并做焦点自愈（一切丢焦路径 200ms 内恢复）。
+        wireFocusChain()
+        healTvFocus()
     }
 
     /** 面板内容签名（见 applyState：仅签名变化才重建面板）。 */
@@ -4393,8 +5033,13 @@ class NativePlayerScreenView(
         // 顶栏可见项
         speedChip.visibility = if (!tv && !state.isRoom) VISIBLE else GONE
         subtitleStyleChip.visibility = if (!tv) VISIBLE else GONE
-        // 解码：Erika 无解码档位 → 隐藏（对齐 Flutter showDecodeButton && !erika）。
-        decodeChip.visibility = if (!tv && state.engineLabel != "Erika") VISIBLE else GONE
+        // 解码：694 恒定仅 MPV 显示（MDK 硬编码硬解无档位；Erika 无直写档）。
+        // 胶囊在 TV 挂底栏、手机挂顶栏（由 configure* 的挂载位置决定）。
+        decodeChip.visibility =
+            if (state.engineLabel == "MPV") VISIBLE else GONE
+        // 内核：694 对齐 Flutter isSingleEngine 隐藏（单引擎平台不显示，
+        // 安卓 TV 三引擎恒显）；文案随 engineLabel 联动（见 applyState 上文）。
+        kernelChip.visibility = if (state.engineOptions.size > 1) VISIBLE else GONE
         // 画面比例：Erika 缩放不可用、房间不显示（对齐 Flutter 判定）。
         videoFitIcon.visibility =
             if (!tv && !state.isRoom && state.engineLabel != "Erika") VISIBLE else GONE
@@ -4424,8 +5069,10 @@ class NativePlayerScreenView(
         val panel = activePanel
         kernelChip.background = chipBackground(panel == PANEL_KERNEL)
         kernelChip.setTextColor(if (panel == PANEL_KERNEL) NPTheme.ACCENT else Color.WHITE)
-        subtitleStyleChip.background = chipBackground(panel == PANEL_DISPLAY)
-        decodeChip.background = chipBackground(panel == PANEL_DECODE)
+        // 771：解码/显示调节去玻璃胶囊——打开态以文字/图标变色表达
+        //（同内核胶囊的文字变色语言）。
+        subtitleStyleChip.setTextColor(if (panel == PANEL_DISPLAY) NPTheme.ACCENT else Color.WHITE)
+        decodeChip.setTextColor(if (panel == PANEL_DECODE) NPTheme.ACCENT else Color.WHITE)
         speedLabel.setTextColor(if (panel == PANEL_SPEED) NPTheme.ACCENT else NPTheme.WHITE_70)
 
         // 底栏可见项
@@ -4462,6 +5109,9 @@ class NativePlayerScreenView(
             if (!state.isRoom && state.versions.size > 1) VISIBLE else GONE
         episodeButton?.visibility =
             if (!state.isRoom && state.episodes.size > 1) VISIBLE else GONE
+        // 695：视频详细信息按钮——仅单人模式显示，房间模式隐藏
+        // （与 Flutter `widget.roomCode == null` 判定一致）。
+        mediaInfoButtonView?.visibility = if (state.isRoom) GONE else VISIBLE
 
         // 弹幕图标随开关切换（comment ↔ comments_disabled）并变色
         // （694 M3：开 = 主题橙，与 Flutter/QML 壳一致）
@@ -4510,24 +5160,20 @@ class NativePlayerScreenView(
             seekRow.visibility = GONE
             logoImage.visibility = GONE
             logoSpacer.visibility = GONE
+            // 698 N79：锁定态徽章行也要隐藏（其余控件都在此 GONE，漏了它）。
+            mediaBadgeRow.visibility = GONE
             // 调试面板的显隐由 DebugPanelView.apply 统一判（含 locked），
             // 这里不再单独设 GONE——否则下次状态推送会把它重新显示出来。
             transportGroup.visibility = GONE
             trailingGroup.visibility = GONE
             skipPromptChip.visibility = GONE
             leadingGroup.visibility = VISIBLE
-            // 【真机回归：锁定态切资源后锁控件消失】597 修正。
-            //
-            // 旧实现只把 `leadingGroup` 设为 VISIBLE，**没设 bottomBar 自身**
-            // 的可见性——它由 `setControlsVisible()` 控制。锁定期间用户去
-            // 资源面板切集/切资源时，宿主会走 `closePanel()` →
-            // `renderOverlays()`，而自动隐藏计时器（5s）也可能已把
-            // `controlsVisible` 置 false；之后没有任何路径把底栏显回来，
-            // 锁钮就永久消失（只能解锁一次才恢复）。
-            //
-            // 锁定态本就该常显底栏（里面只剩锁钮），与 Flutter
-            // `_buildLockOnlyControls` 一致——这里强制 VISIBLE。
-            bottomBar.visibility = VISIBLE
+            // 【锁定态底栏显隐由 controlsVisible 决定】
+            // 698 N80：锁钮也自动隐藏（对齐 Flutter——锁定后锁钮 5s 收起、
+            // 点屏再浮现）。底栏里面只剩锁钮，故这里跟随 controlsVisible
+            //（不再强制 VISIBLE）；点屏由 tapLayer 的 `setControlsVisible(true)`
+            // 把它显回来。
+            bottomBar.visibility = if (controlsVisible) VISIBLE else GONE
             lockButton.text = String(Character.toChars(NativePlayerIcons.ICON_LOCK))
             // 锁定中不允许面板（Flutter 面板层带 !locked 条件）。
             if (activePanel != null || segmentCardOpen) {
@@ -4568,10 +5214,9 @@ class NativePlayerScreenView(
 
     private fun tick() {
         clockText.text = currentClock()
-        // 锁定态不自动隐藏（597）：底栏里只剩锁钮，藏掉后用户无法解锁，
-        // 只能退出播放页。与 Flutter `_buildLockOnlyControls` 常显一致。
-        val lockedUi = !lastState.tvMode && lastState.locked
-        if (!lockedUi && controlsVisible && !lastState.paused &&
+        // 698 N80：锁定态也自动隐藏锁钮（对齐 Flutter——锁钮 5s 收起、
+        // 点屏再浮现）。底栏只剩锁钮，收起不影响解锁（点屏即浮现）。
+        if (controlsVisible && !lastState.paused &&
             System.currentTimeMillis() > hideDeadlineMs
         ) {
             setControlsVisible(false)
@@ -4582,23 +5227,25 @@ class NativePlayerScreenView(
 
     private fun setControlsVisible(visible: Boolean) {
         controlsVisible = visible
-        // 锁定态底栏常显（只剩锁钮，对齐 Flutter `_buildLockOnlyControls`）。
-        // 597：自动隐藏计时器会在切资源/切集时把底栏藏掉，锁钮随之消失。
+        // 698 N80：锁定态也按 visible 决定底栏显隐（锁钮自动隐藏，对齐 Flutter）。
         if (!lastState.tvMode && lastState.locked) {
             topBar.visibility = GONE
-            bottomBar.visibility = VISIBLE
+            bottomBar.visibility = if (visible) VISIBLE else GONE
+            if (visible) scheduleAutoHide()
             return
         }
         topBar.visibility = if (visible) VISIBLE else GONE
         bottomBar.visibility = if (visible) VISIBLE else GONE
-        if (visible) scheduleAutoHide()
+        if (visible) {
+            scheduleAutoHide()
+            // 694：自动隐藏会清掉焦点（持焦控件随栏隐藏）→ 重现时补种。
+            post { seedTvFocusIfEmpty() }
+        }
     }
 
     private fun scheduleAutoHide() {
         hideDeadlineMs = System.currentTimeMillis() + AUTO_HIDE_MS
         mainHandler.removeCallbacks(hideRunnable)
-        // 锁定态不自动隐藏（Flutter 锁定态控件常显，否则锁钮无法再点）。
-        if (!lastState.tvMode && lastState.locked) return
         if (!lastState.paused) mainHandler.postDelayed(hideRunnable, AUTO_HIDE_MS)
     }
 
@@ -4714,6 +5361,8 @@ class NativePlayerScreenView(
         const val PANEL_KERNEL = "kernel"
         const val PANEL_DANMAKU = "danmaku"
         const val PANEL_DISPLAY = "display"
+        /** 695：视频详细信息（分组玻璃卡片 + 每条一行）。 */
+        const val PANEL_MEDIA_INFO = "mediaInfo"
         const val PANEL_DECODE = "decode"
 
         val SPEED_STEPS = doubleArrayOf(0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 2.5, 3.0)

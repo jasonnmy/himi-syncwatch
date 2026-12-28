@@ -41,7 +41,8 @@ void main() {
     test('614：补算只在鸿蒙生效、且不写回 _nativeUiEnabled', () {
       final idx = adapter.indexOf('Future<void> _openNativeUiIfNeeded({');
       expect(idx, greaterThan(0));
-      final body = adapter.substring(idx, idx + 900);
+      // 694：函数头部加入诊断日志（[native-ui] 补算分支），窗口放宽到 1400。
+      final body = adapter.substring(idx, idx + 1400);
       // 614 起安卓回退：补算有 isOhos 守卫。
       expect(body, contains('if (!MpvSessionPlatform.isOhos) return;'));
       // 不写回字段（避免跨会话残留）。
@@ -83,7 +84,9 @@ void main() {
 
     test('initState 里房间模式按判定调 reopenNativeUi', () {
       final idx = screen.indexOf('_roomData = RoomCode.decode(widget.roomCode!);');
-      final body = screen.substring(idx, idx + 800);
+      // 812：decode 与 reopenNativeUi 之间插入了「进房初值即正确」段，
+      // 窗口放宽到 1800 覆盖。
+      final body = screen.substring(idx, idx + 1800);
       expect(body, contains('prefersNativeRoomUi'));
       expect(body, contains('reopenNativeUi()'));
     });

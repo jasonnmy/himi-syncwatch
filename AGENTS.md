@@ -8,7 +8,7 @@
 4. 回答用户问题时，使用ask-question标签提问，不用plain text提问
 5. 不要把安全隐私类文件传github,比如的github Api不要泄露，因为项目是公开库
 6. 版本号各段（major/minor/patch）取值范围 0-99（如 1.2.0；不再出现 1.1.255 这类三位数补丁），构建号 `+N` 保持单调递增以保证 Android versionCode 可覆盖安装
-7. 发布基础设施：`deps-mirror` release（存改名副本 `mdk-sdk-windows-x64.7z`）是 Windows 构建依赖，**严禁删除**；清理旧版本时只删 `v*` 标签/Release，勿动 `deps-mirror`
+7. 发布基础设施：`deps-mirror` release（存改名副本 `mdk-sdk-windows-x64.7z`）是 Windows 构建依赖，**严禁删除**；清理旧版本时只删 `v*` 标签/Release，勿动 `deps-mirror`。**测试包只随 tag / 手动触发**：出 app 测试包（android-phone/android-tv/windows-exe/windows-setup/ios）的 `release.yml`（Build & Release）**不随 push 自动跑**，push 后需手动 `gh workflow run release.yml --ref <branch>` 触发；push 自动跑的 `Windows Qt Player Build` 只是 Qt 播放器编译检查，**不出 app 测试包**。每次 push 后手动触发出测试包。**鸿蒙包不发 GitHub Release**（拍板 2026-12-01）——Release 只挂 android/ipa/windows 产物，鸿蒙 hap/app 走本地构建（`scripts/build_ohos_local.sh` → `dist/ohos/local/`）单独分发，勿上传到 Release
 8. **发布说明写简短**：只列出**新增了哪些功能**；修复项一笔带过（统一写「修复一些已知问题」），不写根因分析和实现细节。**不按平台分章节**——相同功能/修复合并成一条，平台差异用括号注明（如「（安卓 TV）」）。`docs/release_notes_by_platform.md` 面向最终用户，不是技术报告
 
 ## 构建环境陷阱
@@ -49,6 +49,63 @@ mpv-android 的 `buildscripts/scripts/libplacebo.sh` 控制：
 **CI 构建陷阱**：`release.yml` 的 `kernels` 任务复用最近一次成功的
 `mpv-kernels.yml` 产物。改了 `scripts/mpv/**` 后必须等 kernels 构建完
 再跑 release，否则 APK 里是旧 libmpv。
+
+**内核查找别钉死分支（699 真因）**：release 的 kernels 查找曾写死
+`branch=main`——feat 分支上新构建的内核（含 dovi_split 集成）永远被
+忽略，release 一直复用 main 的旧内核（`libmpv.so` 零 dovi_split →
+P7 EL 轨永不创建，真机恒报「未检测到增强层」）。现已改为当前分支优先、
+main 兜底。**判断内核新旧别看构建号，直接查二进制**：
+
+    unzip -p full-arm64-v8a.jar lib/arm64-v8a/libmpv.so > libmpv.so
+    grep -ac 'dovi_split' libmpv.so     # 0 = 旧内核，P7 FEL 不可用
+
+同理：`libavcodec.so` 有 `dovi_split` BSF **≠** mpv 会用它——
+`libmpv.so` 侧集成（`mp_dovi_split_create`）才是 EL 轨创建的开关，
+构建期两侧都要断言（`build_android.sh` 现有双断言）。
+
+**mpv 0.42 `tls-verify` 默认翻转（700 真因）**：2026-05-28 起 mpv 默认
+**开** TLS 验证，而内核不带 CA bundle → **合法证书也验证失败**
+（mpv 报 `outdated CA bundle`）→ https 流全打不开 → 错误路径连锁闪退。
+旧内核默认关验证所以一直侥幸正常。修法：`TlsCaService` 解包 vendored
+Mozilla `assets/certs/cacert.pem` 到沙盒，`prepare` 写 `tls-ca-file`
+（安卓 stream_curl→CURLOPT_CAINFO；鸿蒙 stream_lavf→ca_file；Windows
+shinchiro 自带 CA 不受影响）。**别用 `tls-verify=no` 关验证了事**——
+证书合法，恢复验证通过才是正解。服务器证书疑云先 `openssl s_client`
+在线验证，别被 Dart 侧 `badCertificateCallback => true` 的防御写法误导
+成「自签」错判。
+
+**鸿蒙 P7 进度冻结（700 真因）**：ohcodec 零拷贝**双路**硬解（BL+EL 两个
+AMediaCodec 实例）在部分设备挂起解码链 → 整机定格、进度不动，**开关两态
+全冻**（EL 解码器创建与开关无关——配对滤镜 `update_vo_chain_el_pair`
+只看有没有双层搭档）。安卓 mediacodec-copy / Windows d3d11 第二实例正常
+故唯鸿蒙中招。修法（`ohos-mpv-el-guard.patch`，只动鸿蒙内核）：
+1. EL 解码器强制软解（EL 仅 BL/2 分辨率，软解便宜；BL 照旧硬解）；
+2. `dovi-el-split` 总闸——关 = EL 包不 dispatch + 配对滤镜不建
+   （真省双流），开 = 恢复合成；Dart 仅鸿蒙下发（`MpvSessionPlatform.isOhos`）。
+配套陷阱：两个补丁同改 `demux_mkv.c` 时**合成一个补丁**——
+`apply_kernel_patch` 的恢复分支 `git checkout` 会把先应用的也抹掉。
+
+**700 拍板：鸿蒙 EL 链路撤下等上游**。EL 补丁（dovi_split 移植 +
+el-guard）虽已验证可编译，但 EL 双路解码整体在鸿蒙不稳，按拍板默认
+**不启用**：`build_ohos.sh` 里 `OHOS_ENABLE_DV_EL=1` 才打补丁，默认
+只播基础层（Kazumi 同款，天然不冻结）。Dart 侧鸿蒙短路（状态行
+「— 鸿蒙 EL 等上游（现播基础层）」，不下发 vf/selected）。上游
+（mpv-ohos / mpv）解决 EL 后一键 `OHOS_ENABLE_DV_EL=1` 重启或换
+上游方案。安卓/Windows EL 照常（实测正常，不动）。
+
+**音频直通（700，三端）**：设置「音频直通」主开关 +「PCM 转 AC3 兜底」
+子开关（默认全关；子开关置灰依赖主开关）。下发在
+`player_screen._applyAudioPassthrough`：`audio-spdif=<编码清单>`（鸿蒙
+`ac3,eac3`——AC3 裸帧走 E-AC-3 兼容通路即 Kodi 技巧）+ 兜底
+`af=lavcac3enc`（鸿蒙 `encoder=eac3`）。鸿蒙内核补丁
+`ohos-mpv-ohaudio-passthrough.patch`（ao_ohaudio E-AC-3 直通，API 19+）：
+IEC61937 burst 解析 + 16 位还原剥出裸帧（`ohaudio-passthrough-mode`：
+2=裸帧默认 / 1=封装原样；**验证期双喂法**，`--dart-define=OHOS_PT_MODE=1`
+切；验过即定稿）。安卓 AudioTrack IEC61937 / Windows WASAPI 原生吃
+封装流，零内核改动。坑两条：①补丁 apply 调用**必须放 OHOS_ENABLE_DV_EL
+门之外**（曾误入门内 → 补丁从未应用、产物无直通代码，钉子只查变量定义
+没查调用点就会瞎）；②C 补丁的前置声明要放**调用点之前**（放在定义前
+没用，-Werror=implicit-function-declaration 直接挂）。
 
 ### 安卓启用 Vulkan 的三个必踩坑
 
@@ -164,6 +221,25 @@ SPIR-V 编译器；**我们只把 vulkan 改成 enabled、没补 shaderc，就�
 ANativeWindow Surface，Vulkan 没有帧导入互操作 → 解码成功但出不了画面。
 `_sessionHwdec()` 因此收敛到 `mediacodec,mediacodec-copy,no`。
 
+### Impeller 全开拍板（703，勿回退）
+
+「都开 Impeller，播放器问题再解决」——**安卓 Manifest 的
+`io.flutter.embedding.android.EnableImpeller` = `true` 是单一事实源**，
+fvp（`FvpPlugin.java:57`）读同一 meta-data 成对注册 SurfaceProducer。
+动机：导航水滴的**原生抬起透镜**（彩边/双位移折射）硬依赖
+`ImageFilter.isShaderFilterSupported`（Impeller 专属），Skia 下整条路径
+静默跳过 → 水滴只剩淡椭圆。鸿蒙侧事实源 =
+`ohos/entry/src/main/resources/rawfile/buildinfo.json5` 的
+`enable_impeller`（已 true；`flutter build hap` 无 `--enable-impeller`
+flag，只有 run/test 有，构建不改写该文件）。
+
+历史风险已拍板接受：v1.1.61 开 Impeller 曾在 RK3528 盒子黑屏有声
+（旧引擎外部纹理合成不出帧）；现 media_kit(vendored) 走
+`createSurfaceProducer`、fvp 自动成对、himi_mpv 走 PlatformView，三条
+链路均 Impeller 就绪。**播放器回归出问题再逐个解决，别把 Impeller 关回去**
+（守卫测试 `test/android/manifest_impeller_test.dart` 锁 `true`；XML 注释
+禁止连续 `--`，`ManifestMerger2` 会挂）。
+
 ### mpv 属性字段名必须查源码，不能凭印象
 
 697 真机回归：面板把杜比 P5 显示成「非 DV 内容」。根因是凭空写了
@@ -274,6 +350,51 @@ Binding loop**，它不是噪音。
 > 遮蔽坑，但 @State 必须 build 显式读取（589 教训，本壳经 @Prop
 > revision + 宿主快照驱动）。
 
+### Anime4K 实时画质增强（694，借鉴 NeoPlayer 只抄设计）
+
+mpv `glsl-shaders` 管线。着色器资产按 **MIT vendor**（`third_party/anime4k/`，
+16 文件：14×bloc97/Anime4K + 2×Artoriuz/ArtCNN，见 `NOTICE.md` + 双 LICENSE）。
+**链组装/守卫/接入代码全自写**（`lib/services/player/anime4k/`），只抄语义。
+
+**链组装**（`anime4k_catalog.dart` 纯表驱动，可单测）：8 模式 × 3 质量
+（Fast/Balanced/High→CNN 尺寸 S/M/L）。链语义（mpv 有序执行：超分在前、
+修复在后、钳制收尾）：
+
+| 模式 | 链 |
+|---|---|
+| A  | AutoDownscalePre_x2 → Upscale_CNN_x2 → Restore_CNN |
+| A+ | A 但 Restore 换 Soft 变体 |
+| B  | A 但 Upscale 换 Denoise 变体 |
+| B+ | A 但 Upscale→Denoise、Restore→Soft |
+| C  | A 的链 → Clamp_Highlights |
+| C+ | B+ 的链 → Clamp_Highlights |
+| ArtCNN | 端到端（Fast=C4F16，其余=C4F32） |
+
+> **坑**：C+ 的 `denoise` 判定要含 `cPlus`（C+ = B+ 的链 + Clamp，B+ 含
+> Denoise）。初版漏了 `cPlus`，被链矩阵单测抓住——**别信注释，跑测试**。
+
+**守卫**（`Anime4KGuard`，借鉴 NeoPlayer QualityGuard）：关/`off` 短路 ·
+4K+（长边 ≥3840）默认跳过（`anime4kIn4k` 强开）· HDR/DV 默认跳过
+（`anime4kOnHdr` 强开）。拦截/关闭一律 `glsl-shaders=''`（换内容不残留）。
+
+**解包**（`Anime4KAssets.ensureUnpacked`）：mpv 只吃**文件路径**，故把
+Flutter assets 解包到 `getApplicationSupportDirectory()/anime4k$assetVersion/`
+（幂等，`.ok` 标记；换着色器递增 `assetVersion` 触发重解包）。测试用
+`debugDirOverride` + fake `AssetBundle` 注入（`Anime4KPipeline.apply` 也留
+`bundle` 参数，默认 `rootBundle`）。
+
+**属性写入**：`glsl-shaders` 值 = 绝对路径列表，分隔符 unix `:` / windows
+`;`（`Anime4KPipeline.listSeparator`）。四端路由：Windows Qt 走
+`QtPlayerAdapter.setMpvProperty`（管道 `setProperty` 命令），其余走
+`_player.setProperty`。应用时机（`player_screen._applyAnime4K`，签名变化才
+重放）：初始化尾 + `_videoNativeSize` 就绪后 + 500ms `_positionTimer` 签名检查。
+
+**真机验证入口**：三端调试面板（QML/ArkTS/Kotlin）都加了 **A4K 状态行 +
+点击 `toggleAnime4K`** 隐藏开关（正式 UI 鸿蒙一期按拍板项 C 隐藏，
+`!isOhos` 门控）。状态串 `anime4kStatus` 是 Dart 管线产物（跨端一致），经
+`NativePlayerState`/`PlayerState`(C++)/`NativePlayerUiState`(ArkTS)/
+`AndroidNativePlayerState` 透传到各面板。
+
 ### Windows：Qt 逻辑像素 ↔ Win32 物理像素，交界必换算 dpr
 
 Qt 6 高 DPI 缩放恒开：`QWindow::setGeometry`/`QScreen::geometry` 是
@@ -287,6 +408,25 @@ Qt 6 高 DPI 缩放恒开：`QWindow::setGeometry`/`QScreen::geometry` 是
 （`MpvWindow::insetToPx`）。新写任何 Win32 ↔ Qt 交界先问单位；自检日志
 带 `dpr=`（截图即诊断）。回归测试：`windows_dpi_overlay_test.dart`。
 
+### `opaque:false` 路由的下层「可见却点不到」——ModalBarrier 吞点击（698）
+
+`ModalRoute.buildModalBarrier` **无条件**返回全屏 `ModalBarrier`（即使
+`barrierColor` 为 null），其内部 `_ModalBarrierGestureDetector` 用
+`HitTestBehavior.opaque` 吞掉**所有**点击；`dismissible=false` 时被点还会
+`SystemSound.play(alert)`（系统 beep）。
+
+所以「上层路由 `opaque:false` + `SizedBox.shrink`，让下层详情页透出」
+这个设计**只能让下层可见、不能让它可交互**——点击全被上层的透明 barrier
+吸收，下层按钮 `onPressed` 根本不触发（ESC 是键盘事件，不受 barrier 影响，
+所以「点返回没用、ESC 能返回」）。曾误判为导航逻辑问题，连换 pop 两次 /
+popUntil / context.pop / go('/') 都无效，根因在 barrier。
+
+修法（`lib/core/no_barrier_page.dart`）：自定义 `Page`/`PageRoute` 覆写
+`buildModalBarrier()` 返回 `SizedBox.shrink()`，仅用于「上层零尺寸、须把
+交互让给下层」的单人 Qt 播放页（`/player` 在 Windows 非房间时）；房间/
+常规全屏内容自带 hit-test，barrier 照旧挡下层，**别全局移除**。回归测试：
+`test/core/go_root_deep_stack_test.dart`（含 `CustomTransitionPage` 复现组）。
+
 ### media_kit 不是引擎（694 引擎收敛，别再混）
 
 引擎收敛表（`PlayerEngineFactory.supportedEngines`，681 起）：
@@ -294,7 +434,7 @@ Qt 6 高 DPI 缩放恒开：`QWindow::setGeometry`/`QScreen::geometry` 是
 | 平台 | 引擎 | 播放器内切换 |
 |---|---|---|
 | Android 手机 | 仅 MPV | ✗ |
-| Android TV | MDK / Erika / MPV | ✓ 底栏 |
+| Android TV | MDK / MPV（694 移除 Erika） | ✓ 底栏 |
 | HarmonyOS | 仅 MPV | ✗ |
 | Windows | 仅 MPV（Qt 独立播放窗） | ✗ |
 | iOS / iPadOS | 仅 Erika | ✗ |
@@ -328,3 +468,41 @@ iOS 走 Erika 不消费 libmpv，**不带** `media_kit_libs_ios_video`，
 | SDK 根 | `~/harmonyos-clt/sdk` | `ohos_pack.sh` 直接退出 |
 
 `OHOS_BASE_SDK_HOME` 与 `DEVECO_SDK_HOME` 需**同时**设置。
+
+**内核构建（`scripts/mpv/build_ohos.sh`）额外工具链**——裸机/无 sudo 时
+`~/.local/bin` 自举（700 实测）：
+
+| 缺失 | 现象 | 无 sudo 解法 |
+|---|---|---|
+| `readelf` | `缺少命令: readelf` | 软链 `~/ohos-sdk/.../llvm/bin/llvm-readelf` |
+| `bzip2` | `tar (child): bzip2：无法 exec` | Python `bz2` 写 shim（tar 只走管道） |
+| `make` | `make: 未找到命令` | `apt-get download make` + `dpkg -x` 拷 `usr/bin/make` |
+| `meson/ninja/cmake` | meson wrap 报缺 | `pip install --user --break-system-packages` |
+| `gperf` | `Subproject gperf is buildable: NO` | `apt-get download gperf` + `dpkg -x` |
+| host `gcc`/`ld` | FFmpeg configure `Host compiler lacks C11` | `gcc/cc/g++` shim → SDK clang（`--rtlib=compiler-rt`）+ `dpkg -x binutils binutils-x86-64-linux-gnu libbinutils binutils-common libsframe1 libctf0 libctf-nobfd0`，库拷 `~/.local/lib` 并 `LD_LIBRARY_PATH` |
+| `python3-venv` | mbedtls `ensurepip is not available` | `python3` wrapper 拦 `-m venv`：`--without-pip` 创建 + PYTHONPATH 注入 ensurepip shim 引导 pip（venv 子进程会 `pop PYTHONPATH` 且禁 user-site，**只有 wrapper 一条路**） |
+| rustup | `curl sh.rustup.rs` 挂 | 已装则跳过——`build_ohos.sh` 现已 PATH 前置再判缺失 |
+
+**鸿蒙 SDK 必须 ≥ 3.41（liquid_glass_widgets 1.25.2 硬要求，1.6.39 起）**：
+①款导航栏照搬官方 iOS27 液态玻璃，`liquid_glass_widgets` 1.25.2 用了
+Flutter 3.41+ 的 `FilterQuality`/`PageTransitionsBuilder`/`overlayLocation`
+等 API，**旧的 `oh-3.35.7-release` 编译不过**（一屏 `filterQuality` /
+`PageTransitionsBuilder not found`）。做法：
+1. `~/flutter_ohos` 切官方 `oh-3.41.9-release` 分支（`git fetch origin oh-3.41.9-release` 后 checkout）；
+2. 该分支**未含** 3.35.7 上的 **hybrid platform view 本地补丁**
+   （`_HybridOhosViewControllerInternals` 的 `setSize`/`setOffset` 实现，原版直接
+   `throw UnimplementedError`）——`himi_mpv_ohos` 播放器用 `PlatformViewLink`
+   走 hybrid，**不补 = 运行时播放器崩**。需按 3.41.9 基类签名重打（`setOffset`
+   已无 `transform` 参数，只发 `offset` 的 id/top/left）；
+3. **`pub.dev hosted ^1.25.2` 不能用**：`flutter_ohos` 的版本串恒报 `3.35.7`
+   （即使 3.41.9 分支，实际 Dart 3.11），hosted 的 `flutter: ">=3.41.0"` 会被
+   拒。故 `pubspec.yaml` 用 **path 依赖 `third_party/liquid_glass_widgets`**
+   （官方 **1.27.0** 源码原样 + 三处本地补丁：①pubspec `flutter` 下限放宽到
+   `>=3.35.0`；②`shaders/progressive_blur.frag` `kMaxTaps` 128→64
+   （`[PATCH himi 713]` 编译瘦身，`test/services/shader_diet_guard_test.dart`
+   钉死）；③`glass_text_magnifier.dart` 穷举 `switch(defaultTargetPlatform)`
+   改桌面名单 if（`[PATCH himi 766]`——flutter_ohos 枚举含 `TargetPlatform.ohos`，
+   穷举 switch 鸿蒙编译失败；重同步官方包后三补丁必须重打））。
+   升级 SDK 后需 `rm -rf ohos/oh_modules ohos/entry/build` 清旧缓存再构建；
+4. `ohos/entry/src/main/ets/pages/Index.ets` 的 `FlutterPage` 在 3.41 已移除
+   `xComponentOpaque` 参数，需删（向后兼容旧 SDK）。

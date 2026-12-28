@@ -432,6 +432,7 @@ class NativePlayerState {
     // ── Phase 2.5 控制层布局/样式 ──
     this.logoUrl,
     this.networkSpeedText,
+    this.mediaInfoJson,
     this.clockFormat = 'off',
     this.glassUi = true,
     this.engineLabel = 'MPV',
@@ -477,6 +478,11 @@ class NativePlayerState {
     this.danmakuSearching = false,
     this.danmakuSearchError = '',
     this.danmakuSearchKeyword = '',
+    this.anime4kStatus = '关',
+    this.anime4kEnabled = false,
+    this.sdrToHdrStatus = '关',
+    this.dynamicBrightnessStatus = '关',
+    this.dvFelStatus = '— 非 P7',
     this.danmakuTotal = 0,
     this.danmakuBlocked = 0,
     this.danmakuSampled = 0,
@@ -604,6 +610,9 @@ class NativePlayerState {
   /// 顶栏网速文本（如 `2.09 MB/s`）；设置关闭或未采样时 null。
   final String? networkSpeedText;
 
+  /// 695：媒体徽章 + 视频详细信息（预格式化 JSON，四壳解析渲染，仅非房间）。
+  final String? mediaInfoJson;
+
   /// TV 时钟格式：off / 12h / 24h。
   final String clockFormat;
 
@@ -697,6 +706,18 @@ class NativePlayerState {
 
   /// 搜索关键词预填（cleanTitle 产物；原生壳输入框用）。
   final String danmakuSearchKeyword;
+
+  /// 694：Anime4K 状态行（调试面板显示，如「✓ C+ / 均衡（4 链）」）
+  /// 与开关态（隐藏开关显示用）。
+  final String anime4kStatus;
+  final bool anime4kEnabled;
+
+  /// 698/699：SDR→HDR 增强状态行（调试面板两行：直出 / 动态亮度增强）。
+  final String sdrToHdrStatus;
+  final String dynamicBrightnessStatus;
+
+  /// 699：DV P7 FEL 增强层合成状态行（调试面板）。
+  final String dvFelStatus;
 
   /// 弹幕数量上限（698 起已不使用，恒 null；字段保留兼容旧快照）。
 
@@ -801,6 +822,7 @@ class NativePlayerState {
       audioParams: json['audioParams'] as String?,
       logoUrl: json['logoUrl'] as String?,
       networkSpeedText: json['networkSpeedText'] as String?,
+      mediaInfoJson: json['mediaInfoJson'] as String?,
       clockFormat: json['clockFormat'] as String? ?? 'off',
       glassUi: json['glassUi'] != false,
       engineLabel: json['engineLabel'] as String? ?? 'MPV',
@@ -879,6 +901,12 @@ class NativePlayerState {
       danmakuSearching: json['danmakuSearching'] == true,
       danmakuSearchError: json['danmakuSearchError'] as String? ?? '',
       danmakuSearchKeyword: json['danmakuSearchKeyword'] as String? ?? '',
+      anime4kStatus: json['anime4kStatus'] as String? ?? '关',
+      anime4kEnabled: json['anime4kEnabled'] == true,
+      sdrToHdrStatus: json['sdrToHdrStatus'] as String? ?? '关',
+      dynamicBrightnessStatus:
+          json['dynamicBrightnessStatus'] as String? ?? '关',
+      dvFelStatus: json['dvFelStatus'] as String? ?? '— 非 P7',
       roomCode: json['roomCode'] as String?,
       isHost: json['isHost'] == true,
       roomMembers: ((json['roomMembers'] as List<Object?>?) ?? const <Object?>[])
@@ -969,6 +997,7 @@ class NativePlayerState {
         'audioParams': audioParams,
         'logoUrl': logoUrl,
         'networkSpeedText': networkSpeedText,
+        'mediaInfoJson': mediaInfoJson,
         'clockFormat': clockFormat,
         'glassUi': glassUi,
         'engineLabel': engineLabel,
@@ -1020,6 +1049,11 @@ class NativePlayerState {
         'danmakuSearching': danmakuSearching,
         'danmakuSearchError': danmakuSearchError,
         'danmakuSearchKeyword': danmakuSearchKeyword,
+        'anime4kStatus': anime4kStatus,
+        'anime4kEnabled': anime4kEnabled,
+        'sdrToHdrStatus': sdrToHdrStatus,
+        'dynamicBrightnessStatus': dynamicBrightnessStatus,
+        'dvFelStatus': dvFelStatus,
         'roomCode': roomCode,
         'isHost': isHost,
         'roomMembers':
@@ -1097,6 +1131,7 @@ class NativePlayerState {
     String? audioParams,
     String? logoUrl,
     String? networkSpeedText,
+    String? mediaInfoJson,
     String? clockFormat,
     bool? glassUi,
     String? engineLabel,
@@ -1216,6 +1251,7 @@ class NativePlayerState {
         audioParams: audioParams ?? this.audioParams,
         logoUrl: logoUrl ?? this.logoUrl,
         networkSpeedText: networkSpeedText ?? this.networkSpeedText,
+        mediaInfoJson: mediaInfoJson ?? this.mediaInfoJson,
         clockFormat: clockFormat ?? this.clockFormat,
         glassUi: glassUi ?? this.glassUi,
         engineLabel: engineLabel ?? this.engineLabel,
@@ -1331,6 +1367,7 @@ class NativePlayerState {
       other.audioParams == audioParams &&
       other.logoUrl == logoUrl &&
       other.networkSpeedText == networkSpeedText &&
+      other.mediaInfoJson == mediaInfoJson &&
       other.clockFormat == clockFormat &&
       other.glassUi == glassUi &&
       other.engineLabel == engineLabel &&
@@ -1428,6 +1465,7 @@ class NativePlayerState {
         audioParams,
         logoUrl,
         networkSpeedText,
+        mediaInfoJson,
         clockFormat,
         glassUi,
         engineLabel,
@@ -1627,6 +1665,7 @@ class NativePlayerUiExtras {
     this.title,
     this.logoUrl,
     this.networkSpeedText,
+    this.mediaInfoJson,
     this.clockFormat = 'off',
     this.glassUi = true,
     this.engineLabel = 'MPV',
@@ -1654,6 +1693,11 @@ class NativePlayerUiExtras {
     this.danmakuSearching = false,
     this.danmakuSearchError = '',
     this.danmakuSearchKeyword = '',
+    this.anime4kStatus = '关',
+    this.anime4kEnabled = false,
+    this.sdrToHdrStatus = '关',
+    this.dynamicBrightnessStatus = '关',
+    this.dvFelStatus = '— 非 P7',
     this.danmakuBlockTop = false,
     this.danmakuBlockBottom = false,
     this.danmakuBlockWords = const <String>[],
@@ -1681,6 +1725,9 @@ class NativePlayerUiExtras {
   final String? title;
   final String? logoUrl;
   final String? networkSpeedText;
+
+  /// 695：媒体徽章 + 视频详细信息（预格式化 JSON，四壳解析渲染，仅非房间）。
+  final String? mediaInfoJson;
   final String clockFormat;
   final bool glassUi;
   final String engineLabel;
@@ -1713,6 +1760,17 @@ class NativePlayerUiExtras {
   final bool danmakuSearching;
   final String danmakuSearchError;
   final String danmakuSearchKeyword;
+
+  /// 694：Anime4K 状态行与开关态（调试面板用）。
+  final String anime4kStatus;
+  final bool anime4kEnabled;
+
+  /// 698/699：SDR→HDR 增强状态行（调试面板两行：直出 / 动态亮度增强）。
+  final String sdrToHdrStatus;
+  final String dynamicBrightnessStatus;
+
+  /// 699：DV P7 FEL 增强层合成状态行（调试面板）。
+  final String dvFelStatus;
 
   /// 弹幕屏蔽（588 补齐）：原生 UI 下 Flutter 弹幕层退场，屏蔽链必须由
   /// Dart 侧在切窗时先过滤（与 `DanmakuTimeline._filter` 同序）。

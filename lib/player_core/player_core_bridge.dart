@@ -1,3 +1,4 @@
+import '../services/emby_user_agent.dart';
 import 'dart:async';
 import 'dart:typed_data';
 import 'dart:ui' show Size;
@@ -19,17 +20,38 @@ class PlayerCoreBridge
     implements
         himi.PlayerAdapter,
         himi.AsyncDisposablePlayer,
+        himi.PlayerQuiesceable,
         himi.ErikaPlayerProvider,
         himi.MediaLoadWaitPlayer,
-        himi.ErikaDanmakuPlayer {
-  PlayerCoreBridge(this.core);
+        himi.ErikaDanmakuPlayer,
+        himi.ErikaSystemMediaPlayer,
+        himi.ErikaUpscalerPlayer {
+  PlayerCoreBridge(this.core) {
+    // 699：默认 User-Agent（媒体中转网关 UA 白名单拦截，见 kEmbyUserAgent）。
+    // mdk（avformat/avio.user_agent，sticky）与 Erika（请求头）各自实现。
+    core.setUserAgent(kEmbyUserAgent);
+  }
+
+  /// 699：按服务器自定义 UA 覆盖（空 = 回默认）。
+  void applyUserAgent(String ua) {
+    core.setUserAgent(resolveEmbyUserAgent(ua));
+  }
 
   final AbstractPlayer core;
+
+  /// 694：三段式释放第一段——静止渲染/解码线程（MDK 实做 stop+waitFor）。
+  @override
+  Future<void> quiesce() => core.quiesce();
 
   /// 迁移期访问底层 HIMI adapter（Erika 原生 view）。
   himi.PlayerAdapter? get wrappedAdapter => core is HimiPlayerCoreAdapter
       ? (core as HimiPlayerCoreAdapter).delegate
       : null;
+
+  /// 699：引擎 eof 活跃位——转发给底层 HIMI adapter（mpv 有 eof-reached），
+  /// 无从查询时恒 true（由上层位置判据兜底，保守不漏报）。
+  @override
+  bool get eofActive => wrappedAdapter?.eofActive ?? true;
 
   T? wrappedAs<T extends himi.PlayerAdapter>() {
     final adapter = wrappedAdapter;
@@ -274,6 +296,51 @@ class PlayerCoreBridge
     if (core is ErikaDanmakuCapable) {
       await (core as ErikaDanmakuCapable).loadDanmakuJsonString(json);
     }
+  }
+
+  @override
+  Future<void> setNowPlaying({
+    required String title,
+    String? artist,
+    String? album,
+    Uint8List? artwork,
+  }) async {
+    if (core is ErikaSystemMediaCapable) {
+      await (core as ErikaSystemMediaCapable).setNowPlaying(
+        title: title,
+        artist: artist,
+        album: album,
+        artwork: artwork,
+      );
+    }
+  }
+
+  @override
+  Future<void> setSystemMediaNavigation({
+    required bool previousEnabled,
+    required bool nextEnabled,
+  }) async {
+    if (core is ErikaSystemMediaCapable) {
+      await (core as ErikaSystemMediaCapable).setSystemMediaNavigation(
+        previousEnabled: previousEnabled,
+        nextEnabled: nextEnabled,
+      );
+    }
+  }
+
+  @override
+  Future<void> setUpscaler(PlayerUpscalerMode mode) async {
+    if (core is UpscalerCapable) {
+      await (core as UpscalerCapable).setUpscaler(mode);
+    }
+  }
+
+  @override
+  Future<PlayerUpscalerStatus> getUpscalerStatus() {
+    if (core is UpscalerCapable) {
+      return (core as UpscalerCapable).getUpscalerStatus();
+    }
+    return Future.value(const PlayerUpscalerStatus.off());
   }
 
   @override

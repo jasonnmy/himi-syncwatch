@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import 'package:himi_syncwatch/screens/player/widgets/player_glass_tiers.dart';
+import 'package:himi_syncwatch/widgets/tintable_icon.dart';
 import 'package:himi_syncwatch/widgets/tv/tv_focusable.dart';
 
 /// 播放页顶栏：返回 + 左上角影视信息 + 网速 + 解码胶囊 + 分享。
@@ -13,7 +15,7 @@ class PlayerTopBar extends StatelessWidget {
     required this.title,
     required this.networkSpeedText,
     required this.showDecodeButton,
-    required this.decodeMenuOpen,
+    required this.decodeModeLabel,
     required this.glassEnabled,
     required this.showVideoFitButton,
     required this.videoFitIcon,
@@ -21,7 +23,7 @@ class PlayerTopBar extends StatelessWidget {
     required this.onCycleVideoFit,
     required this.showShare,
     required this.onBack,
-    required this.onToggleDecode,
+    required this.onCycleDecode,
     required this.onShare,
     this.showKernelButton = false,
     this.kernelLabel = 'MDK',
@@ -52,7 +54,9 @@ class PlayerTopBar extends StatelessWidget {
   final String? networkSpeedText;
 
   final bool showDecodeButton;
-  final bool decodeMenuOpen;
+
+  /// 解码模式标签（SW / HW / HW+；Erika/MDK 无 HW+）。
+  final String decodeModeLabel;
 
   /// 播放内核胶囊（MDK / Erika / MPV）：打开右侧内核选择面板。
   final bool showKernelButton;
@@ -75,7 +79,7 @@ class PlayerTopBar extends StatelessWidget {
   final bool showShare;
 
   final VoidCallback onBack;
-  final VoidCallback onToggleDecode;
+  final VoidCallback onCycleDecode;
   final VoidCallback onShare;
 
   /// 字幕样式按钮（网速显示与解码控件之间）：开关右侧选择器面板。
@@ -179,6 +183,9 @@ class PlayerTopBar extends StatelessWidget {
           end: Alignment.topCenter,
           colors: [
             Colors.transparent,
+            // 11 三级磨砂深度：顶栏 = 一级膜（最浅，PlayerGlassTiers →
+            // GlassConfig.barTintSoftOf；底栏二级、弹层三级递进）
+            PlayerGlassTiers.topBarTint,
             Colors.black.withValues(alpha: 0.8),
           ],
         ),
@@ -197,7 +204,12 @@ class PlayerTopBar extends StatelessWidget {
           if (showBack)
             IconButton(
               key: const ValueKey('playerBackButton'),
-              icon: const Icon(Icons.arrow_back, color: Colors.white),
+              // 705：换自绘 back PNG（折线返回，Material 箭头兜底）。
+              icon: const TintableIcon(
+                ComponentIcons.back,
+                color: Colors.white,
+                fallback: Icons.arrow_back,
+              ),
               onPressed: onBack,
             ),
           if (title.isNotEmpty) ...[
@@ -260,6 +272,30 @@ class PlayerTopBar extends StatelessWidget {
             ),
             const SizedBox(width: 8),
           ],
+          // 解码模式（SW / HW / HW+）：显示当前档，点击循环切换。
+          // 放引擎（内核）控件左侧。
+          // 771：去玻璃胶囊（用户拍板）——透明底白字，对齐「画面比例」
+          // 裸控件风格。
+          if (showDecodeButton) ...[
+            TvFocusable(
+              key: const ValueKey('playerDecodeButton'),
+              radius: 10,
+              onTap: onCycleDecode,
+              child: Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+                child: Text(
+                  decodeModeLabel,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+          ],
           // 播放内核胶囊：显示当前内核短名，点击打开右侧内核面板
           if (showKernelButton) ...[
             TvFocusable(
@@ -297,31 +333,17 @@ class PlayerTopBar extends StatelessWidget {
               focusNode: subtitleStyleFocusNode,
               radius: 10,
               onTap: onToggleSubtitleStyle,
-              child: Container(
+              // 771：去玻璃胶囊（用户拍板）——裸图标（对齐「画面比例」），
+              // 展开态以图标变主色表达（同内核胶囊的文字变色语言）。
+              child: Padding(
                 padding: const EdgeInsets.all(6),
-                decoration: _decodeChipDecoration(
-                  open: subtitleStyleMenuOpen,
-                  glass: glassEnabled,
+                child: Icon(
+                  Icons.tune,
+                  color: subtitleStyleMenuOpen
+                      ? const Color(0xFF6366F1)
+                      : Colors.white,
+                  size: 18,
                 ),
-                child: const Icon(Icons.tune, color: Colors.white, size: 18),
-              ),
-            ),
-            if (showDecodeButton) const SizedBox(width: 8),
-          ],
-          // 解码模式按钮（TV 隐藏：解码模式仅走设置页切换）
-          // 图标化玻璃方块：文字信息移入 DecodeModePanel 标题行
-          if (showDecodeButton) ...[
-            TvFocusable(
-              key: const ValueKey('playerDecodeButton'),
-              radius: 10,
-              onTap: onToggleDecode,
-              child: Container(
-                padding: const EdgeInsets.all(6),
-                decoration: _decodeChipDecoration(
-                  open: decodeMenuOpen,
-                  glass: glassEnabled,
-                ),
-                child: const Icon(Icons.memory, color: Colors.white, size: 18),
               ),
             ),
           ],

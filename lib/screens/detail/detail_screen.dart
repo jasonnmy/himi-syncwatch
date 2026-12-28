@@ -4,17 +4,28 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:himi_syncwatch/providers/palette_provider.dart';
+import 'package:himi_syncwatch/core/himi_text.dart';
 import 'package:himi_syncwatch/models/emby_playback_settings.dart';
+import 'package:himi_syncwatch/models/hero_rating.dart';
 import 'package:himi_syncwatch/models/media_item.dart';
 import 'package:himi_syncwatch/models/version_preference.dart';
 import 'package:himi_syncwatch/services/playback_rules.dart';
+import 'package:himi_syncwatch/services/server_error_text.dart';
 import 'package:himi_syncwatch/services/player/mpv_session_platform.dart';
 import 'package:himi_syncwatch/services/track_migration.dart';
+import 'package:himi_syncwatch/utils/emby_image_url.dart';
 import 'package:himi_syncwatch/widgets/tv/tv_exclude_editable.dart';
 import 'package:himi_syncwatch/widgets/tv/tv_focusable.dart';
+import 'package:himi_syncwatch/widgets/home_hero_carousel.dart';
+import 'package:himi_syncwatch/screens/shell/main_shell.dart';
+import 'package:himi_syncwatch/screens/detail/desktop_select_box.dart';
+import 'package:himi_syncwatch/widgets/dots_ellipsis_text.dart';
+import 'package:himi_syncwatch/widgets/ratings_badge_row.dart';
 import 'package:himi_syncwatch/providers/agora_provider.dart';
 import 'package:himi_syncwatch/providers/emby_provider.dart';
 import 'package:himi_syncwatch/providers/favorites_provider.dart';
+import 'package:himi_syncwatch/providers/hero_ratings_provider.dart';
 import 'package:himi_syncwatch/providers/media_state_override_provider.dart';
 import 'package:himi_syncwatch/providers/native_player_provider.dart';
 import 'package:himi_syncwatch/providers/playback_report_provider.dart';
@@ -31,13 +42,18 @@ import 'package:himi_syncwatch/screens/detail/track_selectors.dart';
 import 'package:himi_syncwatch/screens/detail/tmdb_server_sources_section.dart';
 import 'package:himi_syncwatch/screens/detail/version_row_nav.dart';
 import 'package:himi_syncwatch/widgets/sheet_bottom_safe_area.dart';
-import 'package:himi_syncwatch/services/ui/button_styles.dart';
 import 'package:himi_syncwatch/utils/room_code.dart';
 import 'package:himi_syncwatch/widgets/emby_image.dart';
 import 'package:himi_syncwatch/widgets/glass/glass_container.dart';
 import 'package:himi_syncwatch/widgets/poster_card.dart';
+import 'package:himi_syncwatch/widgets/poster_hero.dart';
+import 'package:himi_syncwatch/widgets/tintable_icon.dart';
 import 'package:himi_syncwatch/widgets/app_toast.dart';
 import 'package:himi_syncwatch/widgets/tv/tv_option_dialog.dart';
+import 'package:himi_syncwatch/widgets/glass/glass_config.dart';
+import 'package:himi_syncwatch/widgets/skeleton.dart';
+import '../../core/ui_tokens.dart';
+import 'package:himi_syncwatch/widgets/stagger_reveal.dart';
 
 class DetailScreen extends ConsumerStatefulWidget {
   final String itemId;
@@ -54,6 +70,11 @@ class DetailScreen extends ConsumerStatefulWidget {
   /// TMDB 聚合模式：显示跨服务器资源栏。
   final bool aggregate;
 
+  /// 803：入口卡片带过来的条目——**首帧即渲染**详情（hero/标题/元信息），
+  /// 让「卡片放大铺满 + 渐隐揭示」时背后不是骨架屏而是真详情；完整数据
+  /// （集/季/相似/收藏态）随后异步到达并无缝替换。
+  final MediaItem? initialItem;
+
   const DetailScreen({
     super.key,
     required this.itemId,
@@ -62,23 +83,12 @@ class DetailScreen extends ConsumerStatefulWidget {
     this.serverId,
     this.focusEpisodeId,
     this.aggregate = false,
+    this.initialItem,
   });
 
   @override
   ConsumerState<DetailScreen> createState() => _DetailScreenState();
 
-  /// TV 整页背景图 URL：服务端默认把图缩到 400 高（`maxHeight=400`），全屏
-  /// 铺开会糊。按实际显示需要请求，目标宽度夹在 [720, 1280]（TV 整页背景叠有
-  /// 暗罩，1280 足够；避免拉 1920 大图导致弱设备下载/解码慢），并追加
-  /// `quality=85` 压缩。空 URL 返回 null。
-  @visibleForTesting
-  static String? hdImageUrlFor(String? url, int targetWidth) {
-    if (url == null || url.isEmpty) return null;
-    final w = targetWidth.clamp(720, 1280);
-    var out = url.replaceAll('maxHeight=400', 'maxWidth=$w');
-    if (!out.contains('quality=')) out += '&quality=85';
-    return out;
-  }
 
   /// 集横卡默认锁定目标（按服务器阈值）：
   /// 1. 有「可续播」的集（未看完且有进度）→ 取 `(季, 集)` 最大者（当前集）；
@@ -122,23 +132,12 @@ class DetailScreen extends ConsumerStatefulWidget {
   static int _episodeOrder(MediaItem e) =>
       ((e.parentIndexNumber ?? 0) << 16) | (e.indexNumber ?? 0);
 
-  /// 顶部海报底部可读性压暗罩（v1.2.21）：文字区维持 0x4D（30%），但
-  /// **底边归零**——本罩与正文虚化氛围罩在接缝处叠加会形成暗带/分割线
-  /// （同 v1.2.17 首页轮播的处理）；底边归零后接缝暗度仅由正文氛围罩
-  /// 连续提供。底边变亮后由 [heroTextShadows] 兜底对比度。
+  /// 顶部海报底部可读性压暗罩（761 hero 观感统一）：**单源常量**——与首页
+  /// 轮播共用 [HomeHeroCarousel.scrimGradient]（文字区 ~45% 折中档，底边
+  /// 归零防接缝台阶），防两页观感分家。
   @visibleForTesting
-  static const LinearGradient heroScrimGradient = LinearGradient(
-    begin: Alignment.topCenter,
-    end: Alignment.bottomCenter,
-    colors: [
-      Colors.transparent,
-      Color(0x1A000000),
-      Color(0x4D000000),
-      Color(0x4D000000),
-      Colors.transparent,
-    ],
-    stops: [0.0, 0.5, 0.72, 0.84, 1.0],
-  );
+  static const LinearGradient heroScrimGradient =
+      HomeHeroCarousel.scrimGradient;
 
   /// 轻微文字投影（v1.2.21）：压暗罩底边归零后，浅色海报上的白色片名/
   /// 信息行需兜底对比度。
@@ -195,6 +194,9 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
   /// 每集选中的版本 source id（key = 集 id；null = 服务端默认版本）。
   final Map<String, String?> _episodeSourceIds = {};
 
+  /// 700·③：集可用版本缓存（getItemSources 批量补齐；集行无 files）。
+  final Map<String, List<MediaSource>> _episodeSources = {};
+
   /// 主条目收藏态（电影页=电影；电视剧页=整部剧）。
   bool _isFavorite = false;
 
@@ -217,6 +219,8 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
   /// 操作行（开始播放/建房）挂点：选集后垂直滚动的锚，保证按钮可见。
   final _actionRowKey = GlobalKey();
 
+  /// 687：详情页 Hero 落点相关状态。
+
   bool _isLoading = true;
   String? _error;
 
@@ -234,6 +238,12 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
   @override
   void initState() {
     super.initState();
+    // 803：入口卡片带来的条目 → 首帧就有内容（不等网络）。
+    final initial = widget.initialItem;
+    if (initial != null) {
+      _item = initial;
+      _isLoading = false;
+    }
     _loadDetails();
   }
 
@@ -284,11 +294,15 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
     }
 
     try {
-      final embyService = ref.read(embyServiceForProvider(widget.serverId));
+      final embyService = ref.read(mediaServerForProvider(widget.serverId));
       final item = await embyService.getItemDetails(widget.itemId);
+      // 818：await 期间页面可能已被 pop（用户快速返回）——此时 setState 会抛
+      // `Null check operator used on a null value`（日志 FATAL 的根因）。
+      if (!mounted) return;
 
       if (item != null) {
         _playbackSettings = await _resolvePlaybackSettings(item);
+        if (!mounted) return;
         final futures = <Future>[];
 
         if (item.isSeries) {
@@ -319,10 +333,14 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
         );
 
         await Future.wait(futures);
+        // 818：episodes/similar 回填后页面可能已销毁，后续 setState 前必须确认。
+        if (!mounted) return;
       }
 
       MediaItem? autoLockTarget;
       if (item != null && item.isSeries) {
+        // 700·③：多版本批量补齐（后台，不阻塞首屏；版本 UI 就绪后自动补显）。
+        unawaited(_enrichEpisodeSources());
         // 服务端季列表为空时按集分组兜底，保证分季 UI 永远可用
         if (_seasons.isEmpty) _seasons = _synthSeasons(_episodes);
         // 外部指定的定位集优先（继续观看/收藏的集条目跳转）；
@@ -365,8 +383,11 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
       }
     } catch (e) {
       if (silent) return; // 静默刷新失败：保留原内容，不弹错误页
+      // 818：异常可能发生在页面销毁之后（或 setState 本身抛），再 setState 会
+      // 二次崩成 FATAL——先查 mounted。
+      if (!mounted) return;
       setState(() {
-        _error = e.toString();
+        _error = serverErrorText(e);
         _isLoading = false;
       });
     }
@@ -392,7 +413,7 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
     final next = !_isFavorite;
     setState(() => _isFavorite = next);
     final ok = await ref
-        .read(embyServiceForProvider(widget.serverId))
+        .read(mediaServerForProvider(widget.serverId))
         .setFavorite(item.id, next);
     if (!mounted) return;
     if (!ok) {
@@ -416,7 +437,7 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
       }
     });
     final ok = await ref
-        .read(embyServiceForProvider(widget.serverId))
+        .read(mediaServerForProvider(widget.serverId))
         .setFavorite(episodeId, next);
     if (!mounted) return false;
     if (!ok) {
@@ -456,7 +477,7 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
       }
     });
     final ok = await ref
-        .read(embyServiceForProvider(widget.serverId))
+        .read(mediaServerForProvider(widget.serverId))
         .setWatched(item.id, next);
     if (!mounted) return;
     if (!ok) {
@@ -507,7 +528,7 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
       }
     });
     final ok = await ref
-        .read(embyServiceForProvider(widget.serverId))
+        .read(mediaServerForProvider(widget.serverId))
         .setWatched(episodeId, next);
     if (!mounted) return false;
     if (!ok) {
@@ -584,7 +605,31 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
   /// 从指定集开播：整部序列化进 [pendingRoomEpisodesProvider] 后跳播放器。
   /// [resume] 为真且该集有进度时携带 `startMs` 续播；否则从头播放并乐观清
   /// 本地续播态。返回详情页后静默刷新，读取最新进度/已观看。
+  /// 698 N72：Qt 双窗口单人态「同资源播放中」判定——同资源详情按钮禁用。
+  bool get _qtPlayingThis {
+    final qt = MpvSessionPlatform.activeQtAdapter;
+    if (qt == null || !qt.isAlive) return false;
+    final playingId = ref.read(currentPlayingItemIdProvider);
+    return playingId != null && playingId == _item?.id;
+  }
+
+  /// 698 N77：构建期**响应式**版本——用 [ref.watch] 订阅，播放中资源
+  /// 变化时详情页重建，「播放/建房」按钮实时变灰/恢复。
+  bool get _qtPlayingThisWatch {
+    final qt = MpvSessionPlatform.activeQtAdapter;
+    if (qt == null || !qt.isAlive) return false;
+    final playingId = ref.watch(currentPlayingItemIdProvider);
+    return playingId != null && playingId == _item?.id;
+  }
+
   Future<void> _playEpisode(MediaItem ep, {bool resume = false}) async {
+    // 698 N72：Qt 双窗口单人——同资源播放中禁用（异资源正常换源播放）。
+    if (_qtPlayingThis) {
+      if (mounted) {
+        showAppToast(context, '该资源正在播放中（可在播放窗控制）');
+      }
+      return;
+    }
     // 该集的预选轨写入全局槽（播放器 _autoSelectDefaultTracks 消费一次）；
     // 无选择时显式置 null，防止残留上一次的电影/他集预选
     final selection = _episodeSelections[ep.id];
@@ -618,7 +663,7 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
     }
     final query = StringBuffer('isHost=true$_serverQuery');
     // 多版本：播可用版本栏当前生效版本（未选则偏好最高）；单版本不下发
-    final sourceId = ep.hasMultipleVersions
+    final sourceId = _epHasVersions(ep)
         ? _episodeEffectiveSourceId(ep)
         : _episodeSourceIds[ep.id];
     if (sourceId != null) {
@@ -650,7 +695,7 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
   }
 
   Future<void> _clearPlaybackPosition(String itemId) async {
-    final svc = ref.read(embyServiceForProvider(widget.serverId));
+    final svc = ref.read(mediaServerForProvider(widget.serverId));
     try {
       final ok = await svc
           .clearPlaybackPosition(itemId)
@@ -686,7 +731,7 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
     }
     unawaited(
       ref
-          .read(embyServiceForProvider(widget.serverId))
+          .read(mediaServerForProvider(widget.serverId))
           .setWatched(targetId, false),
     );
   }
@@ -816,7 +861,7 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
   MediaSource? _episodeSelectedSource(MediaItem ep) {
     final sourceId = _episodeSourceIds[ep.id];
     if (sourceId != null) {
-      for (final s in ep.mediaSources) {
+      for (final s in _sourcesOf(ep)) {
         if (s.id == sourceId) return s;
       }
     }
@@ -826,7 +871,44 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
   /// 目标集展示用生效版本：显式选中 → 否则版本偏好最高（见 [_effectiveSource]）。
   MediaSource? _episodeEffectiveSource(MediaItem ep) =>
       _episodeSelectedSource(ep) ??
-      preferredSource(ep.mediaSources, _versionPreferenceOrder);
+      preferredSource(_sourcesOf(ep), _versionPreferenceOrder);
+
+  /// 700·③：集可用版本——集行（season/episode/list）无 files → `ep.mediaSources`
+  /// 恒空，版本 UI 全靠 [_episodeSources]（getItemSources 批量补齐）。
+  List<MediaSource> _sourcesOf(MediaItem ep) =>
+      ep.mediaSources.isNotEmpty
+          ? ep.mediaSources
+          : (_episodeSources[ep.id] ?? const []);
+
+  /// 集是否多版本（版本标签/播放 sourceId 下发条件）。
+  bool _epHasVersions(MediaItem ep) => _sourcesOf(ep).length > 1;
+
+  /// 700·③：剧集多版本批量补齐（限流 4 并发、失败静默、逐集一次）。
+  /// 选集面板版本单选 / 横卡版本标签 / 播放 mediaSourceId 依赖它。
+  Future<void> _enrichEpisodeSources() async {
+    final service = ref.read(mediaServerForProvider(widget.serverId));
+    const limit = 4;
+    var next = 0;
+    Future<void> worker() async {
+      while (next < _episodes.length) {
+        final i = next++;
+        final ep = _episodes[i];
+        if (ep.mediaSources.isNotEmpty ||
+            _episodeSources.containsKey(ep.id)) {
+          continue;
+        }
+        try {
+          final sources = await service.getItemSources(ep.id);
+          if (!mounted || sources.isEmpty) continue;
+          setState(() {
+            _episodeSources[ep.id] = sources;
+          });
+        } catch (_) {}
+      }
+    }
+
+    await Future.wait([for (var k = 0; k < limit; k++) worker()]);
+  }
 
   /// 目标集选中版本的字幕流；未选版本回退该集顶层流。
   List<MediaStream> _episodeSubtitleStreams(MediaItem ep) {
@@ -1106,6 +1188,13 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
   }
 
   Future<void> _createRoom() async {
+    // 698 N72：Qt 双窗口单人——同资源播放中开房禁用（会中断当前播放）。
+    if (_qtPlayingThis) {
+      if (mounted) {
+        showAppToast(context, '该资源正在播放中，无法开房');
+      }
+      return;
+    }
     if (_item == null) return;
 
     final agoraConfig = ref.read(agoraConfigProvider);
@@ -1278,8 +1367,11 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
                 ),
                 title: Text(
                   source.name,
+                  // 710：不跟随主题色；795 跟随主题亮度（亮色深字保证弹层可读）。
                   style: selected
-                      ? TextStyle(color: primary, fontWeight: FontWeight.w600)
+                      ? TextStyle(
+                          color: HimiText.primary(context),
+                          fontWeight: FontWeight.w600)
                       : null,
                 ),
                 subtitle: Text(source.displayLabel),
@@ -1296,7 +1388,7 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
   /// 选集面板行尾的版本标签：未选显示「默认」，选中显示版本名。
   String _pickedVersionLabel(MediaItem ep, String? sourceId) {
     if (sourceId == null) return '默认';
-    for (final s in ep.mediaSources) {
+    for (final s in _sourcesOf(ep)) {
       if (s.id == sourceId) return s.name;
     }
     return '默认';
@@ -1325,7 +1417,7 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
           key: Key('epVersionDefault_${ep.id}'),
         ),
         // 按版本偏好排序（高优先级在前），与详情页「可用版本」一致。
-        for (final source in _sortedSources(ep.mediaSources))
+        for (final source in _sortedSources(_sourcesOf(ep)))
           TvOptionEntry<String?>(
             value: source.id,
             label: source.name,
@@ -1425,7 +1517,7 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
                             'S${ep.parentIndexNumber ?? 0}E${ep.indexNumber ?? 0} - ${ep.name}',
                             style: const TextStyle(fontSize: 14),
                           ),
-                          subtitle: ep.hasMultipleVersions
+                          subtitle: _epHasVersions(ep)
                               ? InkWell(
                                   key: Key('episodeVersionPick_${ep.id}'),
                                   onTap: () => _openPickerVersionSelector(
@@ -1547,29 +1639,48 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
     );
   }
 
+  /// 798：详情返回（单点逻辑）——固定返回键与旧逻辑保持一致：单人 Qt
+  /// 双窗口播放中连弹 player + detail 两层，其余普通 pop。
+  void _handleDetailBack() {
+    final qt = MpvSessionPlatform.activeQtAdapter;
+    final router = GoRouter.of(context);
+    final topIsPlayer = router.state.uri.path.startsWith('/player/');
+    if (!widget.roomMode && qt != null && qt.isAlive && topIsPlayer) {
+      router.pop(); // 弹掉隐身的 player → 详情
+      router.pop(); // 弹掉详情 → 上一级
+    } else {
+      Navigator.of(context).pop();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    final base = Theme.of(context).scaffoldBackgroundColor;
+    // 700（背景方案换代）：详情色源 = **该片背景图**（backdrop 优先、竖图
+    // 兜底）写入全局氛围背景（首页/详情/全站同层渐变）；返回首页由
+    // home 自动重写回轮播色源。
+    final heroItem = _item;
+    if (heroItem != null) {
+      final art = ref.read(ambientArtworkProvider);
+      if (art?.id != heroItem.id) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) {
+            ref.read(ambientArtworkProvider.notifier).state = (
+              id: heroItem.id,
+              url: heroItem.backdropUrl ?? heroItem.posterUrl,
+            );
+          }
+        });
+      }
+    }
     final tvMode = ref.watch(settingsProvider.select((s) => s.tvMode));
-    // TV 整页背景目标宽度：按显示宽×dpr，夹在 [720,1280]（详见 hdImageUrlFor）
-    final bgTargetW = (MediaQuery.sizeOf(context).width *
-            MediaQuery.devicePixelRatioOf(context))
-        .round()
-        .clamp(720, 1280)
-        .toInt();
 
     final content = _isLoading
-        ? const Center(child: CircularProgressIndicator())
+        ? const SkeletonDetail()
         : _error != null
             ? Center(
                 child: Column(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    IconButton(
-                      icon: const Icon(Icons.arrow_back),
-                      onPressed: () => Navigator.of(context).pop(),
-                    ),
-                    const SizedBox(height: 16),
                     Text(_error!, style: const TextStyle(color: Colors.red)),
                     const SizedBox(height: 16),
                     ElevatedButton(
@@ -1581,75 +1692,47 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
               )
             : _buildContent();
 
+    final light = Theme.of(context).brightness == Brightness.light;
     return Scaffold(
       extendBody: true,
-      body: AnimatedContainer(
-        key: const Key('detailBackground'),
-        duration: const Duration(milliseconds: 500),
-        curve: Curves.easeOut,
-        // 非 TV：底色打底，正文叠虚化氛围底图（方案 A）；
-        // TV：透明底，海报由下方 Stack 做整页固定背景。
-        decoration: BoxDecoration(color: tvMode ? null : base),
-        child: tvMode
-            ? Stack(
-                fit: StackFit.expand,
-                children: [
-                  // 图片加载失败兜底底色
-                  ColoredBox(color: base),
-                  if (_item != null) ...[
-                    // 整页海报（backdrop 优先），滚动内容叠其上；按目标宽
-                    // 请求并同尺寸解码（避免拉大图再解大图的浪费）
-                    Positioned.fill(
-                      child: EmbyImage(
-                        key: const Key('detailBackdrop'),
-                        url: DetailScreen.hdImageUrlFor(
-                            _item!.backdropUrl ?? _item!.posterUrl, bgTargetW),
-                        fit: BoxFit.cover,
-                        cacheWidth: bgTargetW,
-                        errorWidget: const SizedBox.shrink(),
-                      ),
-                    ),
-                    // 压暗罩：上浅下深，保证标题与列表可读
-                    DecoratedBox(
-                      key: const Key('detailBackdropScrim'),
-                      decoration: BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment.topCenter,
-                          end: Alignment.bottomCenter,
-                          colors: [
-                            Colors.black.withValues(alpha: 0.35),
-                            Colors.black.withValues(alpha: 0.45),
-                            Colors.black.withValues(alpha: 0.85),
-                          ],
-                          stops: const [0.0, 0.4, 0.85],
-                        ),
-                      ),
-                    ),
-                  ],
-                  content,
-                ],
-              )
-            : Stack(
-                fit: StackFit.expand,
-                children: [
-                  // 虚化氛围底图：颜色取自同一张海报，天然与顶部清晰海报
-                  // 无缝衔接（不再另算纯色渐变，消除色相跳变与硬接缝）。
-                  if (_item != null) _buildAmbientBackdrop(base),
-                  content,
-                  // 687：Hero 落点——主列表海报飞过来后在这里「落地」，
-                  // 随即被 backdrop/氛围底覆盖。尺寸 0 保证不参与布局、
-                  // 不遮挡任何内容，只承接共享元素动画的终点。
-                  if (_item != null)
-                    Positioned(
-                      left: 0,
-                      top: 0,
-                      child: Hero(
-                        tag: 'poster_${_item!.id}',
-                        child: const SizedBox(width: 0, height: 0),
-                      ),
-                    ),
-                ],
+      // 698 N47：透明透出全局背景层（详情 hero 海报氛围是内容层设计，
+      // 由 detailBackground 保留）。
+      backgroundColor: Colors.transparent,
+      body: Stack(
+        fit: StackFit.expand,
+        children: [
+          content,
+          // 798：返回键固定常驻（所有主题一致，不随 hero/正文滚动）。
+          // 亮色系用深色半透玻璃底 + 白图标，压在海报图或亮底上都清晰。
+          Positioned(
+            left: 0,
+            top: MediaQuery.paddingOf(context).top,
+            child: Padding(
+              padding: const EdgeInsets.all(4),
+              child: GlassContainer(
+                borderRadius: const BorderRadius.all(Radius.circular(24)),
+                padding: EdgeInsets.zero,
+                showShadow: false,
+                tint: light ? const Color(0x66000000) : GlassConfig.panelTint,
+                fallbackColor: light
+                    ? const Color(0x66000000)
+                    : GlassConfig.fallbackColor,
+                child: IconButton(
+                  key: const ValueKey('detailBackButton'),
+                  icon: TintableIcon(
+                    ComponentIcons.back,
+                    color: light ? Colors.white : HimiText.primary(context),
+                    fallback: Icons.arrow_back,
+                  ),
+                  onPressed: _handleDetailBack,
+                ),
               ),
+            ),
+          ),
+          // 700（背景方案换代）：详情背景 = 全局沉浸式氛围渐变（该片背景图
+          // 色源，TV/非 TV 统一）；本 Stack 仅承载内容与 Hero 落点。
+          // 762 M1：Hero 落点已迁入 hero 块大图（0×0 占位退役）。
+        ],
       ),
       // 播放/建房按钮已统一进内容流（_buildActionRow），仅一起看房间
       // （roomMode）手机端保留胶囊底栏的「加入资源」入口。
@@ -1662,49 +1745,218 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
   /// 非 TV 正文氛围背景（方案 A）：同一张 backdrop 低分辨率解码 → 高斯模糊
   /// 铺满正文 → 竖向压暗罩。因为颜色直接来自海报本身，正文与顶部清晰海报
   /// 天然同色同调、无色相跳变；模糊尺度大也避免了硬接缝。顶部海报仍用清晰
-  /// 原图（在 SliverAppBar 内），只有正文区虚化。
-  Widget _buildAmbientBackdrop(Color base) {
-    final url = _item?.backdropUrl ?? _item?.posterUrl;
-    if (url == null || url.isEmpty) return const SizedBox.shrink();
-    return Stack(
-      fit: StackFit.expand,
+
+
+  /// 708 桌面 lead：hero 下一行布局——
+  /// 左列 [操作行 / 徽章+类型合一行 / 简介 / 评分行]，
+  /// 右列 [版本/音轨/字幕 三下拉框]（纵向等距，总高对齐左列）。
+  ///
+  /// 751：不再包 IntrinsicHeight——其子树含 GlassContainer（LayoutBuilder），
+  /// intrinsic 计算在 debug 必炸「LayoutBuilder does not support returning
+  /// intrinsic dimensions」断言，release 静默返 0 还会把右列高度挤没。
+  /// Row 自然高度 = 最高子项，视觉语义不变。
+  Widget _buildDesktopLead(MediaItem item, {required bool tv}) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+      child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  KeyedSubtree(
+                    key: _actionRowKey,
+                    child: _buildActionRow(),
+                  ),
+                  const SizedBox(height: 12),
+                  // 徽章行 + 类型行合成一行（用户拍板）。
+                  if (item.communityRating != null ||
+                      item.year != null ||
+                      item.runtimeText != null ||
+                      _metaSize(item) != null ||
+                      item.genres.isNotEmpty)
+                    Wrap(
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: 16,
+                      runSpacing: 6,
+                      children: [
+                        if (_metaRowHasChips(item))
+                          _buildMetaRow(item, alignCenter: false),
+                        if (item.genres.isNotEmpty)
+                          Text(
+                            item.genres.join(' / '),
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: HimiText.secondary(context),
+                            ),
+                          ),
+                      ],
+                    ),
+                  _buildOverviewLine(item, tv: tv, alignStart: true),
+                  _buildRatingsLine(item),
+                ],
+              ),
+            ),
+            const SizedBox(width: 20),
+            SizedBox(
+              width: 280,
+              child: _buildDesktopSelectColumn(item),
+            ),
+          ],
+      ),
+    );
+  }
+
+  /// 708 桌面：三下拉框纵向等距（首贴顶、末贴底）。
+  Widget _buildDesktopSelectColumn(MediaItem item) {
+    final ep = item.isSeries ? _targetEpisode() : null;
+    final showVersions = !item.isSeries
+        ? item.hasMultipleVersions
+        : (ep != null && _epHasVersions(ep));
+
+    // 版本当前值：电影=主条目生效源；剧集=当前集生效源。
+    final MediaSource? effectiveSource =
+        ep != null ? _episodeEffectiveSource(ep) : _effectiveSource(item);
+
+    final audioStreams = _currentAudioStreams();
+    final subtitleStreams = _currentSubtitleStreams();
+    final providerSelection = ref.watch(pendingTrackSelectionProvider);
+    final selection = item.isSeries
+        ? (_episodeSelections[ep?.id] ?? providerSelection)
+        : providerSelection;
+
+    final audioIndex = selection?.audioIndex;
+    final subtitleIndex = selection?.subtitleIndex;
+
+    String audioLabel = '跟随默认';
+    for (final a in audioStreams.where((s) => s.type == 'Audio')) {
+      if (a.index == audioIndex) audioLabel = a.displayInfo;
+    }
+    String subtitleLabel = '跟随默认';
+    if (subtitleIndex == -1) {
+      subtitleLabel = '关闭字幕';
+    } else {
+      for (final sub
+          in subtitleStreams.where((s) => s.type == 'Subtitle')) {
+        if (sub.index == subtitleIndex) subtitleLabel = sub.displayInfo;
+      }
+    }
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
       children: [
-        // 低分解码 + 放大裁切 + 高斯模糊：开销极低且无边缘透底
-        // （放大 1.35 使模糊采样区完全落在图内，屏幕边缘不会出现透底暗边）
-        ImageFiltered(
-          imageFilter: ui.ImageFilter.blur(sigmaX: 36, sigmaY: 36),
-          child: Transform.scale(
-            scale: 1.35,
-            child: EmbyImage(
-              key: const Key('detailAmbientImage'),
-              url: url,
-              fit: BoxFit.cover,
-              cacheWidth: 200,
-              placeholder: const SizedBox.shrink(),
-              errorWidget: const SizedBox.shrink(),
-            ),
+        if (showVersions)
+          DesktopSelectBox(
+            label: '版本',
+            value: effectiveSource?.name ?? '',
+            onTap: (anchor) async {
+              final ep2 = item.isSeries ? _targetEpisode() : null;
+              final sources = _sortedSources(
+                  ep2 != null ? _sourcesOf(ep2) : item.mediaSources);
+              final currentId = effectiveSource?.id ?? '';
+              final picked = await showAnchorMenu(
+                context,
+                anchor: anchor,
+                entries: [
+                  for (final src in sources)
+                    (src.name, src.id == currentId),
+                ],
+              );
+              if (picked == null || !mounted) return;
+              final source = sources[picked];
+              if (ep2 != null) {
+                _onEpisodeVersionSelected(ep2, source);
+              } else {
+                _onVersionSelected(source);
+              }
+            },
           ),
-        ),
-        // 压暗罩：顶部略暗衔接 AppBar 底部蒙层；底部渐入应用底色，保证
-        // 版本/剧集列表等正文可读。
-        DecoratedBox(
-          key: const Key('detailAmbientScrim'),
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-              colors: [
-                Colors.black.withValues(alpha: 0.30),
-                Colors.black.withValues(alpha: 0.42),
-                base.withValues(alpha: 0.90),
-                base,
-              ],
-              stops: const [0.0, 0.5, 0.85, 1.0],
-            ),
+        if (showVersions) const SizedBox(height: 16),
+        if (audioStreams.length > 1)
+          DesktopSelectBox(
+            label: '音轨',
+            value: audioLabel,
+            onTap: (anchor) async {
+              final options = audioStreams
+                  .where((s) => s.type == 'Audio')
+                  .toList();
+              final picked = await showAnchorMenu(
+                context,
+                anchor: anchor,
+                entries: [
+                  ('跟随默认', audioIndex == null),
+                  for (final a in options)
+                    (a.displayInfo, a.index == audioIndex),
+                ],
+              );
+              if (picked == null || !mounted) return;
+              final value = picked == 0 ? null : options[picked - 1].index;
+              _applyDesktopTrackSelection(
+                item, audio: value, subtitle: subtitleIndex);
+            },
           ),
-        ),
+        if (audioStreams.length > 1) const SizedBox(height: 16),
+        if (subtitleStreams.isNotEmpty)
+          DesktopSelectBox(
+            label: '字幕',
+            value: subtitleLabel,
+            onTap: (anchor) async {
+              final options = subtitleStreams
+                  .where((s) => s.type == 'Subtitle')
+                  .toList();
+              final picked = await showAnchorMenu(
+                context,
+                anchor: anchor,
+                entries: [
+                  ('跟随默认', subtitleIndex == null),
+                  ('关闭字幕', subtitleIndex == -1),
+                  for (final sub in options)
+                    (sub.displayInfo, sub.index == subtitleIndex),
+                ],
+              );
+              if (picked == null || !mounted) return;
+              final value = picked == 0
+                  ? null
+                  : picked == 1
+                      ? -1
+                      : options[picked - 2].index;
+              _applyDesktopTrackSelection(
+                item, audio: audioIndex, subtitle: value);
+            },
+          ),
       ],
     );
+  }
+
+  /// 桌面音轨/字幕选择写入（与 showAudioSelector/showSubtitleSelector 同源）。
+  void _applyDesktopTrackSelection(
+    MediaItem item, {
+    required int? audio,
+    required int? subtitle,
+  }) {
+    final next = TrackSelection(audioIndex: audio, subtitleIndex: subtitle);
+    if (item.isSeries) {
+      final ep = _targetEpisode();
+      if (ep != null) {
+        _setEpisodeSelection(ep.id, next);
+        return;
+      }
+    }
+    ref.read(pendingTrackSelectionProvider.notifier).state = next;
+  }
+
+  /// meta 行是否有内容（无徽章时合行只留类型）。
+  bool _metaRowHasChips(MediaItem item) {
+    final video =
+        _metaStreams(item).where((s) => s.type == 'Video').firstOrNull;
+    return item.communityRating != null ||
+        (item.year != null && item.year!.isNotEmpty) ||
+        item.runtimeText != null ||
+        (video?.resolutionShortLabel != null) ||
+        ((video?.hdrShortLabel ?? '').isNotEmpty) ||
+        (_metaSize(item) != null && _metaSize(item)! > 0);
   }
 
   /// 操作区（简介上方）：
@@ -1718,29 +1970,18 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
   /// 触摸走按钮 onPressed，两处引用同一方法，各只触发一次）。
   Widget _buildActionRow() {
     final item = _item!;
-    final scheme = Theme.of(context).colorScheme;
     final tvMode = ref.watch(settingsProvider.select((s) => s.tvMode));
+    // 708 桌面：按钮行不拉伸（Expanded → min + 播放钮限宽 260）。
+    final isDesk = isDesktopLayout(context);
     var isFirst = true;
 
     // 玻璃按钮统一外观：透明底、白字、主色图标；TV 合行时紧凑
     // （shrinkWrap 去掉 48 最小点击区 → 约 40 高、宽度随内容），
     // 非 TV 占半行高 48。
-    ButtonStyle glassStyle({bool compact = false}) => FilledButton.styleFrom(
-          backgroundColor: Colors.transparent,
-          foregroundColor: Colors.white,
-          minimumSize: Size(0, compact ? 40 : 48),
-          // TV 紧凑态补水平内边距：否则图标+文字贴到玻璃胶囊边缘，
-          // 文字看起来"溢出"胶囊；非 TV 靠 Expanded 撑宽居中，无需内边距
-          padding: EdgeInsets.symmetric(
-            horizontal: compact ? 16 : 0,
-            vertical: compact ? 10 : 14,
-          ),
-          textStyle: const TextStyle(fontWeight: FontWeight.w600, fontSize: 15),
-          shadowColor: Colors.transparent,
-          tapTargetSize: compact
-              ? MaterialTapTargetSize.shrinkWrap
-              : MaterialTapTargetSize.padded,
-        );
+    // 783：样式提取到 [_glassButtonStyle] 单源——底栏「加入资源」也复用，
+    // 与播放按钮观感永远一致。
+    ButtonStyle glassStyle({bool compact = false}) =>
+        _glassButtonStyle(context, compact: compact, isDesk: isDesk);
 
     Widget action({
       required Future<void> Function() run,
@@ -1769,10 +2010,18 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
     Widget glassButton({
       required IconData icon,
       required String label,
-      required Future<void> Function() onPressed,
+      required Future<void> Function()? onPressed,
       double? progress,
       double radius = 14,
     }) {
+      // 698 N77：onPressed == null 即禁用态（同资源播放中）——图标/文字灰化。
+      final disabled = onPressed == null;
+      // 710：播放/建房图标不跟随主题色；795 跟随主题亮度（暗色白/亮色深）
+      // 保证亮色系下玻璃上的图标可读。
+      final accent =
+          HimiText.primary(context).withValues(alpha: disabled ? 0.35 : 1.0);
+      final labelColor = HimiText.primary(context)
+          .withValues(alpha: disabled ? 0.35 : 1.0);
       final button = FilledButton(
         onPressed: onPressed,
         style: glassStyle(compact: tvMode),
@@ -1780,12 +2029,12 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
           mainAxisAlignment: MainAxisAlignment.center,
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(icon, color: scheme.primary, size: tvMode ? 20 : 24),
+            Icon(icon, color: accent, size: tvMode ? 20 : 24),
             const SizedBox(width: 8),
             Text(
               label,
-              style: const TextStyle(
-                color: Colors.white,
+              style: TextStyle(
+                color: labelColor,
                 fontWeight: FontWeight.w600,
                 fontSize: 15,
               ),
@@ -1808,7 +2057,13 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
               child: FractionallySizedBox(
                 alignment: Alignment.centerLeft,
                 widthFactor: progress.clamp(0.0, 1.0),
-                child: ColoredBox(color: Colors.white.withValues(alpha: 0.18)),
+                child: ColoredBox(
+                    color: Theme.of(context).brightness == Brightness.dark
+                        ? Colors.white.withValues(alpha: 0.18)
+                        : Theme.of(context)
+                            .colorScheme
+                            .primary
+                            .withValues(alpha: 0.14)),
               ),
             ),
           ),
@@ -1832,6 +2087,9 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
         ));
       }
     } else {
+      // 698 N77：单人 Qt 双窗口「同资源播放中」→ 播放/建房按钮视觉禁用；
+      // 异资源不受影响（playingThis 仅当播放中资源 == 当前详情资源）。
+      final playingThis = _qtPlayingThisWatch;
       // 剧集无集数据时隐藏播放按钮（点了无事发生会误导）
       if (!item.isSeries || _episodes.isNotEmpty) {
         final offerResume = _offerResume;
@@ -1846,8 +2104,8 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
             label: offerResume
                 ? (tvMode ? '继续' : '继续 ${_formatPosition(_resumeMs)}')
                 : (tvMode ? '播放' : '开始播放'),
-            onPressed: play,
-            progress: offerResume ? (_resumePct / 100) : null,
+            onPressed: playingThis ? null : play,
+            progress: (offerResume && !playingThis) ? (_resumePct / 100) : null,
           ),
         ));
       }
@@ -1859,13 +2117,14 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
           button: glassButton(
             icon: Icons.group_add,
             label: '建房',
-            onPressed: _createRoom,
+            onPressed: playingThis ? null : _createRoom,
           ),
         ));
       }
     }
 
-    final trackRow = _buildTrackActionRow(item);
+    // 708 桌面：字幕/音轨图标钮隐藏（右侧下拉框接管）。
+    final trackRow = _buildTrackActionRow(item, hideTrackSelectors: isDesk);
 
     // TV：单行合排——播放（缩小）居行首，版本/字幕/音轨图标行紧随；
     // 无可播放项（剧集无集数据 / TV 房间模式无入口）时仅图标行。
@@ -1884,6 +2143,30 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
       );
     }
 
+    if (isDesk) {
+      // 708 桌面：单行左对齐、不拉伸（播放钮限宽 260），收藏/观看等
+      // 圆钮随行（字幕/音轨已隐藏，交给右侧下拉框）。
+      return Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (var i = 0; i < children.length; i++) ...[
+            if (i > 0) const SizedBox(width: 12),
+            if (i == 0)
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 260),
+                child: children[i],
+              )
+            else
+              children[i],
+          ],
+          const SizedBox(width: 12),
+          // 751 P1：`trackRow is Row` 恒 false（TrackActionRow 非 Row 子类）
+          // → 重播/收藏/标记观看整行被丢。无条件拼接（字幕/音轨已由
+          // hideTrackSelectors 隐藏，交给右侧下拉框）。
+          trackRow,
+        ],
+      );
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
@@ -1906,11 +2189,13 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
   /// 选择器图标行：电影绑主条目（全局预选 provider）；剧集绑选中集
   /// （方案 A：每集独立的版本/预选，见 [_episodeSelections]/
   /// [_episodeSourceIds]，互不覆盖）。
-  Widget _buildTrackActionRow(MediaItem item) {
+  Widget _buildTrackActionRow(MediaItem item,
+      {bool hideTrackSelectors = false}) {
     final target = item.isSeries ? _targetEpisode() : null;
     if (target == null) {
       return TrackActionRow(
         item: item,
+        hideTrackSelectors: hideTrackSelectors,
         subtitleStreams: _currentSubtitleStreams(),
         audioStreams: _currentAudioStreams(),
         // 主爱心：电影收藏电影、电视剧收藏整部剧（与选中集无关）
@@ -1923,6 +2208,7 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
     }
     return TrackActionRow(
       item: target,
+      hideTrackSelectors: hideTrackSelectors,
       subtitleStreams: _episodeSubtitleStreams(target),
       audioStreams: _episodeAudioStreams(target),
       // 非 null（可能是空选择）以区别于电影模式的「读全局 provider」
@@ -1937,6 +2223,33 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
     );
   }
 
+  /// 783：玻璃操作按钮统一样式**单源**——播放/继续/建房/加入资源 共用。
+  ///
+  /// 透明底（玻璃容器透出）、主色文字、白图标；TV 紧凑态 shrinkWrap。
+  ButtonStyle _glassButtonStyle(
+    BuildContext context, {
+    bool compact = false,
+    bool isDesk = false,
+  }) =>
+      FilledButton.styleFrom(
+        backgroundColor: Colors.transparent,
+        foregroundColor: HimiText.primary(context),
+        minimumSize: Size(0, compact ? 40 : 48),
+        // TV 紧凑态补水平内边距：否则图标+文字贴到玻璃胶囊边缘。
+        // 非 TV 手机靠 Expanded 撑宽居中，无需内边距；**桌面（708 去
+        // Expanded 改 min 不拉伸）必须自带内距**，否则文字贴边、
+        // 胶囊「没包住内容」（真机反馈）。
+        padding: EdgeInsets.symmetric(
+          horizontal: compact || isDesk ? 16 : 0,
+          vertical: compact ? 10 : 14,
+        ),
+        textStyle: const TextStyle(fontWeight: FontWeight.w600, fontSize: 15),
+        shadowColor: Colors.transparent,
+        tapTargetSize: compact
+            ? MaterialTapTargetSize.shrinkWrap
+            : MaterialTapTargetSize.padded,
+      );
+
   /// roomMode 胶囊底栏（仅手机端渲染）：一起看房间下唯一入口「加入资源」。
   Widget _buildBottomBar() {
     return SafeArea(
@@ -1948,12 +2261,28 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
           child: Row(
             children: [
               Expanded(
-                child: FilledButton.icon(
+                // 783：观感对齐播放按钮（[glassStyle] 同源：透明底 + 白图标
+                // + 主色文字，图标+文字结构一致）；**文案保持「加入资源」**。
+                child: FilledButton(
                   onPressed: _addResourceToRoom,
-                  icon: const Icon(Icons.add),
-                  label: const Text('加入资源'),
-                  style:
-                      readableFilledButtonStyle(Theme.of(context).colorScheme),
+                  style: _glassButtonStyle(context),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.add,
+                          color: HimiText.primary(context), size: 24),
+                      const SizedBox(width: 8),
+                      Text(
+                        '加入资源',
+                        style: TextStyle(
+                          color: HimiText.primary(context),
+                          fontWeight: FontWeight.w600,
+                          fontSize: 15,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ],
@@ -1971,67 +2300,98 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
     final tv = ref.watch(settingsProvider.select((s) => s.tvMode));
     // 「可用版本」栏数据源：电影=主条目；剧集=当前选中集（多版本才显示）
     final targetEp = item.isSeries ? _targetEpisode() : null;
-    final showMovieVersions = !item.isSeries && item.hasMultipleVersions;
-    final showSeriesVersions =
-        item.isSeries && (targetEp?.hasMultipleVersions ?? false);
+    // 708 桌面：版本职责由右侧下拉框接管，正文不再渲染「可用版本」区块。
+    final isDesk = isDesktopLayout(context);
+    final showMovieVersions =
+        !item.isSeries && item.hasMultipleVersions && !isDesk;
+    // 700：可见条件走 _epHasVersions（含 _episodeSources 批量补齐缓存）——
+    // 此前直读 targetEp.hasMultipleVersions（MediaItem getter 只看
+    // ep.mediaSources，飞牛集行恒空）→ 补齐了版本也不显示。
+    final showSeriesVersions = item.isSeries &&
+        targetEp != null &&
+        _epHasVersions(targetEp) &&
+        !isDesk;
 
+    // 762 整体滚动（拍板 C）：hero 是滚动内容第一块（非 AppBar/Flexible-
+    // SpaceBar）——与正文同容器**同速滚动**，物理上不可能「内容盖图」；
+    // 返回键在 hero 内随图滚走（顶部无常驻控件）。
+    final heroHeight = HomeHeroCarousel.detailHeightOf(context, wide: tv);
     return CustomScrollView(
       slivers: [
-        SliverAppBar(
-          expandedHeight: tv ? 220 : 320,
-          pinned: true,
-          // 透明 AppBar：非 TV 时清晰海报底部渐隐后，露出正文虚化氛围层，
-          // 两层同源图片在接缝处柔化过渡，无硬边。
-          backgroundColor: Colors.transparent,
-          surfaceTintColor: Colors.transparent,
-          scrolledUnderElevation: 0,
-          forceMaterialTransparency: true,
-          leading: Padding(
-            padding: const EdgeInsets.all(4),
-            child: GlassContainer(
-              borderRadius: const BorderRadius.all(Radius.circular(24)),
-              padding: EdgeInsets.zero,
-              // 贴边小按钮不用面板级悬浮投影，避免返回键外一圈黑影。
-              showShadow: false,
-              child: IconButton(
-                icon: const Icon(Icons.arrow_back, color: Colors.white),
-                onPressed: () => Navigator.of(context).pop(),
-              ),
-            ),
-          ),
-          flexibleSpace: FlexibleSpaceBar(
-            background: Stack(
+        SliverToBoxAdapter(
+          // 803：Hero 飞行退役——卡片展开改为**路由级容器变换**
+          // （[CardExpandTransition]：卡片放大铺满全屏 + 后半程渐隐，
+          // 详情在背后同步渐显）。Hero 若同时飞会双重动画，故落点关闭
+          // （`enabled: false`）；返回逆播同样由路由层负责。
+          child: PosterHero(
+            tag: posterHeroTag(item.id),
+            enabled: false,
+            child: SizedBox(
+              key: const Key('detailHeroBlock'),
+              height: heroHeight,
+              child: Stack(
               fit: StackFit.expand,
               children: [
-                // TV：海报已做整页背景，此处不再重复铺图/渐变，
-                // 标题区直接坐在整页背景上。
-                if (!tv) ...[
-                  // 清晰海报：底部渐隐到透明，无缝融入正文虚化氛围层
-                  // （两层底图同源，接缝处自然溶解，无硬边也无色相跳变）
-                  ShaderMask(
-                    shaderCallback: (rect) => const LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      colors: [
-                        Colors.white,
-                        Colors.white,
-                        Colors.transparent,
-                      ],
-                      stops: [0.0, 0.55, 1.0],
-                    ).createShader(rect),
-                    blendMode: BlendMode.dstIn,
-                    child: EmbyImage(
-                      url: item.backdropUrl ?? item.posterUrl,
+                // 729：TV 与手机/Windows 一致——铺清晰主图 + 压暗渐变，
+                // 底部渐隐入同源取色氛围底（此前 TV 被 !tv 跳过 → 没主图）。
+                ...[
+                  // 满幅大图（N7-A 构图回归，SenPlayer 同款）：横版背景图
+                  // cover 满幅（无 backdrop 用封面兜底）。698 N11：过渡回退
+                  // 803：亮暗统一 62% 起渐隐柔和溶解进
+                  // 同源虚化氛围层（撤 N9 σ12 模糊坡双层，回单层清晰图）。
+                  // 698 N5-A/N7-D：hero 槽宁大勿糊（q90、cap 3000）+ 同宽解码。
+                  // 763 M1 撤下（拍板）：全站统一帘幕转场，Hero 落点退役。
+                  Builder(builder: (context) {
+                    final dpr = MediaQuery.devicePixelRatioOf(context);
+                    final width = MediaQuery.sizeOf(context).width;
+                    final heroUrl = item.backdropUrl ?? item.posterUrl;
+                    if (heroUrl == null || heroUrl.isEmpty) {
+                      return const SizedBox.shrink();
+                    }
+                    final brightness = Theme.of(context).brightness;
+                    final lightHero = brightness == Brightness.light;
+                    const scrim = DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: DetailScreen.heroScrimGradient,
+                      ),
+                    );
+                    final image = EmbyImage(
+                      url: embyImageUrlForSlot(
+                              heroUrl, EmbyImageSlot.hero, width, dpr) ??
+                          heroUrl,
                       fit: BoxFit.cover,
+                      cacheWidth: embyImageSlotWidth(
+                          EmbyImageSlot.hero, width, dpr),
+                      // 786（G2）：hero 采样 high——放大不发糊。
+                      filterQuality: FilterQuality.high,
+                    );
+                    // 700（流畅度）：固化渐隐着色+大图层——SliverAppBar 折叠
+                    // 时只搬合成层，不逐帧重算 ShaderMask。
+                    return RepaintBoundary(
+                      child: ShaderMask(
+                        // 761 hero 观感统一：渐隐起点/形态与首页轮播同款；
+                        // 798：亮色用更柔长淡出，并把压暗罩纳入同一遮罩
+                        //（避免黑罩压暗已淡出区域的亮色氛围背景 → 分割感）。
+                        shaderCallback: (rect) => HomeHeroCarousel
+                            .imageFadeGradientFor(brightness)
+                            .createShader(rect),
+                        blendMode: BlendMode.dstIn,
+                        child: lightHero
+                            ? Stack(
+                                fit: StackFit.expand,
+                                children: [image, scrim],
+                              )
+                            : image,
+                      ),
+                    );
+                  }),
+                  // 可读性压暗（暗色系兄弟层；亮色系已在 ShaderMask 内）。
+                  if (Theme.of(context).brightness == Brightness.dark)
+                    const DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: DetailScreen.heroScrimGradient,
+                      ),
                     ),
-                  ),
-                  // 可读性压暗（v1.2.21）：底边归零，避免与正文氛围罩
-                  // 在接缝处叠加出暗带/分割线；文字区由投影兜底对比度。
-                  const DecoratedBox(
-                    decoration: BoxDecoration(
-                      gradient: DetailScreen.heroScrimGradient,
-                    ),
-                  ),
                 ],
                 Positioned(
                   left: 16,
@@ -2047,19 +2407,32 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
                       // 不加 logo；图 404/加载失败回退文字片名）
                       if (!widget.roomMode && item.logoUrl != null)
                         EmbyImage(
-                          url: item.logoUrl,
-                          height: tv ? 44 : 60,
+                          // 698 N5-A：Logo 槽位不抠质量（cap 800/q100）；原图
+                          // 常为数 MB 透明 PNG，按显示需要追加尺寸提示 + 同宽
+                          // 解码。
+                          // 708：Windows logo 放大（360 宽/120 高），其余 180/60。
+                          url: embyImageUrlForSlot(
+                                  item.logoUrl,
+                                  EmbyImageSlot.logo,
+                                  HomeHeroCarousel.logoWidthOf(),
+                                  MediaQuery.devicePixelRatioOf(context)) ??
+                              item.logoUrl,
+                          height: tv
+                              ? 44
+                              : (HomeHeroCarousel.logoWidthOf() > 180
+                                  ? 120
+                                  : 60),
                           fit: BoxFit.contain,
                           // logo 多为大尺寸透明 PNG，按显示需要限解码宽
-                          cacheWidth: (MediaQuery.sizeOf(context).width *
-                                  MediaQuery.devicePixelRatioOf(context))
-                              .clamp(300, 640)
-                              .toInt(),
+                          cacheWidth: embyImageSlotWidth(
+                              EmbyImageSlot.logo,
+                              HomeHeroCarousel.logoWidthOf(),
+                              MediaQuery.devicePixelRatioOf(context)),
                           placeholder: const SizedBox.shrink(),
                           errorWidget: Text(
                             item.name,
                             style: TextStyle(
-                              color: Colors.white,
+                              color: HimiText.primary(context),
                               fontSize: tv ? 20 : 24,
                               fontWeight: FontWeight.bold,
                               shadows: DetailScreen.heroTextShadows,
@@ -2070,54 +2443,19 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
                         Text(
                           item.name,
                           style: TextStyle(
-                            color: Colors.white,
+                            color: HimiText.primary(context),
                             fontSize: tv ? 20 : 24,
                             fontWeight: FontWeight.bold,
                             shadows: DetailScreen.heroTextShadows,
                           ),
                         ),
-                      const SizedBox(height: 8),
-                      _buildMetaRow(item),
-                      if (item.overview != null &&
-                          item.overview!.isNotEmpty) ...[
+                      // 708 桌面：meta/简介/评分行移到 hero 下的 lead 区
+                      //（操作行→徽章类型→简介→评分行），hero 只留 logo+标题。
+                      if (!isDesktopLayout(context)) ...[
                         const SizedBox(height: 8),
-                        // 简介入口（v1.1.83：默认隐藏，浮层展开在海报内）
-                        Row(
-                          children: [
-                            TvFocusable(
-                              onTap: _toggleOverview,
-                              child: GlassContainer(
-                                borderRadius:
-                                    const BorderRadius.all(Radius.circular(14)),
-                                padding: const EdgeInsets.symmetric(
-                                    horizontal: 10, vertical: 3),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    const Icon(Icons.subject,
-                                        size: 14, color: Colors.white70),
-                                    const SizedBox(width: 5),
-                                    Text(
-                                      _overviewVisible ? '收起' : '简介',
-                                      style: const TextStyle(
-                                        fontSize: 12,
-                                        color: Colors.white,
-                                        fontWeight: FontWeight.w600,
-                                      ),
-                                    ),
-                                    Icon(
-                                      _overviewVisible
-                                          ? Icons.expand_less
-                                          : Icons.expand_more,
-                                      size: 14,
-                                      color: Colors.white70,
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
+                        _buildMetaRow(item, onMedia: true),
+                        _buildOverviewLine(item, tv: tv),
+                        _buildRatingsLine(item),
                       ],
                     ],
                   ),
@@ -2144,7 +2482,7 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
                                 Text(
                                   '简介',
                                   style: TextStyle(
-                                    color: Colors.white,
+                                    color: HimiText.primary(context),
                                     fontSize: tv ? 16 : 18,
                                     fontWeight: FontWeight.bold,
                                   ),
@@ -2161,14 +2499,14 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
                                     child: Row(
                                       mainAxisSize: MainAxisSize.min,
                                       children: [
-                                        const Icon(Icons.expand_less,
-                                            size: 14, color: Colors.white70),
+                                        Icon(Icons.expand_less,
+                                            size: 14, color: HimiText.secondary(context)),
                                         const SizedBox(width: 5),
-                                        const Text(
+                                        Text(
                                           '收起',
                                           style: TextStyle(
                                             fontSize: 12,
-                                            color: Colors.white,
+                                            color: HimiText.primary(context),
                                             fontWeight: FontWeight.w600,
                                           ),
                                         ),
@@ -2183,8 +2521,8 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
                               child: SingleChildScrollView(
                                 child: Text(
                                   item.overview!,
-                                  style: const TextStyle(
-                                    color: Colors.white,
+                                  style: TextStyle(
+                                    color: HimiText.primary(context),
                                     fontSize: 14,
                                     height: 1.5,
                                   ),
@@ -2198,6 +2536,7 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
                   ),
               ],
             ),
+            ),
           ),
         ),
         SliverToBoxAdapter(
@@ -2206,44 +2545,46 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                if (item.genres.isNotEmpty) ...[
-                  // 类型标签行居中（非 TV 与 TV 一致）
-                  Center(
-                    key: const ValueKey('genreRow'),
-                    child: Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: item.genres
-                          .map((g) => GlassContainer(
-                                borderRadius:
-                                    const BorderRadius.all(Radius.circular(20)),
-                                padding: const EdgeInsets.symmetric(
-                                    horizontal: 14, vertical: 7),
-                                child: Text(g,
-                                    style: const TextStyle(
-                                        fontSize: 13, color: Colors.white)),
-                              ))
-                          .toList(),
+                // 708 桌面：lead 单块（操作行+右三下拉框 / 徽章类型 / 简介 /
+                // 评分行），替代 genres 行 + 操作行的旧排布。
+                if (isDesk) ...[
+                  _buildDesktopLead(item, tv: tv),
+                  // 710：评分行与正文（相似推荐等）保持距离——
+                  // 708 替换时丢了原 actionRow 后的 SizedBox，评分行
+                  // 紧贴正文（真机反馈「会覆盖」）。
+                  const SizedBox(height: 16),
+                ] else ...[
+                  if (item.genres.isNotEmpty) ...[
+                    // 类型流水文本（最终拍板：无胶囊、不可点击跳转）。
+                    Center(
+                      key: const ValueKey('genreRow'),
+                      child: Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          for (final g in item.genres)
+                            Text(
+                              g,
+                              style: TextStyle(
+                                fontSize: 13,
+                                color: HimiText.secondary(context),
+                              ),
+                            ),
+                        ],
+                      ),
                     ),
-                  ),
-                  SizedBox(height: tv ? 12 : 16),
-                ],
-                // 非 TV roomMode 的入口统一走底部胶囊（避免双入口）
-                if (!(widget.roomMode &&
-                    !ref.watch(settingsProvider.select((s) => s.tvMode)))) ...[
-                  KeyedSubtree(
-                    key: _actionRowKey,
-                    child: _buildActionRow(),
-                  ),
-                  SizedBox(height: tv ? 12 : 16),
-                ],
-                if (widget.aggregate && (item.isMovie || item.isSeries)) ...[
-                  TmdbServerSourcesSection(
-                    item: item,
-                    currentServerId:
-                        widget.serverId ?? ref.read(embyConfigProvider)?.id,
-                  ),
-                  const SizedBox(height: 18),
+                    SizedBox(height: tv ? 12 : 16),
+                  ],
+                  // 非 TV roomMode 的入口统一走底部胶囊（避免双入口）
+                  if (!(widget.roomMode &&
+                      !ref.watch(
+                          settingsProvider.select((s) => s.tvMode)))) ...[
+                    KeyedSubtree(
+                      key: _actionRowKey,
+                      child: _buildActionRow(),
+                    ),
+                    SizedBox(height: tv ? 12 : 16),
+                  ],
                 ],
                 // 简介已移至海报内浮层（v1.1.83：海报上「简介」控件展开，
                 // 正文区不再重复渲染）
@@ -2254,8 +2595,28 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
                   _buildMediaSources(item),
                   const SizedBox(height: 20),
                 ],
+                // 751 P2：「资源渠道」所有模式恒显示（服务器模式也显示，
+                // 含飞牛多信号匹配）；副本 <2 时组件内部自动隐藏。
+                // 753：移到「可用版本」下方（用户拍板版式）。
+                if (item.isMovie || item.isSeries) ...[
+                  // 820：分段揭示——各段错峰淡入上移，进场有「内容依次落位」
+                  // 的节奏（hero 不动，避免与卡片放大转场打架）。
+                  StaggerReveal(
+                    index: 0,
+                    itemKey: '${item.id}-sources',
+                    child: TmdbServerSourcesSection(
+                      item: item,
+                      currentServerId:
+                          widget.serverId ?? ref.read(embyConfigProvider)?.id,
+                    ),
+                  ),
+                  const SizedBox(height: 18),
+                ],
                 if (item.isSeries && _seasons.isNotEmpty) ...[
-                  SeriesSections(
+                  StaggerReveal(
+                    index: 1,
+                    itemKey: '${item.id}-series',
+                    child: SeriesSections(
                     seasons: _seasons,
                     episodes: _episodes,
                     selectedSeason: _selectedSeason,
@@ -2275,10 +2636,12 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
                     onToggleWatched: _toggleEpisodeWatched,
                     tvMode: ref.watch(settingsProvider.select((s) => s.tvMode)),
                     // 剧集「可用版本」栏插在剧集横卡下方、播出季上方
-                    // （随选中集切换数据源）
-                    versionBar: (showSeriesVersions && targetEp != null)
+                    // （随选中集切换数据源；showSeriesVersions 已含 targetEp
+                    // 非空判定——去掉冗余比较）。
+                    versionBar: showSeriesVersions
                         ? _buildMediaSources(item, episode: targetEp)
                         : null,
+                    ),
                   ),
                 ],
                 // 相似推荐：仅 TV 保留在正文（非 TV 移入底部媒体信息区块顶部）
@@ -2369,8 +2732,10 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
     // 都会重建这一整块（版本行可能很多，滚动时尤其明显）。
     final tv = ref.watch(settingsProvider.select((s) => s.tvMode));
     final primary = Theme.of(context).colorScheme.primary;
-    // 按「版本偏好」排序（高优先级在前）。
-    final ordered = _sortedSources(episode?.mediaSources ?? item.mediaSources);
+    // 按「版本偏好」排序（高优先级在前）。集走 _sourcesOf（含批量补齐
+    // 缓存——集行无 files，ep.mediaSources 恒空，700）。
+    final ordered = _sortedSources(
+        episode != null ? _sourcesOf(episode) : item.mediaSources);
     // TV 行序导航 id（版本 id 可能为空，拼索引保证唯一）。
     final navIds = <String>[
       for (var i = 0; i < ordered.length; i++) '${ordered[i].id}#$i',
@@ -2428,8 +2793,11 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
                 ),
                 title: Text(
                   source.name,
+                  // 710：不跟随主题色；795 跟随主题亮度保证弹层可读。
                   style: selected
-                      ? TextStyle(color: primary, fontWeight: FontWeight.w600)
+                      ? TextStyle(
+                          color: HimiText.primary(context),
+                          fontWeight: FontWeight.w600)
                       : null,
                 ),
                 subtitle: Text(source.displayLabel),
@@ -2467,7 +2835,81 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
   ///
   /// 电影取主条目（选中版本优先）；剧集的分辨率/范围/大小取当前选中集
   /// （选中版本优先）的视频流与大小，评分/年份仍取剧集本身。
-  Widget _buildMetaRow(MediaItem item) {
+  /// 708：简介行（2 行 + 展开钮，与 hero 内同款；桌面从 hero 移入 lead）。
+  Widget _buildOverviewLine(
+    MediaItem item, {
+    required bool tv,
+    bool alignStart = false,
+  }) {
+    if (item.overview == null || item.overview!.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        const SizedBox(height: 8),
+        // 698 N13/N16/N24/N26/N27/N31：简介 2 行居中（TV 1 行防溢出），
+        // 三点省略号仅末行行尾；点开浮层展开全部简介。
+        DotsEllipsisText(
+          item.overview!,
+          maxLines: tv ? 1 : 2,
+          // 710 桌面 lead：左对齐（hero 内保持居中原样）。
+          textAlign: alignStart ? TextAlign.start : TextAlign.center,
+          lastLineInset: 48,
+          trailing: TvFocusable(
+            onTap: _toggleOverview,
+            child: GlassContainer(
+              borderRadius: const BorderRadius.all(Radius.circular(10)),
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+              child: Semantics(
+                button: true,
+                label: _overviewVisible ? '收起简介' : '展开简介',
+                child: Icon(
+                  _overviewVisible ? Icons.unfold_less : Icons.subject,
+                  size: 14,
+                  color: HimiText.secondary(context),
+                ),
+              ),
+            ),
+          ),
+          style: TextStyle(
+            color: HimiText.secondary(context),
+            fontSize: 13,
+            height: 1.5,
+            shadows: DetailScreen.heroTextShadows,
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// 708：多平台评分行（与首页轮播同款；桌面从 hero 移入 lead）。
+  Widget _buildRatingsLine(MediaItem item) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: HeroRatingsLoader(
+        query: HeroRatingQuery.fromMediaItem(item),
+        service: ref.watch(heroRatingsServiceProvider),
+        iconSize: 15,
+        alignment: WrapAlignment.center,
+        textStyle: TextStyle(
+          color: HimiText.primary(context),
+          fontSize: 12,
+          fontWeight: FontWeight.w600,
+          shadows: DetailScreen.heroTextShadows,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildMetaRow(MediaItem item,
+      {bool alignCenter = true, bool onMedia = false}) {
+    // 798：onMedia=true（手机 hero 图上的叠加行）恒用白系+投影；
+    // false（桌面 lead/页面背景）走主题文字色（亮色深字），不再漏白。
+    final primaryColor = onMedia ? Colors.white : HimiText.primary(context);
+    final secondaryColor =
+        onMedia ? Colors.white70 : HimiText.secondary(context);
+    final textShadows = onMedia ? DetailScreen.heroTextShadows : null;
     final chips = <Widget>[];
     void gap() {
       if (chips.isNotEmpty) chips.add(const SizedBox(width: 16));
@@ -2479,23 +2921,29 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
       chips.add(const SizedBox(width: 4));
       chips.add(Text(
         item.communityRating!.toStringAsFixed(1),
-        style: const TextStyle(
-            color: Colors.white,
+        style: TextStyle(
+            color: primaryColor,
             fontWeight: FontWeight.bold,
-            shadows: DetailScreen.heroTextShadows),
+            // 698 N10-C：等宽数字（tnum）。
+            fontFeatures: [ui.FontFeature.tabularFigures()],
+            shadows: textShadows),
       ));
     }
     if (item.year != null && item.year!.isNotEmpty) {
       gap();
       chips.add(Text(item.year!,
-          style: const TextStyle(
-              color: Colors.white70, shadows: DetailScreen.heroTextShadows)));
+          style: TextStyle(
+              color: secondaryColor,
+              fontFeatures: [ui.FontFeature.tabularFigures()],
+              shadows: textShadows)));
     }
     if (item.runtimeText != null) {
       gap();
       chips.add(Text(item.runtimeText!,
-          style: const TextStyle(
-              color: Colors.white70, shadows: DetailScreen.heroTextShadows)));
+          style: TextStyle(
+              color: secondaryColor,
+              fontFeatures: [ui.FontFeature.tabularFigures()],
+              shadows: textShadows)));
     }
 
     final video =
@@ -2503,25 +2951,25 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
     final resolution = video?.resolutionShortLabel;
     if (resolution != null) {
       gap();
-      chips.add(_MetaBadge(text: resolution));
+      chips.add(_MetaBadge(text: resolution, onMedia: onMedia));
     }
     final range = video?.hdrShortLabel;
     if (range != null && range.isNotEmpty) {
       gap();
-      chips.add(_MetaBadge(text: range));
+      chips.add(_MetaBadge(text: range, onMedia: onMedia));
     }
     final size = _metaSize(item);
     if (size != null && size > 0) {
       gap();
       chips.add(Text(MediaDetailsSection.formatSize(size),
-          style: const TextStyle(
-              color: Colors.white70, shadows: DetailScreen.heroTextShadows)));
+          style: TextStyle(color: secondaryColor, shadows: textShadows)));
     }
 
     if (chips.isEmpty) return const SizedBox.shrink();
-    return Center(
-      child: Row(mainAxisSize: MainAxisSize.min, children: chips),
-    );
+    final row = Row(mainAxisSize: MainAxisSize.min, children: chips);
+    // 710 桌面 lead：左对齐（hero 内保持居中原样）。
+    if (!alignCenter) return row;
+    return Center(child: row);
   }
 
   /// 附加信息行取数的流：电影=主条目（选中源优先）；剧集=当前选中集。
@@ -2544,8 +2992,9 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
       final ep = _targetEpisode();
       if (ep == null) return null;
       final src = _episodeEffectiveSource(ep);
+      final epSources = _sourcesOf(ep);
       return src?.size ??
-          (ep.mediaSources.isNotEmpty ? ep.mediaSources.first.size : null);
+          (epSources.isNotEmpty ? epSources.first.size : null);
     }
     final src = _effectiveSource(item);
     return src?.size ??
@@ -2556,22 +3005,25 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
 /// 顶部附加信息徽章（分辨率简称 / 视频范围）：半透明白描边小胶囊。
 class _MetaBadge extends StatelessWidget {
   final String text;
-  const _MetaBadge({required this.text});
+  final bool onMedia;
+  const _MetaBadge({required this.text, this.onMedia = false});
 
   @override
   Widget build(BuildContext context) {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
       decoration: BoxDecoration(
-        border: Border.all(color: Colors.white38),
-        borderRadius: BorderRadius.circular(4),
+        border: Border.all(
+            color: onMedia ? Colors.white70 : HimiText.t38(context)),
+        borderRadius: BorderRadius.circular(UiTokens.radiusXs),
       ),
       child: Text(
         text,
-        style: const TextStyle(
-          color: Colors.white,
+        style: TextStyle(
+          color: onMedia ? Colors.white : HimiText.primary(context),
           fontSize: 12,
           fontWeight: FontWeight.w600,
+          shadows: onMedia ? DetailScreen.heroTextShadows : null,
         ),
       ),
     );

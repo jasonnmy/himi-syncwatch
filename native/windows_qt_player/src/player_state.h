@@ -9,6 +9,14 @@
 #include <QString>
 #include <QVariantList>
 
+/// 700：QML 图片请求鉴权 token（[UaNetworkAccessManager] 注入请求头用）。
+/// 飞牛图片鉴权在**请求头**（Authorization+Cookie），裸请求只回 JSON 信封
+/// → 选集面板封面不显示；Emby 图多带 api_key 但也补 X-Emby-Token 兜底。
+/// 由 Flutter 状态帧 `imageToken` 刷新（PlayerState::applyJson）。
+namespace QtImageAuth {
+extern QString token;
+}
+
 /// 656：Flutter 推送的播放器状态（只取 UI 需要的字段）。
 ///
 /// 【协议来源】`lib/services/player/native/native_player_state.dart` 的
@@ -23,7 +31,13 @@ class PlayerState : public QObject {
     Q_OBJECT
 
     // ── 播放 ──
-    Q_PROPERTY(qint64 positionMs READ positionMs NOTIFY changed)
+    // 【696：NOTIFY 拆分】position/duration/buffered 由 mpv 事件以 ~20Hz
+    // 更新。若挂在 `changed` 上，每次位置更新都会让**所有** `changed`
+    // 绑定重求值——其中 BottomBar.mediaBadges / MediaInfoPanel.mediaGroups
+    // 是 `JSON.parse(mediaInfoJson)`（KB 级对象图），20Hz 解析 = 每秒
+    // 数千对象的 GC 垃圾 → 周期性回收停顿（「跑一秒停顿一下」真凶）。
+    // 拆出 `positionTick` 后只有进度条/时间标签等廉价绑定跟随。
+    Q_PROPERTY(qint64 positionMs READ positionMs NOTIFY positionTick)
 
     /// 弹幕专用插值位置（P1）：锚点 + 单调时钟 + 死区/平滑收敛。
     ///
@@ -36,9 +50,9 @@ class PlayerState : public QObject {
     Q_PROPERTY(int danmakuClockErrorMs READ danmakuClockErrorMs NOTIFY changed)
     /// 硬对齐次数（seek / 卡顿恢复）——调试面板用。
     Q_PROPERTY(int danmakuHardResyncs READ danmakuHardResyncs NOTIFY changed)
-    Q_PROPERTY(qint64 durationMs READ durationMs NOTIFY changed)
+    Q_PROPERTY(qint64 durationMs READ durationMs NOTIFY positionTick)
     /// 697：已缓冲毫秒数（调试面板显示）。
-    Q_PROPERTY(qint64 bufferedMs READ bufferedMs NOTIFY changed)
+    Q_PROPERTY(qint64 bufferedMs READ bufferedMs NOTIFY positionTick)
     Q_PROPERTY(bool paused READ paused NOTIFY changed)
     Q_PROPERTY(double volume READ volume NOTIFY changed)
     Q_PROPERTY(double speed READ speed NOTIFY changed)
@@ -53,6 +67,13 @@ class PlayerState : public QObject {
     // ── 顶栏 ──
     Q_PROPERTY(QString engineLabel READ engineLabel NOTIFY changed)
     Q_PROPERTY(QString networkSpeedText READ networkSpeedText NOTIFY changed)
+    // 695：媒体徽章 + 视频详细信息（Dart 预格式化 JSON，QML 解析渲染，仅非房间）
+    // 【696】独立 NOTIFY：mediaInfoJson 是 KB 级 JSON，BottomBar/MediaInfoPanel
+    // 各有一条 `JSON.parse(mediaInfoJson)` 绑定。挂 `changed` 时 20Hz 位置
+    // 更新 + 1Hz 网速 patch 都会触发重解析（每秒数十次 KB 级对象图重建 =
+    // GC 垃圾，「跑一秒停顿一下」真凶）；独立信号后只在内容真变时解析。
+    Q_PROPERTY(QString mediaInfoJson READ mediaInfoJson NOTIFY
+                   mediaInfoChanged)
     Q_PROPERTY(QString videoFit READ videoFit NOTIFY changed)
     Q_PROPERTY(QString decodeMode READ decodeMode NOTIFY changed)
     Q_PROPERTY(bool glassUi READ glassUi NOTIFY changed)
@@ -64,7 +85,7 @@ class PlayerState : public QObject {
     // ── 剧集 Logo（660，照 Flutter）──
     Q_PROPERTY(QString logoUrl READ logoUrl NOTIFY changed)
 
-    // ── 亮度（660，照 Flutter 播放页亮度滑杆）──
+    // ── 亮度（803 还原；滑杆语义 0.0~1.0，50% = 画面原始亮度）──
     Q_PROPERTY(double brightness READ brightness NOTIFY changed)
 
     // ── 多版本（662，照 Flutter 底栏「多版本」按钮）──
@@ -96,6 +117,10 @@ class PlayerState : public QObject {
 
     // ── 弹幕渲染（665，ASS 旁路喂 mpv）──
     Q_PROPERTY(QVariantList danmakuItems READ danmakuItemsVariant NOTIFY danmakuChanged)
+    /// 696：弹幕数据代（reset 时递增）——QML 据此清空飞行/待准入/行号缓存，
+    /// 换集/屏蔽规则变化后旧条目不再残留（真机：换集后旧弹幕按旧时间戳
+    /// 在新集时间轴上重新上屏）。
+    Q_PROPERTY(int danmakuEpoch READ danmakuEpoch NOTIFY danmakuChanged)
 
     // ── 694 M3：弹幕弹窗状态（绑定文案 / 搜索结果 / 搜索中 / 错误）──
     Q_PROPERTY(QString danmakuBinding READ danmakuBinding NOTIFY changed)
@@ -157,6 +182,19 @@ class PlayerState : public QObject {
     Q_PROPERTY(QString videoFormat READ videoFormat NOTIFY changed)
     /// 697：调试面板开关（设置页「播放调试面板」）。
     Q_PROPERTY(bool showDebug READ showDebug NOTIFY changed)
+
+    /// 694：Anime4K 状态行（调试面板显示）与开关态（隐藏开关显示用）。
+    /// 由 Dart `_applyAnime4K` 算好后随状态推送（不同于 debugText 是
+    /// Qt 侧自读——本串是 Dart 管线产物，跨端一致）。
+    Q_PROPERTY(QString anime4kStatus READ anime4kStatus NOTIFY changed)
+    Q_PROPERTY(bool anime4kEnabled READ anime4kEnabled NOTIFY changed)
+
+    // 698/699：SDR→HDR 增强状态行（直出 / 动态亮度增强）。
+    Q_PROPERTY(QString sdrToHdrStatus READ sdrToHdrStatus NOTIFY changed)
+    Q_PROPERTY(QString dynamicBrightnessStatus READ dynamicBrightnessStatus NOTIFY changed)
+
+    // 699：DV P7 FEL 增强层合成状态行（调试面板）。
+    Q_PROPERTY(QString dvFelStatus READ dvFelStatus NOTIFY changed)
 
     /// 697：调试文本（左上角多行小字叠加）。
     ///
@@ -237,6 +275,7 @@ public:
 
     QString engineLabel() const { return engineLabel_; }
     QString networkSpeedText() const { return networkSpeedText_; }
+    QString mediaInfoJson() const { return mediaInfoJson_; }
     QString videoFit() const { return videoFit_; }
     QString decodeMode() const { return decodeMode_; }
     bool glassUi() const { return glassUi_; }
@@ -293,6 +332,7 @@ public:
         QString episodeTitle;
     };
     const QList<Danmaku>& danmakuItems() const { return danmakuItems_; }
+    int danmakuEpoch() const { return danmakuEpoch_; }
     QString danmakuBinding() const { return danmakuBinding_; }
     const QList<SearchHit>& danmakuSearchResults() const {
         return danmakuSearchResults_;
@@ -332,6 +372,14 @@ public:
     QString hwdecCurrent() const { return hwdecCurrent_; }
     QString videoFormat() const { return videoFormat_; }
     bool showDebug() const { return showDebug_; }
+
+    QString anime4kStatus() const { return anime4kStatus_; }
+    bool anime4kEnabled() const { return anime4kEnabled_; }
+
+    QString sdrToHdrStatus() const { return sdrToHdrStatus_; }
+    QString dynamicBrightnessStatus() const { return dynamicBrightnessStatus_; }
+
+    QString dvFelStatus() const { return dvFelStatus_; }
 
     QString debugText() const { return debugText_; }
     void setDebugText(const QString& text);
@@ -384,6 +432,13 @@ public:
 signals:
     void changed();
 
+    /// 696：位置三字段专用通知（~20Hz）——与 `changed` 拆分，避免位置
+    /// 抖动把重型绑定（JSON.parse 等）拖进 20Hz 重求值风暴。
+    void positionTick();
+
+    /// 696：媒体信息 JSON 专用通知（仅内容真变时发）。
+    void mediaInfoChanged();
+
     /// 【独立信号】调试文本 2s 刷新一次；若复用 `changed` 会让所有
     /// Q_PROPERTY 的绑定每秒全量重算（白白重绘整个控件层）。
     void debugTextChanged();
@@ -400,6 +455,9 @@ signals:
 private:
     /// 收到权威位置后同步弹幕时钟（死区 / 收敛 / 硬对齐）。
     void danmakuClockSync();
+
+    /// 695：软同步节流计时（≥250ms 一次，减推进抖动）。
+    QElapsedTimer dmSoftSyncTimer_;
     /// 立即对齐到当前权威位置（seek / 暂停与倍速变化）。
     void danmakuClockHardResync();
 
@@ -415,7 +473,7 @@ private:
     void setEpisodes(const QJsonArray& arr);
     void setTracks(const QJsonArray& arr);
     void setVersions(const QJsonArray& arr);
-    void setDanmakuItems(const QJsonArray& arr);
+    void setDanmakuItems(const QJsonArray& arr, bool reset = false);
     void setDanmakuSearchResults(const QJsonArray& arr);
 
     qint64 positionMs_ = 0;
@@ -441,6 +499,7 @@ private:
 
     QString engineLabel_;
     QString networkSpeedText_;
+    QString mediaInfoJson_;
     QString videoFit_ = QStringLiteral("contain");
     QString decodeMode_;
     bool glassUi_ = true;
@@ -451,6 +510,7 @@ private:
 
     QString logoUrl_;
 
+    /// 803：亮度滑杆值（0~1；50% = mpv brightness 0 = 画面原始亮度）。
     double brightness_ = 0.5;
 
     double subtitleScale_ = 1.0;
@@ -501,6 +561,15 @@ private:
     QString hwdecCurrent_;
     QString videoFormat_;
     bool showDebug_ = false;
+    QString anime4kStatus_;
+    bool anime4kEnabled_ = false;
+
+    // 698/699：SDR→HDR 增强状态行（直出 / 动态亮度增强）。
+    QString sdrToHdrStatus_;
+    QString dynamicBrightnessStatus_;
+
+    // 699：DV P7 FEL 增强层合成状态行。
+    QString dvFelStatus_;
     QString debugText_;
 
     QList<Episode> episodes_;
@@ -508,6 +577,8 @@ private:
     QList<Version> versions_;
     int currentVersionIndex_ = 0;
     QList<Danmaku> danmakuItems_;
+    /// 696：弹幕数据代（reset 时递增）——QML 据此清空飞行/待准入缓存。
+    int danmakuEpoch_ = 0;
     QList<SearchHit> danmakuSearchResults_;
     QString danmakuBinding_;
     bool danmakuSearching_ = false;

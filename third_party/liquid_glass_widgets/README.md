@@ -2,7 +2,7 @@
 
 # Liquid Glass Widgets
 
-Bring Apple's iOS 26 Liquid Glass to your Flutter app — real shader-based blur, physics-driven jelly animations, and dynamic lighting across every platform.
+Bring Apple's **iOS 27 & iOS 26 Liquid Glass** design system to Flutter — with authentic optical refraction, lifted touch lenses, fluid spring morphing, and **zero third-party dependencies**.
 
 [![pub package](https://img.shields.io/pub/v/liquid_glass_widgets.svg?label=pub.dev&labelColor=333940&logo=dart)](https://pub.dev/packages/liquid_glass_widgets)
 [![pub points](https://img.shields.io/pub/points/liquid_glass_widgets?label=pub%20points&labelColor=333940)](https://pub.dev/packages/liquid_glass_widgets/score)
@@ -11,433 +11,230 @@ Bring Apple's iOS 26 Liquid Glass to your Flutter app — real shader-based blur
 [![codecov](https://codecov.io/gh/sdegenaar/liquid_glass_widgets/graph/badge.svg)](https://codecov.io/gh/sdegenaar/liquid_glass_widgets)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
 
-<br>
+<p>
+  <a href="#quick-start">Quick Start</a> ·
+  <a href="#native-ios-27-comparison">iOS 27 Comparison</a> ·
+  <a href="#widget-catalog">Widget Catalog</a> ·
+  <a href="#performance">Performance</a> ·
+  <a href="#ai-coding-agent-skill">AI Skill</a> ·
+  <a href="#documentation">Docs</a>
+</p>
 
-<img src="docs/assets/hero_row1.webp" width="700" alt="Liquid Glass widgets demo — Apple Music and Podcasts">
+<img src="docs/assets/hero_ios27_showcase.webp" width="860" alt="iOS 27 Liquid Glass showcase — Light Mode lifted controls (segmented control, switch, slider, tab bar), Dark Mode Apple Mail liquid sheet morphs and pinned chrome, and Dark Mode Apple Music tab bar refraction and scroll-to-minimize">
 
-<br>
-
-<img src="docs/assets/hero_row2.webp" width="700" alt="Liquid Glass widgets demo — interactive controls and navigation">
+<sub>Captured on iOS 27.0 Simulator (<code>GlassStyle.ios27</code>) · Left: lifted control lenses · Center: Apple Mail liquid morphs &amp; pinned chrome · Right: Apple Music refraction &amp; scroll-to-minimize.</sub>
 
 </div>
 
+---
 
-## Installation
+## Why `liquid_glass_widgets`?
 
-```yaml
-dependencies:
-  liquid_glass_widgets: ^1.8.0
-```
+- **Authentic iOS 27 & iOS 26 Look (`GlassStyle.ios27` / `ios26`)** — Calibrated directly against native iOS 27 & iOS 26 SwiftUI/UIKit: realistic glass refraction, frosted depth, soft rim highlights, and lifted magnifying lenses on `GlassTabBar`, `GlassSegmentedControl`, `GlassSwitch`, and `GlassSlider`.
+- **Smooth 120 Hz Performance** — Built for ProMotion displays: **~2.0 ms** raster on `GlassScaffold` chrome and **2.5–2.7 ms** (`0` missed frames, 120 Hz locked) on grouped scrolling glass lists on iPhone 16 Pro, with resting switches, sliders, and segmented controls using **0 active shaders**.
+- **60+ Drop-In Cupertino Widgets** — Complete navigation, form, list, picker, menu, sheet, and dialog library including `GlassScaffold`, `GlassTabBar` (`.bottom`, `.inline`, `.searchable`, `.minimizable`), `GlassAppBar.pinned`, `GlassModalSheet`, `GlassMenu`, `GlassDatePicker`, and `GlassSurfaceStyle.solid` for opaque scrolling cards.
+- **Fluid Liquid Morphing** — Continuous spring-based teardrop and droplet morphs from any trigger button into `GlassMenu`, `GlassPullDownButton`, `GlassPopover`, `showGlassConfirmationDialog`, and `GlassModalSheet`.
+- **Cross-Platform & Zero Dependencies** — Pure Flutter SDK (`flutter: sdk: flutter`). Automatically uses full Impeller glass on iOS, Android, and macOS, with lightweight glass and frosted fallbacks on Web, Windows, and Linux.
+- **Accessibility, Keyboard & RTL Built In** — Respects Reduce Motion, Increase Contrast, and iOS On/Off switch labels, with 44 pt tap targets, VoiceOver/TalkBack semantics, full keyboard navigation, and RTL support out of the box.
 
-```bash
-flutter pub get
-```
+---
 
-> **Flutter version requirement:** Requires Flutter ≥ 3.41.0 (Dart ≥ 3.5.0).
-> **Recommended: Flutter 3.41+** for the best Impeller rendering quality.
-> This package uses cutting-edge shader APIs that improve significantly with each Flutter release.
+## Native iOS 27 Comparison
 
+Interactive controls are iteratively tuned side-by-side against native iOS 27.0 across two visual tiers: **`GlassQuality.premium`** (default for floating chrome, overlays, and lifted lenses on Impeller) and **`GlassQuality.standard`** (lightweight shader for Web, Desktop, Skia, and dense body surfaces).
+
+<div align="center">
+
+**Light Mode — Lifted Lenses (`Native iOS 27.0` vs. `Flutter Premium` vs. `Flutter Standard`)**
+
+<img src="docs/assets/ios27_parity_light.webp" width="900" alt="iOS 27 Light Mode side-by-side comparison — Native iOS 27.0 SwiftUI/UIKit vs Flutter Premium vs Flutter Standard">
+
+<br><br>
+
+**Dark Mode — Lifted Lenses (`Native iOS 27.0` vs. `Flutter Premium` vs. `Flutter Standard`)**
+
+<img src="docs/assets/ios27_parity_dark.webp" width="900" alt="iOS 27 Dark Mode side-by-side comparison — Native iOS 27.0 SwiftUI/UIKit vs Flutter Premium vs Flutter Standard">
+
+<br>
+
+<sub>Side-by-side iOS 27.0 Simulator captures with all four interactive lenses lifted simultaneously (top bar hosts the harness controls).</sub>
+
+</div>
+
+---
 
 ## Quick Start
 
-Two steps — that's the entire setup:
+### 1. Install
 
-**Step 1.** Call `initialize()` in `main()` to pre-warm shaders.
+```bash
+flutter pub add liquid_glass_widgets
+```
 
-**Step 2.** Wrap your app with `LiquidGlassWidgets.wrap()`:
+Requires **Flutter ≥ 3.41.0** (Dart ≥ 3.5.0). Keep `cupertino_icons: ^1.0.8` in your `pubspec.yaml` for Cupertino icons:
+
+```yaml
+dependencies:
+  liquid_glass_widgets: ^1.27.0
+  cupertino_icons: ^1.0.8
+```
+
+### 2. Initialize & Wrap
+
+Preload shaders in `main()` and wrap your app with `LiquidGlassWidgets.wrap()`:
 
 ```dart
-import 'package:flutter/material.dart';
+import 'package:flutter/cupertino.dart';
 import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await LiquidGlassWidgets.initialize();
-
   runApp(LiquidGlassWidgets.wrap(child: const MyApp()));
 }
 ```
 
-`initialize()` performs **100% non-blocking async disk-to-RAM I/O** — zero GPU draw calls, zero rasterization — so the OS window always presents immediately. On Android, iOS, and macOS, all premium shaders are preloaded at startup for instant Frame 1 rendering. Advanced control:
+### 3. Build Your First iOS 27 Screen
+
+Use `GlassScaffold` for each screen — it handles floating glass bars, backdrop sharing, safe areas, and scroll edges automatically:
 
 ```dart
-// Default: automatically preloads all shaders on Android, iOS, macOS;
-// skips unused premium shaders on Windows, Linux, and Web.
-await LiquidGlassWidgets.initialize();
+class MyHomePage extends StatefulWidget {
+  const MyHomePage({super.key});
+  @override
+  State<MyHomePage> createState() => _MyHomePageState();
+}
 
-// Advanced: override the preloading strategy.
-await LiquidGlassWidgets.initialize(
-  warmUpMode: GlassWarmUpMode.auto,   // default — smart per-platform preload
-  // warmUpMode: GlassWarmUpMode.always, // force all shaders on all platforms
-  // warmUpMode: GlassWarmUpMode.never,  // skip heavy shader preload entirely
-  enablePerformanceMonitor: false,    // suppress debug raster monitor (default: true)
-);
+class _MyHomePageState extends State<MyHomePage> {
+  int _tab = 0;
+  int _range = 0;
+  bool _notifications = true;
+
+  @override
+  Widget build(BuildContext context) {
+    return GlassScaffold(
+      appBar: GlassAppBar(title: const Text('Settings')),
+      bottomBar: GlassTabBar.bottom(
+        selectedIndex: _tab,
+        onTabSelected: (i) => setState(() => _tab = i),
+        tabs: const [
+          GlassTab(icon: Icon(CupertinoIcons.slider_horizontal_3), label: 'Controls'),
+          GlassTab(icon: Icon(CupertinoIcons.layers_alt_fill), label: 'Surfaces'),
+          GlassTab(icon: Icon(CupertinoIcons.sparkles), label: 'Lenses'),
+        ],
+      ),
+      body: ListView(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        children: [
+          // Keep scrolling cards opaque (GlassSurfaceStyle.solid) — zero shader cost,
+          // while interactive controls inside keep their lifted iOS 27 glass lenses.
+          GlassGroupedSection(
+            surfaceStyle: GlassSurfaceStyle.solid,
+            header: const Text('PREFERENCES'),
+            children: [
+              Padding(
+                padding: const EdgeInsets.all(12),
+                child: GlassSegmentedControl(
+                  segments: const [
+                    GlassSegment(label: 'Day'),
+                    GlassSegment(label: 'Week'),
+                    GlassSegment(label: 'Month'),
+                  ],
+                  selectedIndex: _range,
+                  onSegmentSelected: (i) => setState(() => _range = i),
+                ),
+              ),
+              MergeSemantics(
+                child: GlassListTile(
+                  title: const Text('Notifications'),
+                  trailing: GlassSwitch(
+                    value: _notifications,
+                    onChanged: (v) => setState(() => _notifications = v),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
 ```
 
-> **Using `MaterialApp`?** Add one line so glass widgets honour your `ThemeMode` instead of the raw OS brightness:
-> ```dart
-> runApp(LiquidGlassWidgets.wrap(
->   child: const MyApp(),
->   brightnessResolver: Theme.maybeBrightnessOf, // ← required for MaterialApp
-> ));
-> ```
-> Without this, shadows and borders can disappear when the device is in Dark Mode even if your app is set to Light Mode (and vice-versa). `CupertinoApp` users can omit it.
+<details>
+<summary><strong>Using <code>MaterialApp</code> or Flutter 3.50+ <code>package:cupertino_ui</code>?</strong></summary>
 
-That's it. Then use `GlassScaffold` on each screen — it handles background, status bar, z-ordering, and edge fading automatically:
+<br>
 
-```dart
-GlassScaffold(
-  background: Image.asset('assets/wallpaper.jpg', fit: BoxFit.cover),
-  statusBarStyle: GlassStatusBarStyle.auto,
-  appBar: GlassAppBar(title: const Text('My App')),
-  body: Center(child: GlassCard(child: Text('Hello, Glass!'))),
-)
-```
-
-> **Why `GlassScaffold`?** Glass effects refract and blur against whatever is behind them. Without a controlled background, glass surfaces can appear flat, incorrectly tinted, or invisible. `GlassScaffold` wires up the background source, glass rendering layer, and bar isolation automatically — one widget instead of five.
-
-> **Accessibility is on by default.** The library automatically reads the
-> device's Reduce Motion setting and approximates Reduce Transparency via the
-> Increase Contrast signal — no extra setup required. See [Accessibility](#accessibility) for details.
-
-### Choose the right widget
-
-The package is centred around **navigation chrome** — `GlassScaffold` with `GlassAppBar` and `GlassTabBar` is the primary pattern and where the iOS 26 liquid glass effect is most impactful.
-
-| Scenario | Widget to use |
-|---|---|
-| Screen with app bar and/or tab bar | **`GlassScaffold`** — the primary pattern |
-| Custom layout without standard scaffold structure | **`GlassPage`** — lower-level building block |
-| Standalone glass card or panel in an existing layout | **`GlassCard` / `GlassContainer`** — opt-in, not the core pattern |
-| Localised group of glass elements in an existing layout | **`AdaptiveLiquidGlassLayer`** — scope a layer to a region; grouped cards share its settings |
-
-> `GlassContainer` / `GlassCard` are fully supported for localised glass UI (floating panels, settings cards, etc.) but most screens should start with `GlassScaffold`.
-
-### Optional: quality & theming
-
-For production apps, pass `adaptiveQuality` and/or `theme` to `wrap()` at the same call site:
-
-```dart
-runApp(LiquidGlassWidgets.wrap(
-  child: const MyApp(),
-  brightnessResolver: Theme.maybeBrightnessOf, // MaterialApp users: required
-  adaptiveQuality: true,          // auto-benchmarks device, degrades gracefully
-  theme: GlassThemeData.simple(   // optional app-wide glass defaults
-    blur: 10,
-    thickness: 30,
-    quality: GlassQuality.standard,
-  ),
-));
-```
-
-Both parameters are optional — omit them and the library uses sensible defaults.
-
-
-## AI Coding & Vibecoding Support
-
-Building with **Cursor**, **Claude Code**, **Antigravity**, or **GitHub Copilot**?
-AI models frequently hallucinate obsolete APIs or write manual `BackdropFilter` stacks instead of using the official Liquid Glass component suite.
-
-Teach your AI agent the exact API patterns and architectural rules:
-
-- **Antigravity / Gemini CLI**: Install the official skill into your project:
-  ```bash
-  mkdir -p .agents/skills/liquid-glass-widgets
-  curl -sSL https://raw.githubusercontent.com/sdegenaar/liquid_glass_widgets/main/skills/liquid-glass-widgets/SKILL.md -o .agents/skills/liquid-glass-widgets/SKILL.md
+- **`MaterialApp`**: Pass `brightnessResolver: Theme.maybeBrightnessOf` so glass widgets follow your `ThemeMode`, and wrap `MaterialApp.builder` in a transparent `Material` if you don't mount a Material `Scaffold`:
+  ```dart
+  runApp(LiquidGlassWidgets.wrap(
+    brightnessResolver: Theme.maybeBrightnessOf,
+    child: MaterialApp(
+      builder: (context, child) =>
+          Material(type: MaterialType.transparency, child: child!),
+      home: const MyHomePage(),
+    ),
+  ));
   ```
-- **Cursor**: Copy [`skills/liquid-glass-widgets/SKILL.md`](skills/liquid-glass-widgets/SKILL.md) to `.cursor/rules/liquid-glass.mdc` in your project.
-- **Claude Code**: Add to `.claude/skills/liquid-glass-widgets/SKILL.md` or copy rules into your project's `CLAUDE.md`.
-- **Details & Other IDEs**: See [`skills/README.md`](skills/README.md).
+- **Flutter 3.50+ `package:cupertino_ui`**: Add Flutter's bridge to `CupertinoApp.builder` so `CupertinoTheme` and localizations propagate cleanly:
+  ```dart
+  builder: (context, child) => CupertinoUiCompatibilityBridge(child: child!),
+  ```
 
+</details>
 
-## Features
+---
 
-- **Comprehensive glass widget library** — containers, interactive controls, inputs, feedback, overlays, and navigation surfaces (see [Widget Categories](#widget-categories))
-- **Liquid Morph Engine** — a standalone physics system powering iOS 26-style liquid morphing. `GlassMenu` morphs out of its trigger button, and `GlassModalSheet.show(morphFrom:)` presents a modal sheet out of a `GlassMorphTrigger` the same way — the trigger empties, a glass droplet inflates as it travels, and dismissing pours it back. See [`docs/LIQUID_MORPH_ENGINE.md`](docs/LIQUID_MORPH_ENGINE.md)
-- **Real frosted glass** — native two-pass Gaussian blur + shader refraction on Impeller; lightweight shader on Skia/Web
-- **Just works everywhere** — iOS, Android, macOS, Web, Windows, Linux; rendering path chosen automatically
-- **Adaptive quality** *(experimental)* — `GlassAdaptiveScope` benchmarks the device at startup and adjusts quality in real time: `minimal` on slow hardware, `standard` on mid-range, `premium` on fast devices. Degrades on thermal throttle, recovers when cool
-- **Zero external `pubspec.yaml` dependencies** — pure Flutter SDK with custom GLSL shaders; rendering pipeline and spring utilities built on vendored open-source work (see [Dependencies](#dependencies))
-- **One-line setup** — `LiquidGlassWidgets.wrap(child: myApp)` handles accessibility bridging, adaptive quality, and global theming; use `GlassScaffold` per screen for automatic backdrop isolation, z-ordering, edge fading, and status bar styling
-- **Content-aware brightness** — glass bars automatically flip between light and dark icons/labels based on the content scrolling behind them. One flag on `GlassScaffold`, matches iOS 26 behaviour
-- **Gyroscope lighting** — `GlassMotionScope` drives specular highlights from any `Stream<double>`
-- **WCAG-compliant by default** — Reduce Motion is respected automatically. Reduce Transparency is approximated via the Increase Contrast signal (see [Accessibility](#accessibility))
-- **Full keyboard & screen reader support** — every interactive widget supports Tab navigation, Space/Enter activation, and VoiceOver/TalkBack semantics out of the box; focus is visualised with an iOS 26-style outset ring
-- **Full RTL (Right-to-Left) support** — layouts, drag directions, tab ordering, and physics auto-reverse for Arabic, Hebrew, and Persian
+## Glass vs. Content — Design Philosophy
 
+On iOS 26 and iOS 27, **glass belongs on floating navigation and controls**, while scrolling cards and content rows stay opaque:
 
-
-
-
-## Glass vs Content — Design Philosophy
-
-In iOS 26, **glass is reserved for the navigation and control layer** — the
-floating UI that sits above your app's content. Content areas (lists, cards,
-article tiles) stay opaque.
-
-| ✅ Use glass for | ❌ Keep opaque |
+| Use Glass For | Keep Opaque (`GlassSurfaceStyle.solid`) |
 |---|---|
-| Navigation bars, tab bars, toolbars | List cells, table rows |
-| Floating action buttons | Full-screen backgrounds |
-| Sheets, popovers, menus | Scrollable content cards |
-| Toggles, sliders, segmented controls | Article tiles, media players |
+| Navigation bars (`GlassAppBar`), tab bars (`GlassTabBar`), toolbars (`GlassToolbar`) | Inset-grouped list cards (`GlassGroupedSection`, `GlassContainer.card`) |
+| Floating buttons (`GlassButton`, `GlassIconButton`, `GlassPullDownButton`) | List rows (`GlassListTile`), feed items, media cells |
+| Overlays (`GlassModalSheet`, `GlassDialog`, `GlassMenu`, `GlassPopover`) | Buttons, toggles & text fields inside solid cards (auto-inherited) |
+| Active lifted lenses (`GlassSwitch`, `GlassSlider`, `GlassSegmentedControl`) | Full-screen backgrounds |
 
-**Typical screen composition:**
+> **Tip:** Avoid nesting refractive glass buttons inside a `glass`-mode container (they automatically fall back to vibrancy fills to prevent double-refraction). Pass `surfaceStyle: GlassSurfaceStyle.solid` to scrolling cards and sections — nested buttons, inputs, and pickers inherit `solid` automatically while switches, sliders, and segmented controls keep their lifted glass lenses on touch.
 
-```
-┌──────────────────────────┐
-│   GlassAppBar (glass)    │  ← Navigation chrome
-├──────────────────────────┤
-│                          │
-│   Opaque content area    │  ← Standard Flutter widgets
-│   (ListView, Cards, etc) │
-│                          │
-├──────────────────────────┤
-│   GlassTabBar (glass)    │  ← Navigation chrome
-└──────────────────────────┘
-```
+---
 
-Building a Settings screen? Use `GlassScaffold` + `GlassAppBar` for navigation
-chrome, and `CupertinoListTile` or standard Flutter containers for the rows.
-Use `GlassGroupedSection` when you want glass-styled grouped rows.
+## Signature Interactions & Navigation
 
-### Glass Composition Rule: Glass is a Platter, Not a Wrapper
+<div align="center">
 
-`GlassCard`, `GlassContainer`, and `GlassGroupedSection` are **base surfaces** — they sit
-beneath your content. They are not generic styling wrappers for other glass controls.
+<img src="docs/assets/hero_ios27_interactions.webp" width="660" alt="iOS 27 Dark Mode interactions — lifted smoked-glass control lenses and Apple Messages frosted teardrop GlassMenu popovers">
 
-| ✅ Place inside GlassCard / GlassContainer | ❌ Do not place inside GlassCard / GlassContainer |
-|---|---|
-| `Text`, `Icon`, `ListTile`, `CupertinoListTile` | `GlassSegmentedControl`, `GlassSlider`, `GlassSwitch` |
-| `GlassListTile`, `GlassDivider` | `GlassButton`, `GlassChip`, `GlassIconButton` |
-| Standard Flutter form widgets | Any other refractive glass widget |
+<sub>Left: Dark Mode lifted lenses on <code>GlassSegmentedControl</code>, <code>GlassSwitch</code>, <code>GlassSlider</code>, and <code>GlassTabBar</code> · Right: <code>GlassMenu</code> teardrop spring physics in Apple Messages.</sub>
 
-**Why?** `GlassContainer` sets `avoidsRefraction: true` on its children so nested glass
-cannot refract through the outer layer — the inner effect degrades by design. On Impeller
-with `useOwnLayer: true`, the container's own-layer clip also cuts jelly-physics overshots
-from interactive indicators (segmented control pill, slider thumb) during animations.
+</div>
 
-Interactive glass controls already provide their own surface appearance via `backgroundColor`
-and `indicatorColor` — no outer container is needed for the track or background.
+### Liquid Morph Sheets & Menus
 
-
-## Widget Categories
-
-### Containers
-`GlassCard` · `GlassContainer`\* · `GlassDivider` · `GlassGroupedSection` · `GlassListTile` · `GlassStepper`
-
-\* `GlassContainer` is a low-level building block for custom glass surfaces.
-Most apps should use `GlassCard` or `GlassGroupedSection` instead.
-
-### Interactive
-`GlassButton` · `GlassIconButton` · `GlassChip` · `GlassSwitch` · `GlassSlider` · `GlassSegmentedControl` · `GlassPullDownButton` · `GlassButtonGroup` · `GlassBadge` · `GlassPageControl`
-
-### Input
-`GlassTextField` · `GlassTextArea` · `GlassPasswordField` · `GlassSearchBar` · `GlassPicker` · `GlassFormField`
-
-### Feedback
-`GlassProgressIndicator` · `GlassToast`
-
-### Overlays
-`GlassDialog` · `GlassSheet` · `GlassModalSheet` · `showGlassActionSheet` · `GlassMenu` · `GlassMenuItem` · `GlassMenuDivider` · `GlassMenuLabel` · `GlassPopover`
-
-### Surfaces
-`GlassScaffold` · `GlassAppBar` · `GlassTabBar` (`.bottom` / `.inline` / `.searchable` / `.minimizable`) · `GlassTabBarTrailingButton` · `GlassToolbar` · `GlassNavigationShell` · `GlassPinnedBarChrome` · `GlassContentAwareScope` · `GlassContentAwareContent` · `GlassContentAwareBrightness`
-
-### Effects
-`GlassMaterialize` · `GlassMaterializeTransition` · `ProgressiveBlur`
-
-
-
-## Theming
-
-Pass a `theme:` to `LiquidGlassWidgets.wrap()` to set your app-wide defaults — every glass widget inherits them automatically, no per-widget configuration needed:
+Wrap any trigger in `GlassMorphTrigger` and pass its `anchor` to `GlassModalSheet.show(morphFrom:)` (or `showGlassConfirmationDialog(morphFrom:)`) for a continuous droplet morph:
 
 ```dart
-runApp(LiquidGlassWidgets.wrap(
-  child: const MyApp(),
-  theme: GlassThemeData(
-    light: GlassThemeVariant(
-      settings: GlassThemeSettings(thickness: 30, blur: 6),
-      quality: GlassQuality.standard,
-    ),
-    dark: GlassThemeVariant(
-      settings: GlassThemeSettings(thickness: 40, blur: 8),
-      quality: GlassQuality.standard,
+GlassMorphTrigger(
+  builder: (context, anchor) => GlassIconButton(
+    icon: const Icon(CupertinoIcons.square_pencil),
+    onPressed: () => GlassModalSheet.show<void>(
+      context: context,
+      morphFrom: anchor,
+      detents: const {GlassSheetDetent.fitted},
+      builder: (context) => const ComposeSheetBody(),
     ),
   ),
-));
-```
-
-For a quick single-quality theme, use the `GlassThemeData.simple` shorthand:
-
-```dart
-runApp(LiquidGlassWidgets.wrap(
-  child: const MyApp(),
-  theme: GlassThemeData.simple(
-    blur: 10,
-    thickness: 30,
-    quality: GlassQuality.standard,
-  ),
-));
-```
-
-> **`GlassThemeSettings` vs `LiquidGlassSettings`:** Use `GlassThemeSettings` inside `GlassThemeVariant`. It accepts the same parameters but all are nullable — only fields you explicitly set are applied; everything else inherits from each widget's own defaults. `LiquidGlassSettings` is the full settings type used on individual widgets.
-
-Three-level override hierarchy (highest wins):
-
-1. **Widget `settings` parameter** — explicit, widget-level override
-2. **`GlassPage(themeOverride: ...)`** — per-screen override for special pages (onboarding, paywalls)
-3. **`GlassTheme` / `wrap(theme:...)`** — app-wide defaults
-
-Access the current theme programmatically:
-
-```dart
-final variant = GlassThemeData.of(context).variantFor(context);
-```
-
-#### Per-subtree theming
-
-For advanced use cases where you need different glass styles within a single screen, place a `GlassTheme` widget anywhere in your tree:
-
-```dart
-GlassTheme(
-  data: GlassThemeData.simple(blur: 4, quality: GlassQuality.minimal),
-  child: MyListSection(), // list cards get minimal quality
 )
 ```
 
-### Glow Colors
+> Guides: [`docs/LIQUID_MORPH_ENGINE.md`](docs/LIQUID_MORPH_ENGINE.md) · [`docs/GLASS_MODAL_SHEETS_GUIDE.md`](docs/GLASS_MODAL_SHEETS_GUIDE.md)
 
-`GlassGlowColors` controls the interaction glow emitted by surfaces like `GlassTabBar.bottom` and `GlassTabBar.searchable`:
+### Scroll-to-Minimize Tab Bar (`GlassTabBar.minimizable`)
 
-```dart
-GlassThemeVariant(
-  glowColors: GlassGlowColors(
-    primary: Colors.blue,
-    glowBlurRadius: 12,
-    glowSpreadRadius: 0.2,
-    glowOpacity: 0.8,
-  ),
-)
-```
-
-
-## Platform Support
-
-| Platform | Renderer | Notes |
-|---|---|---|
-| iOS | Impeller (Metal) | Full 16-shape shader pipeline, chromatic aberration, precompiled AOT (`.metallib`) |
-| Android (Vulkan) | Impeller (Vulkan) | Full 16-shape shader pipeline, chromatic aberration, async preloaded bytecode — matches iOS Metal |
-| Android (GLES fallback) | Impeller (GLES) | GLES-optimized 8-shape AST to prevent runtime driver compile stalls; zero ANR |
-| macOS | Impeller (Metal) | Full 16-shape shader pipeline, chromatic aberration, precompiled AOT (`.metallib`) |
-| Web | CanvasKit | Lightweight 2D fragment shader |
-| Windows | Impeller (ANGLE) / Skia | Lightweight 2D shader default; instant Frame 1 launch; GLES-optimized AST |
-| Linux | Impeller / Skia | Lightweight 2D shader default |
-
-Platform detection is automatic — no configuration required. `LiquidGlassWidgets.initialize()` loads shader bytecode asynchronously via non-blocking I/O, ensuring apps open instantly on Frame 1 across all platforms without splash-screen stalls or raster thread lockups.
-
-### Windows Impeller & Android Hardware Notes
-
-On Windows (Flutter 3.47+ Impeller using ANGLE) and budget Android devices running the OpenGL ES fallback, GLSL shaders are compiled at runtime by the GPU driver.
-
-`liquid_glass_widgets` handles this automatically:
-1. **Zero GPU Work Before `runApp()`:** `initialize()` executes only async disk-to-RAM I/O — no rasterization, no `toImageSync` calls — so the OS window always appears immediately on Frame 1.
-2. **First-Class Android Vulkan Support:** Flagship Android devices (Galaxy S23/S24/S25, Pixel 7/8/9, OnePlus 12) running Impeller Vulkan receive the full 16-shape unrolled geometry pipeline and async preloaded shaders, matching iOS Metal frame-for-frame.
-3. **Safe Desktop Defaults:** `GlassAdaptiveScope` statically caps Windows, Linux, and Web at `GlassQuality.standard` (crisp 2D liquid glass with real iOS 26 squircle curves, dual specular highlights, and blur) for silky-smooth 60/120fps out-of-the-box.
-4. **Optimized GLES AST:** Shaders automatically evaluate an optimized 8-shape geometry layout under GLES/ANGLE to prevent JIT compiler stalls, while Metal (iOS/macOS) and Vulkan (Android) remain on the full 16-shape path.
-
-## Glass Quality Modes
-
-### Standard — Default, Recommended
-
-The right choice for 95% of use cases. Works on every platform with iOS 26-accurate glass effects.
-
-```dart
-GlassContainer(
-  quality: GlassQuality.standard, // this is the default
-  child: const Text('Great for scrollable content'),
-)
-```
-
-### Premium — Impeller Only
-
-Enables the full Impeller shader pipeline with texture capture and chromatic aberration. On Skia/Web, automatically falls back to Standard.
-
-```dart
-GlassCard(
-  quality: GlassQuality.premium,
-  child: const Text('Static hero section'),
-)
-```
-
-> **Use Premium only for static, non-scrolling surfaces** (hero sections, feature cards). It may not render correctly inside `ListView` or `CustomScrollView` on Impeller. `GlassScaffold` automatically promotes app bars and bottom bars to premium quality via `GlassIsolationScope`.
-
-> **iOS 27 material**: `settings: LiquidGlassSettings.ios27Light` (or `ios27Dark`) gives premium glass the native `glassEffect(.regular)` look — the frost, hairline outline, rim light and folded lens band.
-
-### Minimal — Shader-Free
-
-Zero custom fragment shader cost on any device. Uses `BackdropFilter` blur + a Rec. 709 saturation matrix + a specular rim stroke. Visually equivalent to a high-quality frosted panel.
-
-```dart
-GlassCard(
-  quality: GlassQuality.minimal,
-  child: const Text('No shader overhead'),
-)
-```
-
-Two ideal use cases:
-- **Device fallback** — very old Android devices or any device where `ImageFilter.isShaderFilterSupported` is `false`
-- **GPU budget management** — use `minimal` for background panels and list cards while keeping `standard` or `premium` on the focal element. A screen with 15 glass list cards running `minimal` fires zero shader invocations during scroll
-
-> **Theme shorthand**: `GlassThemeVariant.minimal` applies `minimal` quality globally via `GlassThemeData`.
-
-
-## GlassScaffold
-
-`GlassScaffold` is the recommended way to build any screen that uses glass surfaces. It replaces the manual assembly of `GlassPage` + `Scaffold` + `GlassScrollEdgeEffect` + `Stack` with a single widget:
-
-```dart
-GlassScaffold(
-  background: Image.asset('assets/wallpaper.jpg', fit: BoxFit.cover),
-  statusBarStyle: GlassStatusBarStyle.light,
-  appBar: GlassAppBar(
-    title: const Text('Messages'),
-    trailing: GlassButton(
-      icon: const Icon(CupertinoIcons.compose),
-      onTap: () {},
-    ),
-  ),
-  bottomBar: GlassTabBar.bottom(
-    selectedIndex: 0,
-    onTabSelected: (_) {},
-    tabs: const [
-      GlassTab(icon: Icon(Icons.home), label: 'Home'),
-      GlassTab(icon: Icon(Icons.search), label: 'Search'),
-    ],
-  ),
-  body: CustomScrollView(
-    slivers: [...],
-  ),
-)
-```
-
-| What it handles | Without `GlassScaffold` |
-|---|---|
-| Background + glass layer | Must wrap in `GlassPage` + set `scaffoldBackgroundColor: transparent` |
-| Z-ordering (bars above body) | Must build a manual `Stack` with correct paint order |
-| Edge fading | Must add `GlassScrollEdgeEffect` and calculate fade heights |
-| Safe-area padding | Must calculate top/bottom padding for app bar and bottom bar |
-| Bar isolation | Must wrap bars in `GlassIsolationScope` manually |
-| Status bar icons | Must call `SystemChrome.setSystemUIOverlayStyle` and restore it |
-
-> See `example/lib/demos/nav_bar_patterns_demo.dart` for complete `GlassScaffold` usage patterns.
-
-### Scroll-to-Minimize
-
-`GlassTabBar.minimizable` shrinks to the selected tab's circle as you scroll —
-SwiftUI's `.tabBarMinimizeBehavior(_:)`. Hand it a `GlassTabBarMinimizeController`
-and the scroll view it floats over, and it drives itself:
+Mirrors SwiftUI's `.tabBarMinimizeBehavior(_:)`, collapsing the tab bar into the active tab circle on scroll (just like Apple Music):
 
 ```dart
 final _scroll = ScrollController();
@@ -445,604 +242,192 @@ final _minimize = GlassTabBarMinimizeController(
   behavior: GlassBarMinimizeBehavior.onScrollDown,
 );
 
-@override
-void dispose() {
-  _minimize.dispose();
-  _scroll.dispose();
-  super.dispose();
-}
-
-@override
-Widget build(BuildContext context) => GlassScaffold(
-      body: ListView.builder(controller: _scroll, ...),
-      bottomBar: GlassTabBar.minimizable(
-        tabs: _tabs,
-        selectedIndex: _index,
-        onTabSelected: (i) => setState(() => _index = i),
-        minimizeController: _minimize,
-        scrollController: _scroll,
-        onMinimizedTabTap: _minimize.expand,
-      ),
-    );
-```
-
-| SwiftUI | This package |
-|---|---|
-| `.tabBarMinimizeBehavior(.automatic)` | `GlassBarMinimizeBehavior.automatic` |
-| `.tabBarMinimizeBehavior(.never)` | `GlassBarMinimizeBehavior.never` |
-| `.tabBarMinimizeBehavior(.onScrollDown)` | `GlassBarMinimizeBehavior.onScrollDown` |
-| `.tabBarMinimizeBehavior(.onScrollUp)` | `GlassBarMinimizeBehavior.onScrollUp` |
-| `@Environment(\.tabViewBottomAccessoryPlacement)` | `GlassTabBarAccessoryPlacementScope.of(context)` |
-
-The bar also expands when you scroll back to the resting edge of the content
-and when you tap the minimized circle, and stays put when the content is too
-short to scroll. Each tab owns its own scroll view on iOS — pass the current
-tab's controller and call `expand()` from `onTabSelected` to match.
-
-A `bottomAccessory` with no explicit `bottomAccessoryPlacement` moves inline as
-the bar minimizes, the way iOS animates a `tabViewBottomAccessory` down into
-the bar. Read the placement inside your accessory to swap its layout, and note
-that the bar positions the accessory but does not paint a surface behind it —
-give it its own glass. Pass `GlassTabBarAccessoryPlacement.expanded` to pin it.
-
-Minimizing is an iPhone-only behaviour on iOS — the iPad tab bar is a top bar
-and never minimizes. This package does not gate on platform or screen size, so
-if you want that parity, choose a different surface for the regular size class.
-
-Where you cannot reach the scroll view's controller — an app-level scaffold
-wrapping arbitrary screen bodies, each tab owning a different one — drive the
-controller from scroll notifications instead and leave `scrollController` off:
-
-```dart
-NotificationListener<ScrollNotification>(
-  onNotification: (notification) {
-    _minimize.handleNotification(notification);
-    return false;
-  },
-  child: body,
-)
-```
-
-Without a controller, `minimized` stays a plain controlled prop and you decide
-when to flip it.
-
-> See `example/lib/demos/minimizable_bar_demo.dart` for all four behaviours,
-> per-tab scroll views, a non-scrollable tab, and `extendBody: false`.
-
-### Content-Aware Brightness
-
-Glass bars automatically adapt their icon and label colors to match the content
-scrolling behind them — light icons over dark content, dark icons over light
-content — with a smooth cross-fade transition. One flag on `GlassScaffold`,
-one on the bar:
-
-```dart
 GlassScaffold(
-  contentAwareBrightness: true,
-  bottomBar: GlassTabBar.bottom(
-    adaptiveBrightness: true,
-    onBrightnessChanged: (b) => debugPrint('Bar is now: $b'),
-    tabs: [...],
+  body: ListView.builder(controller: _scroll, itemBuilder: ...),
+  bottomBar: GlassTabBar.minimizable(
+    tabs: _tabs,
     selectedIndex: _index,
     onTabSelected: (i) => setState(() => _index = i),
-  ),
-  body: CustomScrollView(
-    slivers: [...], // content scrolls underneath the bar
-  ),
-)
-```
-
-`GlassScaffold.contentAwareBrightness` handles all the wiring — it wraps the
-body in `GlassContentAwareContent` and the layout in `GlassContentAwareScope`
-automatically. The bar uses WCAG contrast ratios with dual-threshold hysteresis
-to prevent flickering on borderline content.
-
-For custom layouts without `GlassScaffold`, use the standalone widgets directly:
-
-```dart
-GlassContentAwareScope(
-  child: Scaffold(
-    extendBody: true,
-    body: GlassContentAwareContent(
-      child: ListView(...),
-    ),
-    bottomNavigationBar: GlassTabBar.bottom(
-      adaptiveBrightness: true,
-      ...
-    ),
+    minimizeController: _minimize,
+    scrollController: _scroll,
+    onMinimizedTabTap: _minimize.expand,
   ),
 )
 ```
 
-> See `example/lib/demos/content_aware_brightness_demo.dart` for a focused showcase.
+- **Pinned Navigation Chrome (`GlassNavigationShell` + `GlassAppBar.pinned`)**: Keeps bars pinned across route pushes with matching item morphs, bezel-clipped transitions, and iOS-style long-press back-button navigation history menus. See [`docs/GLASS_NAVIGATION_TRANSITION.md`](docs/GLASS_NAVIGATION_TRANSITION.md).
+- **Content-Aware Brightness**: Enable `contentAwareBrightness: true` on `GlassScaffold` and `adaptiveBrightness: true` on `GlassTabBar.bottom` to flip bar foregrounds automatically over light and dark scrolling content.
 
 ---
 
-## GlassPage
+## Widget Catalog
 
-`GlassPage` is the lower-level building block that `GlassScaffold` uses internally. Use it directly when you need full manual control over your layout — custom `Stack` ordering, non-standard bar placements, or screens without a traditional scaffold structure.
+All 60+ widgets and scopes are exported from `package:liquid_glass_widgets/liquid_glass_widgets.dart`:
 
-> **For most apps, `GlassScaffold` is simpler** — it handles background, bars, edge fading, and isolation automatically. Use `GlassPage` only when you need to build a custom layout that `GlassScaffold` doesn't support.
-
-`GlassPage` eliminates several common setup mistakes in one widget:
-
-```dart
-// Minimum — just wrap your Scaffold, GlassPage handles everything else:
-GlassPage(
-  child: Scaffold(
-    appBar: GlassAppBar(title: const Text('Home')),
-    body: MyContent(),
-  ),
-)
-
-// With a wallpaper:
-GlassPage(
-  background: Image.asset('assets/wallpaper.jpg', fit: BoxFit.cover),
-  edgeToEdge: true,
-  statusBarStyle: GlassStatusBarStyle.auto,
-  child: Scaffold(
-    appBar: GlassAppBar(title: const Text('Home')),
-    body: MyContent(),
-  ),
-)
-```
-
-| What it handles | Without `GlassPage` |
+| Category | Exported Widgets & Primitives |
 |---|---|
-| Transparent `Scaffold` | Must set `scaffoldBackgroundColor: transparent` manually |
-| Navigation ghosting | Handled automatically — each glass layer isolates its own backdrop |
-| Background scope setup | Must wrap in `LiquidGlassScope` manually |
-| Status bar icons | Must call `SystemChrome.setSystemUIOverlayStyle` and restore it |
-| Edge-to-edge mode | Must call `SystemChrome.setEnabledSystemUIMode` and restore it |
-| Per-screen theme | Must wrap subtree in a local `GlassTheme` manually |
+| **Containers & Lists** | `GlassContainer` · `GlassContainer.card` · `GlassGroupedSection` · `GlassListTile` · `GlassDivider` · `GlassDisclosureGroup` · `GlassReorderableList` · `GlassStepper` · `GlassSwipeActions` · `GlassSwipeActionScope` |
+| **Interactive Controls** | `GlassButton` · `GlassIconButton` · `GlassToggle.button` · `GlassSwitch` · `GlassSlider` · `GlassSegmentedControl` (`.scrollable`) · `GlassPullDownButton` · `GlassButtonGroup` · `GlassBadge` · `GlassPageControl` · `GlassEditButton` · `GlassEditScope` |
+| **Inputs & Pickers** | `GlassTextField` · `GlassTextArea` · `GlassPasswordField` · `GlassSearchBar` · `GlassPicker` · `GlassFormField` · `GlassDatePicker` (`.compact` / `.graphical` / `.wheel`) · `GlassMultiDatePicker` |
+| **Surfaces & Navigation** | `GlassScaffold` · `GlassPage` · `GlassPageRoute` · `GlassPageTransitionsBuilder` · `GlassAppBar` (`.pinned`) · `GlassBarItem` · `GlassLargeTitle` · `GlassTabBar` (`.bottom` / `.inline` / `.searchable` / `.minimizable`) · `GlassTabBarExtraButton` · `GlassTabBarTrailingButton` · `GlassToolbar` · `GlassNavigationShell` · `GlassNavigationHistoryObserver` · `GlassNavigationStack` · `GlassNavigationLink` · `GlassPinnedBarChrome` · `GlassVerticalBar` · `GlassScrollEdgeEffect` |
+| **Overlays & Modals** | `GlassModalSheet` · `GlassModalSheetScaffold` · `GlassMorphTrigger` · `GlassDialog` · `showGlassConfirmationDialog` · `GlassMenu` (`GlassMenuItem`, `GlassMenuDivider`, `GlassMenuLabel`) · `GlassPopover` · `GlassContextMenu` · `GlassEditMenu` (`GlassEditMenuItem`) · `GlassTextMagnifier` · `GlassFullScreenCover` |
+| **Feedback & Effects** | `GlassProgressIndicator` · `GlassToast` · `GlassMaterialize` · `GlassMaterializeTransition` · `ProgressiveBlur` · `GlassGlow` |
+| **Theming & Scopes** | `GlassTheme` · `GlassBackdropGroup` (`.hoisted`) · `AdaptiveGlass` · `AdaptiveLiquidGlassLayer` · `LiquidGlassLayer` · `LiquidGlassBlendGroup` · `LiquidGlassScope` · `GlassBackgroundSource` · `GlassContentAwareScope` · `GlassIsolationScope` · `GlassAccessibilityScope` · `GlassAdaptiveScope` · `GlassMotionScope` · `GlassInteractionSilence` · `IndicatorLensOptics` · `IndicatorJellyPhysics` |
 
-### Parameters
+---
 
-| Parameter | Default | Purpose |
-|---|---|---|
-| `background` | `null` | Optional wallpaper/background widget. When omitted, `Scaffold` background is left unchanged |
-| `child` | required | Screen content, typically a `Scaffold` |
-| `enableBackgroundSampling` | `true` when `background` is set, `false` otherwise | GPU texture capture for real colour absorption. Set `false` explicitly to opt out |
-| `statusBarStyle` | `GlassStatusBarStyle.none` | Status bar icon brightness; `auto` is recommended for wallpaper screens |
-| `edgeToEdge` | `false` | Draw content behind system bars (full immersive) |
-| `themeOverride` | `null` | Per-screen `GlassThemeData` override for special screens |
-> 
-> **Tip for `edgeToEdge` on Android:** When `true`, content draws underneath the Android navigation bar. Remember to wrap your `Scaffold` body in a `SafeArea` (or use `extendBody: true` and pad the bottom) so your content isn't hidden behind the system buttons.
+## Theming & Styles
 
-### Specular Sharpness
-
-Control the tightness of the specular highlight on any glass surface via `LiquidGlassSettings.specularSharpness`:
+All widgets default to **`GlassStyle.ios27`**. Switch styles or customize themes app-wide via `LiquidGlassWidgets.wrap()`:
 
 ```dart
-GlassCard(
-  settings: LiquidGlassSettings(
-    specularSharpness: GlassSpecularSharpness.sharp, // tight, mirror-like
-  ),
-  child: ...,
-)
+runApp(LiquidGlassWidgets.wrap(
+  child: const MyApp(),
+  theme: const GlassThemeData.ios27(),     // default — iOS 27 look
+  // theme: const GlassThemeData.ios26(),  // iOS 26 look
+  // theme: const GlassThemeData.minimal(), // shader-free frosted fallback
+));
 ```
 
-| Value | Look |
-|---|---|
-| `GlassSpecularSharpness.soft` | Wide, diffuse — frosted / matte glass |
-| `GlassSpecularSharpness.medium` | **Default** — matches iOS 26 |
-| `GlassSpecularSharpness.sharp` | Tight, polished — mirror-like surface |
+- Use `LiquidGlassSettings.clear(context)` for Apple's clear glass look over rich photos or video.
+- **Quality tiers:** `GlassQuality.premium` (default for floating chrome, overlays & active lenses on Impeller), `GlassQuality.standard` (default for body glass, Web & Desktop), `GlassQuality.minimal` (shader-free `BackdropFilter`), and `GlassSurfaceStyle.solid` (opaque native cards).
+- **Override priority:** Widget `settings:` / `quality:` → local `GlassTheme` / `GlassPage(themeOverride:)` → `LiquidGlassWidgets.wrap(theme:)`.
 
-Each value maps to a fixed power-of-2 exponent. The GPU uses a zero-transcendental multiply chain for each — no `pow()` overhead.
+<details>
+<summary><strong>Optional Wallpaper Refraction on Skia and Web (<code>LiquidGlassScope</code>)</strong></summary>
 
+<br>
 
-## Performance Tips
-
-1. **`LiquidGlassWidgets.initialize()`** at startup — pre-caches shaders, eliminates the white flash on first render
-2. **`LiquidGlassWidgets.wrap()`** in `main.dart` — installs accessibility bridging and global theming; pass `adaptiveQuality: true` for automatic per-device quality tuning
-3. **Standard quality for scrollable content** — lists, forms, interactive widgets
-4. **Premium quality for fixed surfaces** — app bars, bottom bars, and hero sections
-5. **Minimal quality for shader-dense screens** — use `GlassQuality.minimal` for background panels and list cards to fire zero custom shader invocations during scroll, then keep `standard` or `premium` only on the focal element
-6. **Accessibility fallbacks are zero-cost** — when High Contrast is active (the iOS signal the library reads), the glass shader is bypassed entirely; `BackdropFilter` blur runs in Flutter's own paint layer with no custom shader overhead
-
-### Automatic Quality Adaptation *(experimental)*
-
-> 📊 **`GlassAdaptiveScope` is `@experimental`** — its timing thresholds need more real-device data to be finalised. If you use `adaptiveQuality: true`, please share your device model, Flutter version, and observed P75 ms in our [Threshold Calibration Discussion](https://github.com/sdegenaar/liquid_glass_widgets/discussions). See [`docs/ADAPTIVE_QUALITY.md`](docs/ADAPTIVE_QUALITY.md) for current threshold values and the reporting snippet.
-
-`GlassAdaptiveScope` (enabled via `wrap(adaptiveQuality: true)`) automatically
-benchmarks the device at startup and adjusts quality in real time:
+On Skia and Web (`GlassQuality.standard`), indicator lenses can refract a wallpaper image without Impeller's backdrop texture capture. Passing `background:` to `GlassScaffold` or `GlassPage` wires this up automatically; for custom stacks, wrap with `LiquidGlassScope` and `GlassBackgroundSource`:
 
 ```dart
-// Minimal — let the library decide the best quality for the device:
-runApp(LiquidGlassWidgets.wrap(child: const MyApp(), adaptiveQuality: true));
-
-// Per-screen — fine-grained control on specific routes:
-GlassAdaptiveScope(
-  initialQuality: GlassQuality.standard, // conservative start
-  allowStepUp: true,
-  // Android calibration — raise if your device is incorrectly demoted to standard.
-  // Post your P75 + device model to the Threshold Calibration Discussion!
-  // warmupPremiumThresholdMs: 24.0,  // default 20.0
-  // warmupStandardThresholdMs: 32.0, // default 28.0
-  child: Scaffold(...),
-)
-```
-
-#### Eliminating repeat warmup jank (recommended for production)
-
-On the first launch, `GlassAdaptiveScope` runs a ~3-second warm-up benchmark
-to measure real raster performance. On a Pixel 4a, this benchmark observes slow
-frames and steps down to `minimal`. Without persistence, this happens on every
-cold start — the user sees 3 seconds of degraded quality every time they open
-the app.
-
-**Within a single app process**, the library caches the settled quality
-automatically. If the scope is disposed and remounted (e.g. navigating away and
-back to the root), Phase 2 is not re-run — no extra code required.
-
-**Across cold starts**, use `onQualityChanged` + `initialQuality` with your
-preferred storage mechanism:
-
-```dart
-void main() async {
-  WidgetsFlutterBinding.ensureInitialized();
-
-  // Load previously settled quality — avoids warmup jank on repeat launches.
-  final prefs = await SharedPreferences.getInstance();
-  final saved = prefs.getString('glass_quality');
-  final initial = saved != null
-      ? GlassQuality.values.byName(saved) // Dart 2.15+ built-in
-      : null; // null = run Phase 2 on first launch, then persist
-
-  await LiquidGlassWidgets.initialize();
-
-  runApp(LiquidGlassWidgets.wrap(
-    child: const MyApp(),
-    adaptiveQuality: true,
-    adaptiveConfig: GlassAdaptiveScopeConfig(
-      initialQuality: initial,       // restore immediately — no warmup window
-      allowStepUp: true,             // allow recovery after thermal throttle
-      onQualityChanged: (_, to) =>   // persist whenever quality settles
-          prefs.setString('glass_quality', to.name),
-    ),
-  ));
-}
-```
-
-On first launch: `initial` is null → Phase 2 runs → quality settles → persisted.  
-On every subsequent launch: `initial` is non-null → Phase 2 skipped → no jank.
-
-### GPU Budget Monitoring
-
-`GlassPerformanceMonitor` watches raster frame durations while `GlassQuality.premium` surfaces are active. When frames exceed the GPU budget for 60 consecutive frames it emits a single `FlutterError` with actionable guidance — which widget to change, which quality tier to try, and why.
-
-**Zero production overhead** — automatically disabled in release builds. Enabled by default in debug/profile via `LiquidGlassWidgets.initialize()`:
-
-```dart
-// Default — auto-enabled in debug/profile, zero-cost in release
-await LiquidGlassWidgets.initialize();
-
-// Opt out entirely
-await LiquidGlassWidgets.initialize(enablePerformanceMonitor: false);
-
-// Custom thresholds
-GlassPerformanceMonitor.rasterBudget = const Duration(microseconds: 8333); // 120 fps
-GlassPerformanceMonitor.sustainedFrameThreshold = 120;
-```
-
-## Custom Refraction for Interactive Indicators
-
-On Skia and Web, interactive widgets like `GlassSegmentedControl` can display
-true liquid glass refraction from a background image.
-
-**Recommended: use `GlassPage(background:...)`** — it wires up the refraction source
-automatically and is the cleanest integration path:
-
-```dart
-// GlassPage handles LiquidGlassScope + GlassBackgroundSource for you:
-GlassPage(
-  background: Image.asset('assets/wallpaper.jpg', fit: BoxFit.cover),
-  child: Scaffold(
-    body: Center(
-      child: GlassSegmentedControl(
-        segments: const ['Option A', 'Option B', 'Option C'],
-        selectedIndex: 0,
-        onSegmentSelected: (i) {},
-        quality: GlassQuality.standard,
-      ),
-    ),
-  ),
-)
-```
-
-**Manual alternative — `LiquidGlassScope`:**
-
-For advanced scenarios (e.g. isolated sections within a screen, non-`GlassPage` setups),
-use `LiquidGlassScope` directly with `GlassBackgroundSource`:
-
-```dart
-// Manual — granular control over which surface is sampled:
 LiquidGlassScope(
   child: Stack(
     children: [
       Positioned.fill(
-        child: GlassBackgroundSource(
-          child: Image.asset('assets/wallpaper.jpg'),
+        child: GlassBackgroundSource(child: Image.asset('assets/wallpaper.jpg')),
+      ),
+      Center(
+        child: GlassSegmentedControl(
+          segments: const [GlassSegment(label: 'Day'), GlassSegment(label: 'Week')],
+          selectedIndex: 0,
+          onSegmentSelected: (_) {},
+          quality: GlassQuality.standard,
         ),
       ),
-      Center(child: GlassSegmentedControl(...)),
     ],
   ),
 )
 ```
 
-On Impeller, `GlassQuality.premium` uses the native scene graph — no
-`LiquidGlassScope` needed.
-
-
-| When | Recommendation |
-|---|---|
-| Skia / Web (recommended) | `GlassPage(background:...)` — automatic wiring |
-| Skia / Web (manual) | `LiquidGlassScope` + `GlassBackgroundSource` with `GlassQuality.standard` |
-| iOS / macOS (Impeller) | `GlassQuality.premium` — native scene graph |
-| Multiple isolated sections | Separate `LiquidGlassScope` per section |
-
-
-## Gyroscope Lighting
-
-`GlassMotionScope` drives the specular highlight angle from any `Stream<double>`, including a device gyroscope via [`sensors_plus`](https://pub.dev/packages/sensors_plus):
-
-```dart
-GlassMotionScope(
-  stream: gyroscopeEvents.map((e) => e.y * 0.5),
-  child: Scaffold(
-    appBar: GlassAppBar(title: const Text('My App')),
-    body: ...,
-  ),
-)
-```
-
-No new dependencies required — connect any stream source (scroll position, mouse, gyroscope).
-
-
-## Accessibility
-
-Every glass widget in this package respects the user's system accessibility preferences **automatically** — no setup required.
-
-| System Setting | Effect on glass widgets |
-|---|---|
-| **Reduce Motion** (iOS/macOS/Android) | All spring/jelly animations snap instantly to their target |
-| **High Contrast** (iOS/macOS) | Glass shader replaced with a plain frosted `BackdropFilter` panel — zero GPU shader cost |
-
-> **Note on Reduce Transparency:** Flutter's `AccessibilityFeatures` does not expose a
-> dedicated `reduceTransparency` flag. The library approximates it via
-> `MediaQuery.highContrastOf(context)`, which maps to **Increase Contrast** on iOS —
-> a different system toggle. A user with Reduce Transparency on and Increase Contrast
-> off will still receive the full shader. This is a Flutter engine limitation; the
-> `GlassAccessibilityScope` comment documents it honestly. The `reduceTransparency`
-> override parameter on `GlassAccessibilityScope` works as documented for manual control.
-
-### No setup needed
-
-Just ship your app. If the user has Reduce Motion on, your widgets snap. If they have
-High Contrast on, they get a solid frosted fallback. Nothing to configure.
-
-### Optional: `GlassAccessibilityScope`
-
-Place `GlassAccessibilityScope` in your tree to **override** system defaults — useful for testing, showcases, or per-subtree customisation:
-
-```dart
-// In your app (optional — place inside MaterialApp.builder for full coverage)
-MaterialApp(
-  builder: (context, child) => GlassAccessibilityScope(
-    child: child!, // reads system flags automatically
-  ),
-)
-
-// Force a specific state (e.g. demo frosted fallback in a settings screen)
-GlassAccessibilityScope(
-  reduceTransparency: true,
-  child: GlassSettingsPreview(),
-)
-```
-
-`GlassAccessibilityScope` always wins over the system flag — it's the highest-priority override.
-
-### Opting out globally
-
-For experiences where full glass fidelity is intentional (games, creative tools):
-
-```dart
-// 0.10.0+: child is a required named parameter
-runApp(LiquidGlassWidgets.wrap(
-  child: const MyApp(),
-  respectSystemAccessibility: false,
-));
-```
-
-This disables only the automatic system-flag bridge. An explicit `GlassAccessibilityScope` in the widget tree still works regardless.
-
-### Priority order (highest wins)
-
-1. `GlassAccessibilityScope` in the widget tree — explicit developer override
-2. System `MediaQuery` flags — automatic, respects user's OS setting
-3. `wrap(respectSystemAccessibility: false)` — disables (2) globally
-
-
-## Architecture
-
-### Rendering pipeline
-
-On Impeller, every `GlassQuality.premium` surface uses a two-pass pipeline:
-
-1. **Blur pass** — `BackdropFilterLayer(ImageFilter.blur)`, clipped to the exact widget shape. Each `LiquidGlassLayer` manages its own isolated `BackdropGroup` for GPU capture.
-2. **Shader pass** — `BackdropFilterLayer(ImageFilter.shader)` — refraction, edge lighting, glass tint, and chromatic aberration.
-
-On Skia/Web, `lightweight_glass.frag` runs as a single pass with no backdrop capture.
-
-### Liquid Morph Engine
-
-A standalone physics and animation system powering iOS 26-style teardrop morphing. It lives in `lib/engine/` and is fully decoupled from any specific widget — `GlassMenu` is its first consumer.
-
-Key types: `GlassMorphController` · `LiquidMorphState` · `LiquidMorphPhysics` · `MorphPhase` · `MorphSpeed`
-
-See [`docs/LIQUID_MORPH_ENGINE.md`](docs/LIQUID_MORPH_ENGINE.md) for a full integration guide.
-
-### Content-Adaptive Glass Strength (0.7.0)
-
-Both render paths automatically adapt glass strength to background brightness:
-
-- **Dark backgrounds** → richer, more opaque glass (1.2× strength, brighter Fresnel rim)
-- **Light backgrounds** → subtler, more translucent glass (0.8× strength)
-
-On Impeller, backdrop luminance is sampled directly from the refracted texture (zero extra reads).
-On Skia/Web, `MediaQuery.platformBrightnessOf` provides a lightweight proxy.
-
-
-## Testing
-
-```bash
-# All tests
-flutter test
-
-# Exclude golden tests
-flutter test --exclude-tags golden
-
-# macOS golden tests (require Impeller)
-flutter test --tags golden
-```
-
-
-## Known Limitations
-
-### `cupertino_icons` is required in your app
-
-Glass widgets use `CupertinoIcons` glyphs (e.g. `GlassPasswordField`'s eye/lock icons).
-The font ships in the [`cupertino_icons`](https://pub.dev/packages/cupertino_icons) package,
-which is a direct dependency of `flutter_tools` and present in every `flutter create` app —
-but if you have removed it from your `pubspec.yaml`, icons will render as `?` boxes.
-Add it back as a direct dependency if needed:
-
-```yaml
-dependencies:
-  cupertino_icons: ^1.0.8
-```
-
-### `MaterialApp` and the `Material` ancestor
-
-`liquid_glass_widgets` is Material-free by design and does not provide a `Material`
-ancestor widget. When used under `MaterialApp`, Flutter requires a `Material` in the
-tree for `Text` to render correctly — without one, text shows debug yellow underlines.
-
-The fix is one line in your `MaterialApp.builder`:
-
-```dart
-MaterialApp(
-  builder: (context, child) => Material(
-    type: MaterialType.transparency,
-    child: child!,
-  ),
-  home: const MyHomePage(),
-)
-```
-
-The package's own example app uses `CupertinoApp` to avoid this entirely — which is
-the cleanest approach for new projects. If you are migrating an existing `MaterialApp`,
-the `builder` workaround above is the minimal fix.
-
-### `GlassScaffold.backgroundColor` dual role
-
-`backgroundColor` serves two purposes: it is the solid background colour rendered
-behind everything when no `background:` widget is provided, **and** it is the colour
-used for the scroll edge fade overlay. If you provide a `background:` widget, the
-`backgroundColor` has no visible effect except on the edge fade — which defaults to
-`CupertinoTheme.scaffoldBackgroundColor` (near-black in dark mode) when left null.
-If your deep-fade edge looks like a dark wash, set `backgroundColor` explicitly.
+</details>
 
 ---
 
-## Dependencies
+## Performance
 
-**Zero third-party `pubspec.yaml` dependencies.** Built exclusively on the pure Flutter SDK (`flutter: sdk: flutter`) with no additional pub packages at runtime.
+Measured on physical **iPhone 16 Pro (120 Hz ProMotion)**: **~2.0 ms** raster on `GlassScaffold` chrome and **2.5–2.7 ms** raster (**0 missed frames**, 120 Hz locked) on grouped scrolling glass lists (`GlassBackdropGroup.hoisted`) across Light and Dark modes, with up to **51% lower Light-mode GPU memory** on scrolling glass lists.
 
-The glass rendering pipeline builds on the open-source work of [whynotmake-it](https://github.com/whynotmake-it). Their [`liquid_glass_renderer`](https://github.com/whynotmake-it/flutter_liquid_glass/tree/main/packages/liquid_glass_renderer) (MIT) has been vendored and extended with bug fixes, performance improvements, and shader optimisations. Spring animation utilities are adapted from their [`motor`](https://github.com/whynotmake-it/rivership/tree/main/packages/motor) package (MIT). Complete license texts for both are in [`THIRD_PARTY_NOTICES`](THIRD_PARTY_NOTICES).
+- **Use `GlassScaffold`** so floating bars automatically share backdrop reads.
+- **Use `GlassSurfaceStyle.solid`** for dense scrolling feed cards.
+- **Wrap scrolling refractive glass lists in `GlassBackdropGroup.hoisted`** to keep scrolling locked at 120 Hz.
+- **Enable `adaptiveQuality: true`** (experimental) on `LiquidGlassWidgets.wrap()` to step quality down automatically under thermal throttling.
 
+> Full iPhone 16 Pro Light + Dark benchmark tables, reproduction commands, and engine architecture: **[`docs/PERFORMANCE.md`](docs/PERFORMANCE.md)**
 
-## Showcase
+---
 
-Run any demo directly on your device:
+## Platform Support & Accessibility
 
-| Demo | Command |
-|------|---------|
-| **Apple Music** | `cd example && flutter run -t lib/apple_music/apple_music_demo.dart` |
-| **Apple Podcasts** | `cd example && flutter run -t lib/apple_podcasts/apple_podcasts_demo.dart` |
-| **Apple News** | `cd example && flutter run -t lib/apple_news/apple_news_demo.dart` |
-| **Apple Messages** | `cd example && flutter run -t lib/apple_messages/apple_messages_demo.dart` |
-| **Widget Showcase** | `cd example && flutter run` |
-| **Wanderlust** | `cd example/showcase && flutter pub get && flutter run` |
+- **Platforms:** Full Impeller glass on **iOS**, **Android**, and **macOS**; lightweight glass on **Web (CanvasKit/Wasm)**, **Windows**, and **Linux**. Automatically uses Flutter `3.50+` hardware bilinear backdrop sampling when available while remaining compatible with Flutter `>=3.41.0`.
+- **Maps, WebViews & Video (`PlatformView`):** Pass `platformViewBackdrop: true` on `GlassModalSheet`, `GlassMenu`, or `GlassPopover`, or set `platformViewMode: PlatformViewGlassMode.passthrough` on floating bars. See [`docs/PLATFORM_SUPPORT.md`](docs/PLATFORM_SUPPORT.md).
+- **Accessibility, Keyboard & RTL:** Honours system Reduce Motion, Increase Contrast / Reduce Transparency, and iOS On/Off switch labels automatically, with ≥ 44 pt touch/semantic targets, VoiceOver/TalkBack roles & heading levels, full keyboard navigation, and RTL layouts.
 
-### [Wanderlust](example/showcase/) — Luxury Travel Showcase
+---
 
-A premium app demonstrating `liquid_glass_widgets` in a real-world production context — full-bleed imagery, parallax scroll, hero transitions, and a concierge chat interface.
+## AI Coding Agent Skill
 
-```bash
-cd example/showcase && flutter pub get && flutter run
-```
+Building with **Antigravity**, **Cursor**, **Claude Code**, or **GitHub Copilot**? Install the official skill so your assistant generates idiomatic `liquid_glass_widgets` code:
 
-### [Apple Messages Demo](example/lib/apple_messages/) — iOS 26 Replica
+- **Antigravity / Gemini CLI**:
+  ```bash
+  mkdir -p .agents/skills/liquid-glass-widgets
+  curl -sSL https://raw.githubusercontent.com/sdegenaar/liquid_glass_widgets/main/skills/liquid-glass-widgets/SKILL.md \
+    -o .agents/skills/liquid-glass-widgets/SKILL.md
+  ```
+- **Claude Code**: Save [`skills/liquid-glass-widgets/SKILL.md`](skills/liquid-glass-widgets/SKILL.md) to `.claude/skills/liquid-glass-widgets/SKILL.md`.
+- **Cursor**: Copy [`skills/liquid-glass-widgets/SKILL.md`](skills/liquid-glass-widgets/SKILL.md) to `.cursor/rules/liquid-glass.mdc`.
+- **Other IDEs**: See [`skills/README.md`](skills/README.md).
 
-A replica showcasing the **Liquid Morph Engine** via `GlassMenu`. Tap the menu or **Edit** button at the top to see the teardrop open/close physics live.
+---
 
-```bash
-cd example && flutter pub get && flutter run -t lib/apple_messages/apple_messages_demo.dart
-```
+## Showcase Apps & Demos
 
-### [Component Demos](example/lib/demos/) — Copy-Pasteable Examples
+Explore full iOS 27 reference apps and isolated component demos inside [`example/`](example/):
 
-Focused, self-contained demos — one widget, one file, runnable standalone:
-
-| Demo | Run command (from `example/`) |
+| Showcase App | Run Command |
 |---|---|
-| `glass_menu_demo.dart` — all 9 menu alignments | `cd example && flutter run -t lib/demos/glass_menu_demo.dart` |
-| `glass_tab_bar_scrollable_demo.dart` — scrollable tab bar | `cd example && flutter run -t lib/demos/glass_tab_bar_scrollable_demo.dart` |
-| `minimizable_bar_demo.dart` — scroll-to-minimize, all four behaviours | `cd example && flutter run -t lib/demos/minimizable_bar_demo.dart` |
-| `glass_modal_sheet_demo.dart` — peek / half / full states + liquid morph trigger | `cd example && flutter run -t lib/demos/glass_modal_sheet_demo.dart` |
-| `glass_tab_bar_bottom_demo.dart` — magic-lens masking | `cd example && flutter run -t lib/demos/glass_tab_bar_bottom_demo.dart` |
-| `bottom_bar_tab_width_demo.dart` — tabWidth showcase | `cd example && flutter run -t lib/demos/bottom_bar_tab_width_demo.dart` |
-| `searchable_bar_demo.dart` — searchable bar edge cases | `cd example && flutter run -t lib/demos/searchable_bar_demo.dart` |
-| `shape_debug_demo.dart` — GlassButton shapes | `cd example && flutter run -t lib/demos/shape_debug_demo.dart` |
-| `quality_comparison_demo.dart` — premium & standard quality | `cd example && flutter run -t lib/demos/quality_comparison_demo.dart` |
-| `nav_bar_patterns_demo.dart` — GlassScaffold layout patterns | `cd example && flutter run -t lib/demos/nav_bar_patterns_demo.dart` |
-| `content_aware_brightness_demo.dart` — light/dark bar adaptation | `cd example && flutter run -t lib/demos/content_aware_brightness_demo.dart` |
-| `indicator_parity_demo.dart` — all four pill widgets side-by-side | `cd example && flutter run -t lib/demos/indicator_parity_demo.dart` |
-| `color_fidelity_demo.dart` — `Glass.clear` vs `Glass.regular` + decoupled track quality | `cd example && flutter run -t lib/demos/color_fidelity_demo.dart` |
-| `tab_bar_menu_demo.dart` — native pull-down menus on tab bars (`.menu`) | `cd example && flutter run -t lib/demos/tab_bar_menu_demo.dart` |
+| **Widget Catalog (iOS 27 / iOS 26)** | `cd example && flutter run` |
+| **Apple Mail (Pinned Chrome & Morphs)** | `cd example && flutter run -t lib/apple_mail/apple_mail_demo.dart` |
+| **Apple Music (Searchable & Minimizable Bar)** | `cd example && flutter run -t lib/apple_music/apple_music_demo.dart` |
+| **Apple Podcasts** | `cd example && flutter run -t lib/apple_podcasts/apple_podcasts_demo.dart` |
+| **Apple Messages (Teardrop Menus)** | `cd example && flutter run -t lib/apple_messages/apple_messages_demo.dart` |
+| **Apple News** | `cd example && flutter run -t lib/apple_news/apple_news_demo.dart` |
+| **Apple Lock Screen** | `cd example && flutter run -t lib/apple_lockscreen/keypad_lock_screen_demo.dart` |
+| **Wanderlust (Travel Showcase)** | `cd example/showcase && flutter pub get && flutter run` |
 
+<details>
+<summary><strong>15 Focused Component Demos (<code>example/lib/demos/</code>)</strong></summary>
+
+<br>
+
+| Demo | Run Command (from `example/`) |
+|---|---|
+| `indicator_parity_demo.dart` — all 4 lifted lens controls side-by-side | `flutter run -t lib/demos/indicator_parity_demo.dart` |
+| `glass_modal_sheet_demo.dart` — peek / half / full / fitted + droplet morph | `flutter run -t lib/demos/glass_modal_sheet_demo.dart` |
+| `glass_menu_demo.dart` — all 9 teardrop menu alignments | `flutter run -t lib/demos/glass_menu_demo.dart` |
+| `minimizable_bar_demo.dart` — scroll-to-minimize & `bottomAccessory` | `flutter run -t lib/demos/minimizable_bar_demo.dart` |
+| `searchable_bar_demo.dart` — morphing searchable bottom bar | `flutter run -t lib/demos/searchable_bar_demo.dart` |
+| `tab_bar_menu_demo.dart` — native pull-down menus on tab bars | `flutter run -t lib/demos/tab_bar_menu_demo.dart` |
+| `glass_tab_bar_bottom_demo.dart` — lifted tab bar lens masking | `flutter run -t lib/demos/glass_tab_bar_bottom_demo.dart` |
+| `glass_tab_bar_scrollable_demo.dart` — scrollable inline tab bar | `flutter run -t lib/demos/glass_tab_bar_scrollable_demo.dart` |
+| `bottom_bar_tab_width_demo.dart` — `tabWidth` layout patterns | `flutter run -t lib/demos/bottom_bar_tab_width_demo.dart` |
+| `nav_bar_patterns_demo.dart` — `GlassAppBar.pinned` & nested nav morphs | `flutter run -t lib/demos/nav_bar_patterns_demo.dart` |
+| `content_aware_brightness_demo.dart` — light/dark bar adaptation | `flutter run -t lib/demos/content_aware_brightness_demo.dart` |
+| `color_fidelity_demo.dart` — `LiquidGlassSettings.clear` vs regular glass | `flutter run -t lib/demos/color_fidelity_demo.dart` |
+| `quality_comparison_demo.dart` — Premium vs Standard vs Minimal | `flutter run -t lib/demos/quality_comparison_demo.dart` |
+| `lists_pickers_and_nav_demo.dart` — swipe actions, reorder, pickers, nav stack | `flutter run -t lib/demos/lists_pickers_and_nav_demo.dart` |
+| `shape_debug_demo.dart` — superellipse & custom `GlassButton` shapes | `flutter run -t lib/demos/shape_debug_demo.dart` |
+
+</details>
+
+---
 
 ## Documentation
 
-- **[AI Coding Agent Skill](skills/liquid-glass-widgets/SKILL.md)** — Official guidelines and API reference for AI coding agents (Cursor, Claude Code, Antigravity, Copilot) to prevent hallucinations and obsolete APIs.
-- **[Repository Agent Guide (AGENTS.md)](AGENTS.md)** — Contributor workflows and coding agent instructions.
-- **[Migration Guide (0.x to 1.0.0)](docs/MIGRATION_0.x_TO_1.0.md)** — Step-by-step upgrade guide for 1.0.0 breaking changes.
-- **[Architecture & Guidelines](docs/ARCHITECTURE.md)** — Core design principles and internal architecture.
-- **[Platform Support](docs/PLATFORM_SUPPORT.md)** — Platform matrices and rendering pipeline compatibility.
+| Guide | What It Covers |
+|---|---|
+| **[Performance & Benchmarks](docs/PERFORMANCE.md)** | iPhone 16 Pro Light/Dark benchmarks, 120 Hz tuning & GPU architecture |
+| **[Architecture & Engineering Design](docs/ARCHITECTURE.md)** | 5-layer architecture, GPU shaders, and provenance standards |
+| **[iOS 26 & 27 Optics Spec](docs/IOS26_27_OPTICS_SPEC.md)** | CoreAnimation `glassFace` optical laws, GPU invariants & calibration briefs |
+| **[Platform Support Matrix](docs/PLATFORM_SUPPORT.md)** | Renderer tiers, PlatformViews, and cross-platform shader compatibility |
+| **[Liquid Morph Engine](docs/LIQUID_MORPH_ENGINE.md)** | Spring physics & custom teardrop/droplet morph integration |
+| **[Modal Sheets Guide](docs/GLASS_MODAL_SHEETS_GUIDE.md)** | Full `GlassModalSheet` API, fitted detents, solid style & scroll sync |
+| **[Navigation & Pinned Chrome](docs/GLASS_NAVIGATION_TRANSITION.md)** | `GlassNavigationShell`, `GlassAppBar.pinned`, bezel clips & iPhone Duo bars |
+| **[Adaptive Quality Calibration](docs/ADAPTIVE_QUALITY.md)** | `GlassAdaptiveScope` benchmarks, cold-start persistence & diagnostics |
+| **[Progressive Blur](docs/PROGRESSIVE_BLUR.md)** & **[Popover Blur Ramp](docs/POPOVER_BLUR_RAMP.md)** | Variable blur overlays and popover ramp optics |
+| **[Roadmap](docs/ROADMAP.md)** | Planned milestones and `2.0.0` roadmap |
+| **[Migration Guide (0.x → 1.0)](docs/MIGRATION_0.x_TO_1.0.md)** | Breaking changes and upgrade path from `0.x` |
+| **[AI Agent Skill](skills/liquid-glass-widgets/SKILL.md)** & **[Contributor Guide](AGENTS.md)** | Consumer AI skill & repository contribution/shader guidelines |
 
+---
 
-## Contributing
+## Credits & License
 
-Contributions are welcome. Please review [AGENTS.md](AGENTS.md) for development workflows, testing commands, and code formatting conventions. For major changes, open an issue first to discuss your proposal.
+**Zero third-party `pubspec.yaml` dependencies.** Built exclusively on the Flutter SDK (`flutter: sdk: flutter`).
 
+Special thanks to **Tim Lehmann** ([whynotmake.it](https://github.com/whynotmake-it)) and the [whynotmake-it](https://github.com/whynotmake-it/flutter_liquid_glass) team:
+- [`liquid_glass_renderer`](https://github.com/whynotmake-it/flutter_liquid_glass/tree/main/packages/liquid_glass_renderer) (MIT License): Pioneered the foundational fragment shader pipeline, blend group tracking, and texture capture architecture maintained in-tree in [`lib/src/engine/`](lib/src/engine/).
+- [`motor`](https://github.com/whynotmake-it/rivership/tree/main/packages/motor) (MIT License): Designed the `CupertinoMotion` spring physics model adapted in [`lib/utils/glass_spring.dart`](lib/utils/glass_spring.dart).
 
-## License
-
-MIT — see the [LICENSE](LICENSE) file for details.
-
-
-## Acknowledgments & Credits
-
-Special thanks and sincere recognition to **Tim Lehmann** ([whynotmake.it](https://github.com/whynotmake-it)) and the [whynotmake-it](https://github.com/whynotmake-it/flutter_liquid_glass) team:
-- [`liquid_glass_renderer`](https://github.com/whynotmake-it/flutter_liquid_glass/tree/main/packages/liquid_glass_renderer) (MIT License): Pioneered the foundational fragment shader pipeline, blend group tracking, and texture capture architecture. Foundational work is maintained in-tree in [`lib/src/engine/`](lib/src/engine/) with full attribution.
-- [`motor`](https://github.com/whynotmake-it/rivership/tree/main/packages/motor) (MIT License): Designed the `CupertinoMotion` spring physics model and presets adapted with Flutter physics primitives in [`lib/utils/glass_spring.dart`](lib/utils/glass_spring.dart).
-
-For complete licenses, copyright notices, and local modification records, see [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES) and [`lib/src/engine/ATTRIBUTION.md`](lib/src/engine/ATTRIBUTION.md).
-
-## Links
-
-- [pub.dev](https://pub.dev/packages/liquid_glass_widgets)
-- [Repository](https://github.com/sdegenaar/liquid_glass_widgets)
-- [Issue Tracker](https://github.com/sdegenaar/liquid_glass_widgets/issues)
+See [`THIRD_PARTY_NOTICES`](THIRD_PARTY_NOTICES) and [`lib/src/engine/ATTRIBUTION.md`](lib/src/engine/ATTRIBUTION.md) for complete notices. Contributions are welcome — see [`AGENTS.md`](AGENTS.md). Licensed under **MIT** ([`LICENSE`](LICENSE)), except [`shaders/progressive_blur.frag`](shaders/progressive_blur.frag), which is under the Flutter Authors' BSD-style license (section 3 of [`THIRD_PARTY_NOTICES`](THIRD_PARTY_NOTICES)).

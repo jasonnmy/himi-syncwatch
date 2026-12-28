@@ -101,7 +101,13 @@ abstract class RenderLiquidGlassGeometry extends RenderProxyBox {
     if (_renderLink == value) return;
     _renderLink?.unregisterGeometry(this);
     _renderLink = value;
-    _renderLink?.registerGeometry(this);
+    // Registration follows attachment: [attach] registers and [detach]
+    // unregisters. Registering here while detached would add this object a
+    // second time on the next attach.
+    if (attached) _renderLink?.registerGeometry(this);
+    // The matte is laid out in the new layer's space.
+    markGeometryNeedsUpdate(force: true);
+    markNeedsPaint();
   }
 
   /// The current state of the geometry.
@@ -168,6 +174,11 @@ abstract class RenderLiquidGlassGeometry extends RenderProxyBox {
     List<ShapeGeometry> shapes,
   );
 
+  /// Whether any shape in this geometry paints child content inside the glass
+  /// (`glassContainsChild == true`). Used by `RenderLiquidGlassLayer` to skip
+  /// Pass-1 frost hoisting when child content must paint inside Pass 1.
+  bool get hasInsideGlassContent => false;
+
   /// Paints the contents of all shapes to the given [context] at the given
   /// [offset].
   void paintShapeContents(
@@ -199,9 +210,16 @@ abstract class RenderLiquidGlassGeometry extends RenderProxyBox {
     return path;
   }
 
+  /// Whether the cached [geometry] still matches the current shapes and their
+  /// transforms relative to this render object.
+  @protected
+  bool get isGeometryCacheValid => true;
+
   /// Should be called from within [paint] to maybe rebuild the [geometry].
   GeometryCache? maybeRebuildGeometry() {
-    if (geometryState == LiquidGlassGeometryState.updated && geometry != null) {
+    if (geometryState == LiquidGlassGeometryState.updated &&
+        geometry != null &&
+        isGeometryCacheValid) {
       return geometry;
     }
 
@@ -210,19 +228,30 @@ abstract class RenderLiquidGlassGeometry extends RenderProxyBox {
     if (geometryState == LiquidGlassGeometryState.mightNeedUpdate &&
         !anyShapeChangedInLayer &&
         geometry != null) {
-      renderLink?.notifyGeometryChanged(this);
-
-      // Only render once we are done building
-      geometry = geometry!.render();
+      // Nothing about the shapes changed in the group's space, so the layer's
+      // matte is still right and the link is not marked dirty. Only turn the
+      // recorded Picture into an image when the parent layer composites
+      // multiple blend groups (so a moving sibling can blit this static group
+      // without replaying its shader). On a 1-group standalone layer (all
+      // useOwnLayer: true surfaces), the layer's own _geometryImage already
+      // caches the rasterized matte — calling render() here would retain a
+      // duplicate full-size GPU texture in VRAM for nothing.
+      if ((_renderLink?.shapes.length ?? 0) > 1) {
+        geometry = geometry!.render();
+      }
       geometryState = LiquidGlassGeometryState.updated;
       return geometry;
     }
 
+    final hadGeometry = geometry != null;
     geometry?.dispose();
     geometry = null;
     geometryState = LiquidGlassGeometryState.updated;
 
     if (shapes.isEmpty) {
+      if (hadGeometry) {
+        _renderLink?.notifyGeometryChanged(this);
+      }
       return null;
     }
 
@@ -356,6 +385,7 @@ class UnrenderedGeometryCache extends GeometryCache {
     // rapid layout changes (jelly animations, modal expansion). Return a
     // minimal 1×1 cache rather than handing the GPU an invalid texture request.
     if (width < 1 || height < 1) {
+      dispose();
       final recorder = PictureRecorder();
       Canvas(recorder);
       final fallback = recorder.endRecording();
@@ -370,6 +400,9 @@ class UnrenderedGeometryCache extends GeometryCache {
       );
     }
     final image = await matte.toImage(width, height);
+    // Like [render], this cache is consumed: release the recorded Picture
+    // now rather than leaving it to the finalizer.
+    dispose();
     return RenderedGeometryCache(
       matte: image,
       matteBounds: matteBounds,
@@ -471,12 +504,16 @@ extension on LiquidGlassSettings {
 
     // blend is intentionally excluded here — it is set directly on
     // RenderLiquidGlassBlendGroup and triggers a forced geometry rebuild via
-    // its own setter. If blend is ever pulled into LiquidGlassSettings, add it
-    // to this check at that point.
+    // its own setter. refractiveIndex is also excluded because
+    // liquid_glass_geometry_blended.frag encodes pure surface normals/height
+    // and never reads uOpticalProps.x (refractiveIndex is applied in the
+    // render shader only).
     return effectiveThickness != other.effectiveThickness ||
-        refractiveIndex != other.refractiveIndex ||
         // A rim outline or a frost switches the matte's edge (uNativeEdge).
-        (rimShade > 0 || frost > 0) != (other.rimShade > 0 || other.frost > 0);
+        (frost > 0) != (other.frost > 0) ||
+        (rimShade > 0) != (other.rimShade > 0) ||
+        (lensModel == GlassLensModel.paraxial && rimLight > 0) !=
+            (other.lensModel == GlassLensModel.paraxial && other.rimLight > 0);
   }
 }
 

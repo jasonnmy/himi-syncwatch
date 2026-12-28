@@ -73,8 +73,8 @@ void main() {
   });
 
   group('② MPV 硬解默认生效', () {
-    test('设置默认解码模式为 hw', () {
-      expect(settings, contains("this.decodeMode = 'hw',"));
+    test('设置默认解码模式为 hwplus', () {
+      expect(settings, contains("this.decodeMode = 'hwplus',"));
     });
 
     test('videoDecoders setter 平台无关识别硬解器', () {
@@ -108,7 +108,9 @@ void main() {
         stripComments(playerSettings),
         isNot(contains('Android/Windows 使用 MDK')),
       );
-      expect(playerSettings, contains('Android / Windows / 鸿蒙使用 MPV'));
+      // 694：文案改**当前平台**动态（TV：MDK / MPV；手机：MPV；iOS：Erika）。
+      expect(playerSettings, contains('当前平台（'));
+      expect(playerSettings, contains('supportedEngines('));
     });
 
     test('MPV 配置页不再写死 HarmonyOS / ohcodec', () {
@@ -118,7 +120,9 @@ void main() {
       );
       expect(body, isNot(contains("Text('HarmonyOS MPV')")));
       expect(body, isNot(contains('ohcodec 硬件解码')));
-      expect(body, contains("Text('MPV')"));
+      // 701 规格升级：内核信息行改统一 SettingsRow（title 参数），不再有
+      // 独立 `Text('MPV')`——断言适配为行标题字面量（意图不变：MPV 仍在）。
+      expect(body, contains("title: 'MPV'"));
     });
   });
 

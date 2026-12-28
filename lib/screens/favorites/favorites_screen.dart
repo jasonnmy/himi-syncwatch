@@ -1,23 +1,31 @@
 import 'package:flutter/material.dart';
+import 'package:himi_syncwatch/screens/shell/desktop_shell.dart';
 import 'package:himi_syncwatch/widgets/glass/glass_refresh_indicator.dart';
 import 'package:himi_syncwatch/widgets/skeleton.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
-import 'package:himi_syncwatch/models/media_item.dart';
+import 'package:himi_syncwatch/core/ui_tokens.dart';
 import 'package:himi_syncwatch/providers/favorites_provider.dart';
 import 'package:himi_syncwatch/providers/settings_provider.dart';
-import 'package:himi_syncwatch/services/poster_palette.dart';
+import 'package:himi_syncwatch/screens/search/global_search_screen.dart';
 import 'package:himi_syncwatch/widgets/favorite_episode_card.dart';
+import 'package:himi_syncwatch/widgets/favorites_search_bar.dart';
 import 'package:himi_syncwatch/widgets/glass/glass_config.dart';
 import 'package:himi_syncwatch/widgets/glass/glass_container.dart';
-import 'package:himi_syncwatch/widgets/glass/media_context_menu.dart';
+import 'package:himi_syncwatch/widgets/hover_scroll_row.dart';
 import 'package:himi_syncwatch/widgets/poster_card.dart';
+import 'package:himi_syncwatch/widgets/poster_hero.dart';
+import 'package:himi_syncwatch/core/himi_text.dart';
 
 /// 收藏页（壳层分支，导航栏 index 1）：电影 / 电视剧 / 集 三分区，
-/// 每区全部铺开，右上「查看所有」为可选入口；数据源为当前服务器
+/// 764：每区一行横滑（首页分类同款），右上「查看所有」进全量网格；数据源为当前服务器
 /// Emby 收藏（[favoriteItemsProvider]）。背景同主题色三段渐变。
 class FavoritesScreen extends ConsumerWidget {
   const FavoritesScreen({super.key});
+
+  /// 722：非 TV 顶栏总高（标题 48 + 搜索条带 44）单一真相源——
+  /// AppBar 与 body 顶部避让共用，根治内容钻进顶栏底下的重叠。
+  static const double topBarHeight = 92;
 
   static const double _posterWidth = 110;
   static const double _episodeWidth = 190;
@@ -25,55 +33,83 @@ class FavoritesScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final tvMode = ref.watch(settingsProvider.select((s) => s.tvMode));
-    final aggregateMode =
-        ref.watch(settingsProvider.select((s) => s.isTmdbHome));
-    final themeColorValue =
-        ref.watch(settingsProvider.select((s) => s.themeColor));
-    final accent = themeColorValue == null
-        ? null
-        : PosterPalette.darkenForPage(Color(themeColorValue));
-    final base = Theme.of(context).scaffoldBackgroundColor;
-    final async = aggregateMode
-        ? ref.watch(aggregateFavoriteItemsProvider)
-        : ref.watch(favoriteItemsProvider);
+    // 收藏页恒聚合（含 Emby + 飞牛），不再随首页数据源切换。
+    const aggregateMode = true;
+    final async = ref.watch(favoriteItemsProvider);
 
     return Scaffold(
       backgroundColor: Colors.transparent,
       extendBodyBehindAppBar: true,
       appBar: tvMode
+          // 721 拍板「TV 版不改」：TV 保持无顶栏。
           ? null
           : AppBar(
               backgroundColor: Colors.transparent,
               elevation: 0,
               automaticallyImplyLeading: false,
-              title: const Text('收藏'),
+              centerTitle: true,
+              toolbarHeight: 48,
+              title: Text(
+                '收藏',
+                style: TextStyle(
+                  fontSize: 20,
+                  fontWeight: FontWeight.bold,
+                  letterSpacing: 2,
+                  color: HimiText.primary(context),
+                ),
+              ),
+              // 721：票券形搜索条（左右半圆缺口，设计稿 v17 1:1）——
+              // 点「搜索」/回车跳收藏内结果页（全局搜索同款布局，只搜收藏）。
+              bottom: PreferredSize(
+                preferredSize: const Size.fromHeight(44),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 4),
+                  // 726：票券搜索条居中封顶 560——Windows 宽窗口下不再拉太长
+                  // （窄屏 < 560 时仍铺满）。
+                  child: Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 560),
+                      child: FavoritesSearchBar(
+                        accent: UiTokens.navAccent(ref.watch(
+                            settingsProvider.select((s) => s.themeColor))),
+                        onSearch: (q) => Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => GlobalSearchScreen(
+                              favoritesMode: true,
+                              initialQuery: q,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
               flexibleSpace: const GlassBackdrop(),
             ),
-      body: AnimatedContainer(
+      body: DesktopSafeBody(
+        child: AnimatedContainer(
         key: const Key('favoritesBackground'),
         duration: const Duration(milliseconds: 500),
         curve: Curves.easeOut,
         decoration: BoxDecoration(
-          gradient: PosterPalette.pageGradient(accent, base),
+          // 698 N44：非首页同款全屏海报氛围洗（main_shell PosterBackdrop 透出）。
+                  color: Colors.transparent,
         ),
         child: GlassRefreshIndicator(
-          onRefresh: () => aggregateMode
-              ? ref.refresh(aggregateFavoriteItemsProvider.future)
-              : ref.refresh(favoriteItemsProvider.future),
+          onRefresh: () => ref.refresh(favoriteItemsProvider.future),
           child: async.when(
             // 687：骨架屏
             loading: () =>
-                const SkeletonPosterGrid(columns: 3, rows: 3),
+                const SkeletonPosterGrid(rows: 3),
             error: (e, _) => _centered('收藏加载失败：$e'),
             data: (groups) => groups.isEmpty
-                ? _centered(aggregateMode
-                    ? '所有服务器都没有收藏'
-                    : '还没有收藏，去详情页点爱心收藏吧')
+                ? _centered('所有服务器都没有收藏')
                 : _buildSections(
                     context, ref, groups, tvMode, aggregateMode),
           ),
         ),
-      ),
+      )),
     );
   }
 
@@ -90,7 +126,7 @@ class FavoritesScreen extends ConsumerWidget {
                 child: Text(
                   text,
                   textAlign: TextAlign.center,
-                  style: const TextStyle(color: Colors.white70, fontSize: 15),
+                  style: TextStyle(color: HimiText.t62(context), fontSize: 15),
                 ),
               ),
             ),
@@ -104,7 +140,11 @@ class FavoritesScreen extends ConsumerWidget {
       FavoriteGroups groups, bool tvMode, bool aggregateMode) {
     return ListView(
       padding: EdgeInsets.only(
-        top: tvMode ? 12 : GlassConfig.topInsetOf(context),
+        // 722：避让高度与顶栏常量对齐（旧 topInsetOf 按单行 56 算 →
+        // 内容钻进 92 高顶栏底下，收藏/资源/声网三页重叠根因）。
+        top: tvMode
+            ? 12
+            : GlassConfig.topInsetFor(context, FavoritesScreen.topBarHeight),
         bottom: GlassConfig.bottomReserveOf(context),
       ),
       children: [
@@ -125,9 +165,6 @@ class FavoritesScreen extends ConsumerWidget {
             episodeStyle: false,
             aggregateMode: aggregateMode,
             onOpen: (entry) => _openEntry(context, entry, aggregateMode),
-            onItemLongPress: aggregateMode
-                ? null
-                : (item, rect) => showPosterCardMenu(context, ref, item, rect),
           ),
         if (groups.series.isNotEmpty)
           _FavoriteSection(
@@ -138,9 +175,6 @@ class FavoritesScreen extends ConsumerWidget {
             episodeStyle: false,
             aggregateMode: aggregateMode,
             onOpen: (entry) => _openEntry(context, entry, aggregateMode),
-            onItemLongPress: aggregateMode
-                ? null
-                : (item, rect) => showPosterCardMenu(context, ref, item, rect),
           ),
         if (groups.episodes.isNotEmpty)
           _FavoriteSection(
@@ -177,7 +211,7 @@ class FavoritesScreen extends ConsumerWidget {
   }
 }
 
-/// 单个分区：标题 + 「查看所有」+ 全部卡片（Wrap 铺开）。
+/// 单个分区：标题 + 「查看所有」+ 单行横滑卡片（764，HoverScrollRow）。
 class _FavoriteSection extends StatelessWidget {
   const _FavoriteSection({
     required this.title,
@@ -187,7 +221,6 @@ class _FavoriteSection extends StatelessWidget {
     required this.episodeStyle,
     required this.aggregateMode,
     required this.onOpen,
-    this.onItemLongPress,
   });
 
   final String title;
@@ -197,9 +230,6 @@ class _FavoriteSection extends StatelessWidget {
   final bool episodeStyle;
   final bool aggregateMode;
   final void Function(FavoriteEntry entry) onOpen;
-
-  /// 仅电影/剧集卡片支持长按（单集不加）。
-  final void Function(MediaItem item, Rect anchor)? onItemLongPress;
 
   @override
   Widget build(BuildContext context) {
@@ -226,36 +256,47 @@ class _FavoriteSection extends StatelessWidget {
             ],
           ),
         ),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: Wrap(
-            spacing: 12,
-            runSpacing: 16,
-            children: [
-              for (final entry in items)
-                SizedBox(
-                  width: cardWidth,
-                  child: episodeStyle
-                      ? FavoriteEpisodeCard(
-                          item: entry.item,
-                          width: cardWidth,
-                          onTap: () => onOpen(entry),
-                        )
-                      : PosterCard(
-                          // 687：Hero 共享元素（收藏 → 详情页）
-                          heroTag: 'poster_${entry.item.id}',
-                          item: entry.item,
-                          width: cardWidth,
-                          serverBadge:
-                              aggregateMode ? entry.server?.label : null,
-                          onTap: () => onOpen(entry),
-                          onLongPress: onItemLongPress == null
-                              ? null
-                              : (rect) => onItemLongPress!(entry.item, rect),
-                        ),
-                ),
-            ],
-          ),
+        // 764：每区**一行横滑**（与首页媒体分类同款 HoverScrollRow）——
+        // 全部条目进单行（桌面 hover 箭头 / 触屏拖动），「查看所有」才进
+        // 全量网格页（拍板：不再 Wrap 全铺多行）。
+        HoverScrollRow(
+          height: episodeStyle
+              ? FavoriteEpisodeCard.heightFor(cardWidth)
+              : PosterCard.heightFor(cardWidth),
+          arrowAnchorHeight: episodeStyle
+              ? FavoriteEpisodeCard.mediaHeightFor(cardWidth)
+              : PosterCard.mediaHeightFor(cardWidth),
+          itemCount: items.length,
+          itemBuilder: (context, index) {
+            final entry = items[index];
+            return SizedBox(
+              width: cardWidth + 8,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4),
+                child: episodeStyle
+                    ? FavoriteEpisodeCard(
+                        item: entry.item,
+                        width: cardWidth,
+                        // 721：跨服务器图片用来源服务器鉴权。
+                        accessToken: entry.server?.accessToken,
+                        userAgent: entry.server?.userAgent,
+                        onTap: () => onOpen(entry),
+                      )
+                    : PosterCard(
+                        // 687：Hero 共享元素（收藏 → 详情页）
+                        heroTag: posterHeroTag(entry.item.id),
+                        item: entry.item,
+                        width: cardWidth,
+                        serverBadge:
+                            aggregateMode ? entry.server?.label : null,
+                        // 721：跨服务器图片用来源服务器鉴权。
+                        accessToken: entry.server?.accessToken,
+                        userAgent: entry.server?.userAgent,
+                        onTap: () => onOpen(entry),
+                      ),
+              ),
+            );
+          },
         ),
       ],
     );

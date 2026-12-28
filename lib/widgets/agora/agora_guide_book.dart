@@ -2,10 +2,13 @@ import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
+import 'package:himi_syncwatch/core/himi_text.dart';
 import 'package:himi_syncwatch/widgets/agora/agora_book_cover.dart';
 import 'package:himi_syncwatch/widgets/agora/agora_book_page.dart';
 import 'package:himi_syncwatch/widgets/agora/agora_book_palette.dart';
 import 'package:himi_syncwatch/widgets/agora/agora_book_quill.dart';
+import 'package:himi_syncwatch/core/himi_colors.dart';
+import '../../core/ui_tokens.dart';
 
 export 'agora_book_page.dart' show AgoraGuideStep, agoraGuideSteps;
 
@@ -33,14 +36,21 @@ class AgoraGuideBook extends StatefulWidget {
     this.steps = agoraGuideSteps,
     this.extraPageBuilder,
     this.onImageTap,
-    this.themeColor,
+    this.tone,
     this.resetSignal,
+    this.onPagePosition,
   });
 
   final List<AgoraGuideStep> steps;
   final AgoraBookExtraPageBuilder? extraPageBuilder;
   final ValueChanged<String>? onImageTap;
-  final Color? themeColor;
+
+  /// 721：页位信号（**连续值** 0..页数-1，封面=0）——翻页动画/拖拽进行
+  /// 中逐帧上报，顶栏进度点据此连续滑动（「跟随翻页对应移动」）。
+  final ValueChanged<double>? onPagePosition;
+
+  /// 698 N48：书皮跟随背景色（海报色调源 heroToneProvider）。
+  final Color? tone;
 
   /// 687：外部重置信号——值变化时书本**回到合上封面**。
   ///
@@ -72,6 +82,8 @@ class _AgoraGuideBookState extends State<AgoraGuideBook>
   void initState() {
     super.initState();
     _flip = AnimationController(vsync: this);
+    // 721：翻页动画/拖拽逐帧驱动页位信号（顶栏进度点连续跟随）。
+    _flip.addListener(_notifyPosition);
     // 689：**首次构建直接把 begin 设成目标色**。
     //
     // `ColorTween(begin: null, end: X)` 会让 `TweenAnimationBuilder` 从
@@ -97,7 +109,7 @@ class _AgoraGuideBookState extends State<AgoraGuideBook>
     // 旧实现每次 build 都新建 `ColorTween`，`TweenAnimationBuilder` 会
     // 从当前值再跑一遍 320ms → 整本书每帧重建、`AgoraBookPalette.
     // fromAccent` 每帧重算（切标签卡顿的第二个来源）。
-    if (old.themeColor != widget.themeColor) {
+    if (old.tone != widget.tone) {
       _accentTween = ColorTween(begin: _accent, end: _accentTarget);
     }
   }
@@ -113,6 +125,21 @@ class _AgoraGuideBookState extends State<AgoraGuideBook>
       _dragTarget = null;
       _flip.value = 0;
     });
+    _notifyPosition();
+  }
+
+  /// 721：当前页位（连续值）——封面=0、页 i=i；翻页中在起止页间插值。
+  double get _pagePosition {
+    double norm(int i) => i.clamp(0, _pageCount - 1).toDouble();
+    final from = norm(_index);
+    final target = _target;
+    if (target == null) return from;
+    final progress = _forward ? _flip.value : 1 - _flip.value;
+    return from + (norm(target) - from) * progress;
+  }
+
+  void _notifyPosition() {
+    widget.onPagePosition?.call(_pagePosition);
   }
 
   /// 当前主题色（动画中间值，供下次 `ColorTween` 的起点）。
@@ -120,9 +147,8 @@ class _AgoraGuideBookState extends State<AgoraGuideBook>
       _accentTween.evaluate(AlwaysStoppedAnimation(1)) ??
       AgoraBookPalette.defaultAccent;
 
-  /// 目标主题色。
-  Color get _accentTarget =>
-      widget.themeColor ?? AgoraBookPalette.defaultAccent;
+  /// 目标色（698 N48：背景色调源）。
+  Color get _accentTarget => widget.tone ?? AgoraBookPalette.defaultAccent;
 
   /// 687：缓存的主题色 tween（避免每次 build 新建导致动画重跑）。
   late ColorTween _accentTween;
@@ -173,6 +199,8 @@ class _AgoraGuideBookState extends State<AgoraGuideBook>
       _target = null;
       _flip.value = 0;
     });
+    // 721：落定后再报一次（反翻落定时 _flip 值已到 0，listener 不触发）。
+    _notifyPosition();
   }
 
   void _handleDragStart(DragStartDetails details) {
@@ -183,6 +211,7 @@ class _AgoraGuideBookState extends State<AgoraGuideBook>
 
   void _handleDragUpdate(DragUpdateDetails details) {
     if (_busy && _dragTarget == null) return;
+    // 698 N69：左右滑动翻页（水平语义）——左滑 dx<0 前进、右滑回翻。
     _dragDx += details.delta.dx;
 
     if (_dragTarget == null) {
@@ -201,11 +230,12 @@ class _AgoraGuideBookState extends State<AgoraGuideBook>
       });
     }
 
-    final width = math.max(_bookWidth, 1);
+    // 归一用页宽。
+    final extent = math.max(_bookWidth, 1);
     if (_forward) {
-      _flip.value = (-_dragDx / width).clamp(0.0, 1.0);
+      _flip.value = (-_dragDx / extent).clamp(0.0, 1.0);
     } else {
-      _flip.value = 1 - (_dragDx / width).clamp(0.0, 1.0);
+      _flip.value = 1 - (_dragDx / extent).clamp(0.0, 1.0);
     }
   }
 
@@ -235,7 +265,8 @@ class _AgoraGuideBookState extends State<AgoraGuideBook>
       duration: const Duration(milliseconds: 320),
       curve: Curves.easeOutCubic,
       builder: (context, accent, _) {
-        final palette = AgoraBookPalette.fromAccent(accent);
+        // 698 N48：书皮跟随背景色（暗基调 + 背景色相派生 + 金点缀）。
+        final palette = AgoraBookPalette.fromTone(widget.tone);
         // 687：整本书独立成层——翻页/重置时不牵连同级兄弟节点重绘。
         return RepaintBoundary(
           child: Column(
@@ -243,6 +274,7 @@ class _AgoraGuideBookState extends State<AgoraGuideBook>
             mainAxisSize: MainAxisSize.min,
             children: [
               AspectRatio(
+                // 698 N69：回归竖长书形态。
                 aspectRatio: 0.72,
                 child: LayoutBuilder(
                   builder: (context, constraints) {
@@ -250,6 +282,7 @@ class _AgoraGuideBookState extends State<AgoraGuideBook>
                     return GestureDetector(
                       key: const ValueKey('agoraBookViewport'),
                       behavior: HitTestBehavior.opaque,
+                      // 698 N69：回归左右滑动翻页。
                       onHorizontalDragStart: _handleDragStart,
                       onHorizontalDragUpdate: _handleDragUpdate,
                       onHorizontalDragEnd: _handleDragEnd,
@@ -262,7 +295,8 @@ class _AgoraGuideBookState extends State<AgoraGuideBook>
                   },
                 ),
               ),
-              const SizedBox(height: 6),
+              // 724：书→控制行间距收紧 6→4（配合书↔笔间距一起压缩）。
+              const SizedBox(height: 4),
               _BookControls(
                 cover: _index == -1,
                 page: _index,
@@ -273,7 +307,8 @@ class _AgoraGuideBookState extends State<AgoraGuideBook>
                 onSelect: _goToStep,
               ),
               if (widget.extraPageBuilder != null) ...[
-                const SizedBox(height: 10),
+                // 724：控制行→羽毛笔间距大幅收紧 26→8（拍板：缩书笔上下间距）。
+                const SizedBox(height: 8),
                 SizedBox(
                   width: math.min(_bookWidth * 0.74, 300),
                   child: AspectRatio(
@@ -465,6 +500,7 @@ class _TurnedSurface extends StatelessWidget {
           child: Opacity(
             opacity: fade,
             child: Transform(
+              // 698 N69：回归书外翻（左缘轴 rotateY）。
               alignment: Alignment.centerLeft,
               transform: agoraPageTurnTransform(p),
               child: content,
@@ -636,7 +672,7 @@ class _BookControls extends StatelessWidget {
         child: Center(
           child: Text(
             '共 $total 步 · 左右滑动阅读',
-            style: const TextStyle(color: Colors.white60, fontSize: 11),
+            style: TextStyle(color: HimiText.t62(context), fontSize: 11),
           ),
         ),
       );
@@ -651,8 +687,8 @@ class _BookControls extends StatelessWidget {
             tooltip: '上一页',
             onPressed: !busy ? onPrevious : null,
             iconSize: 18,
-            color: Colors.white70,
-            disabledColor: Colors.white24,
+            color: HimiText.secondary(context),
+            disabledColor: HimiText.t24(context),
             icon: const Icon(Icons.chevron_left),
           ),
           Expanded(
@@ -669,18 +705,20 @@ class _BookControls extends StatelessWidget {
                       margin: const EdgeInsets.symmetric(horizontal: 3),
                       decoration: BoxDecoration(
                         color: i == page
-                            ? const Color(0xFFD8B26B)
-                            : Colors.white38,
-                        borderRadius: BorderRadius.circular(99),
+                            ? (HimiColors.of(context).isDark
+                                ? const Color(0xFFD8B26B)
+                                : const Color(0xFF8A5A12))
+                            : HimiText.t38(context),
+                        borderRadius: BorderRadius.circular(UiTokens.radiusPill),
                       ),
                     ),
                   ),
                 const SizedBox(width: 10),
-                const Flexible(
+                Flexible(
                   child: Text(
                     '左右滑动翻页',
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(color: Colors.white54, fontSize: 10.5),
+                    style: TextStyle(color: HimiText.t54(context), fontSize: 11),
                   ),
                 ),
               ],
@@ -691,8 +729,8 @@ class _BookControls extends StatelessWidget {
             tooltip: '下一页',
             onPressed: !busy && page < total - 1 ? onNext : null,
             iconSize: 18,
-            color: Colors.white70,
-            disabledColor: Colors.white24,
+            color: HimiText.secondary(context),
+            disabledColor: HimiText.t24(context),
             icon: const Icon(Icons.chevron_right),
           ),
         ],

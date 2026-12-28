@@ -1121,6 +1121,16 @@ export default class HimiMpvOhosPlugin implements FlutterPlugin, MethodCallHandl
     lib.setOptionString('hwdec-codecs',
       'h264,hevc,mpeg2video,mpeg4,h263,vvc,av1,vp9,vp8');
     lib.setOptionString('hwdec-software-fallback', 'yes');
+    // 699：默认 User-Agent（中转网关 UA 白名单拦截 Lavf 默认）。
+    // 与主工程 kEmbyUserAgent 同值（test/services/emby_user_agent_test 固化）。
+    lib.setOptionString('user-agent', 'HIMI/1.0 (mpv)');
+    // 699：EL dependent 轨显形（DV P7 FEL 判定/开关下发要扫它）。
+    lib.setOptionString('show-dependent-tracks', 'yes');
+    // 699：HTTP(S) 流掉线自动重连（不再直接暴露成 EOF → 画面定格）。
+    // 不开 reconnect_at_eof（真 EOF 会无限重连）；服务器侧彻底断流
+    // 由 Dart 侧 EofRecoveryPolicy 兜底整流重载。
+    lib.setOptionString('stream-lavf-o',
+      'reconnect=1,reconnect_streamed=1,reconnect_delay_max=5');
 
     // ── HDR/SDR 色彩（v1.2.95 重构）────────────────────────
     // 用户原始基线：SDR 色彩亮度本来就正确，只有 HDR 暗。
@@ -1137,8 +1147,8 @@ export default class HimiMpvOhosPlugin implements FlutterPlugin, MethodCallHandl
     lib.setOptionString('sigmoid-upscaling', 'no');
     lib.setOptionString('dither-depth', 'no');
     lib.setOptionString('deinterlace', 'no');
-    lib.setOptionString('demuxer-max-bytes', '1024MiB');
-    lib.setOptionString('demuxer-max-back-bytes', '512MiB');
+    lib.setOptionString('demuxer-max-bytes', '200MiB');
+    lib.setOptionString('demuxer-max-back-bytes', '100MiB');
     lib.setOptionString('network-timeout', '30');
     // 缓冲行为组（v1.2.85，移植 ydbox PlayerPage 实测参数）：
     // - cache=yes + readahead 10s：提前读流，起播后很快进入稳态；
@@ -1207,8 +1217,8 @@ export default class HimiMpvOhosPlugin implements FlutterPlugin, MethodCallHandl
       if (mode === 'standard') {
         lib.setOptionString('interpolation', 'yes');
         lib.setOptionString('video-sync', 'display-resample');
-        lib.setOptionString('demuxer-max-bytes', '1024MiB');
-        lib.setOptionString('demuxer-max-back-bytes', '512MiB');
+        lib.setOptionString('demuxer-max-bytes', '200MiB');
+        lib.setOptionString('demuxer-max-back-bytes', '100MiB');
         lib.setOptionString('framedrop', 'vo');
       } else if (mode === 'extreme') {
         lib.setOptionString('interpolation', 'no');
@@ -1220,8 +1230,8 @@ export default class HimiMpvOhosPlugin implements FlutterPlugin, MethodCallHandl
         // performance（默认）
         lib.setOptionString('interpolation', 'no');
         lib.setOptionString('video-sync', 'audio');
-        lib.setOptionString('demuxer-max-bytes', '256MiB');
-        lib.setOptionString('demuxer-max-back-bytes', '128MiB');
+        lib.setOptionString('demuxer-max-bytes', '200MiB');
+        lib.setOptionString('demuxer-max-back-bytes', '100MiB');
         lib.setOptionString('framedrop', 'vo');
       }
       session.hwdecMode = mode;

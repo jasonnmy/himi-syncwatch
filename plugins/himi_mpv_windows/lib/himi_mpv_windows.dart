@@ -35,8 +35,17 @@ Map<String, String> buildWindowsMpvOptions({
       'gpu-hwdec-interop': 'auto',
       'hwdec': 'auto-copy',
       'hwdec-software-fallback': 'yes',
+      // 699：默认 User-Agent（中转网关 UA 白名单拦截 Lavf 默认）。
+      // 与主工程 kEmbyUserAgent 同值（test/services/emby_user_agent_test 固化）。
+      'user-agent': 'HIMI/1.0 (mpv)',
+      // 699：EL dependent 轨显形（DV P7 FEL 判定/开关下发要扫它）。
+      'show-dependent-tracks': 'yes',
       'cache': 'yes',
       'cache-on-disk': 'no',
+      // 699：HTTP(S) 流掉线自动重连（不再直接暴露成 EOF → 画面定格）。
+      // 不开 reconnect_at_eof（真 EOF 会无限重连）；服务器侧彻底断流
+      // 由 Dart 侧 EofRecoveryPolicy 兜底整流重载。
+      'stream-lavf-o': 'reconnect=1,reconnect_streamed=1,reconnect_delay_max=5',
       'msg-level':
           'all=warn,vo/gpu-next=v,vo/gpu-next/d3d11=debug,gpu=debug,vd=debug,ao=debug,ao/wasapi=debug,af=debug,cplayer=debug',
       'demuxer-max-bytes': '${256 * 1024 * 1024}',
@@ -71,8 +80,17 @@ Map<String, String> buildWindowsMpvTextureOptions({
       'aid': 'auto',
       'hwdec': 'auto-copy',
       'hwdec-software-fallback': 'yes',
+      // 699：默认 User-Agent（中转网关 UA 白名单拦截 Lavf 默认）。
+      // 与主工程 kEmbyUserAgent 同值（test/services/emby_user_agent_test 固化）。
+      'user-agent': 'HIMI/1.0 (mpv)',
+      // 699：EL dependent 轨显形（DV P7 FEL 判定/开关下发要扫它）。
+      'show-dependent-tracks': 'yes',
       'cache': 'yes',
       'cache-on-disk': 'no',
+      // 699：HTTP(S) 流掉线自动重连（不再直接暴露成 EOF → 画面定格）。
+      // 不开 reconnect_at_eof（真 EOF 会无限重连）；服务器侧彻底断流
+      // 由 Dart 侧 EofRecoveryPolicy 兜底整流重载。
+      'stream-lavf-o': 'reconnect=1,reconnect_streamed=1,reconnect_delay_max=5',
       'msg-level':
           'all=warn,vo=debug,gpu=debug,vd=debug,ao=debug,ao/wasapi=debug,af=debug,cplayer=debug',
       'demuxer-max-bytes': '${256 * 1024 * 1024}',

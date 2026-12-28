@@ -1,3 +1,4 @@
+import 'package:himi_syncwatch/models/emby_server_config.dart';
 import 'dart:typed_data';
 
 import 'package:himi_syncwatch/models/agora_config_model.dart';
@@ -8,6 +9,7 @@ import 'package:himi_syncwatch/models/library_counts.dart';
 import 'package:himi_syncwatch/models/media_counts.dart';
 import 'package:himi_syncwatch/models/media_item.dart';
 import 'package:himi_syncwatch/models/tv_device.dart';
+import 'package:himi_syncwatch/services/hero_ratings_service.dart';
 import 'package:himi_syncwatch/providers/agora_provider.dart';
 import 'package:himi_syncwatch/providers/settings_provider.dart';
 import 'package:himi_syncwatch/providers/tv_sync_provider.dart';
@@ -16,6 +18,18 @@ import 'package:himi_syncwatch/services/emby_service.dart';
 import 'package:himi_syncwatch/services/player/player_adapter.dart';
 
 /// 不触碰平台通道的设置通知器（覆写落盘）。
+/// 测试用评分服务（698）：假 HTTP（不打真网）+ 零队列间隔（`Future.delayed`
+/// 会在 teardown 触发「Timer still pending」，生产 150ms 间隔不进测试）。
+/// 需要验证徽章行为的用例请自建注入式 service（见 hero_ratings_service_test）。
+HeroRatingsService fakeHeroRatingsService() => HeroRatingsService(
+      httpGet: (url, {headers = const {}}) async => '{}',
+      // 698 N14：豆瓣 API 层直接判失败（回落爬页 → httpGet stub 空响应），
+      // 防默认 Dio POST 在 FakeAsync 下产生挂起 Timer。
+      httpPost: (url, {headers = const {}, required form}) async {
+        throw StateError('api down');
+      },
+    );
+
 class FakeSettingsNotifier extends SettingsNotifier {
   FakeSettingsNotifier([AppSettings initial = const AppSettings()]) {
     state = initial;
@@ -118,6 +132,11 @@ class FakeEmbyAuthService extends EmbyAuthService {
     String? activeRouteUrl,
     bool autoFailover = true,
     bool strmDirectPlay = false,
+    bool multiConnEnabled = false,
+    int multiConnBlockMb = 256,
+    String? userAgent,
+    String serverType = ServerTypes.emby,
+    String? password,
   }) async {
     lastSavedSessionRoutes = routes;
     lastSavedActiveRouteUrl = activeRouteUrl;
@@ -125,6 +144,8 @@ class FakeEmbyAuthService extends EmbyAuthService {
     // 697：备份还原测试需要断言「实际写入的会话内容」。
     savedSessions.add(<String, dynamic>{
       'id': id,
+      'serverType': serverType,
+      if (password != null && password.isNotEmpty) 'password': password,
       'serverId': serverId,
       'serverUrl': serverUrl,
       'serverName': serverName,
@@ -151,8 +172,13 @@ class FakeEmbyAuthService extends EmbyAuthService {
   String? lastSavedActiveRouteUrl;
   bool? lastSavedStrmDirectPlay;
 
+  /// 710：deleteSession 删除记录（按类型替换断言）。
+  final List<String> deletedSessionIds = [];
+
   @override
-  Future<void> deleteSession(String serverId) async {}
+  Future<void> deleteSession(String serverId) async {
+    deletedSessionIds.add(serverId);
+  }
 
   /// 最近一次 updateSessionRoutes 参数（多线路落盘断言）。
   List<Map<String, dynamic>>? lastSessionRoutes;
@@ -167,6 +193,8 @@ class FakeEmbyAuthService extends EmbyAuthService {
     String? activeRouteUrl,
     required bool autoFailover,
     bool? strmDirectPlay,
+    bool? multiConnEnabled,
+    int? multiConnBlockMb,
   }) async {
     updateSessionRoutesCalls++;
     lastSessionRoutes = routes;
@@ -247,6 +275,9 @@ class FakeEmbyService extends EmbyService {
   String? lastGetItemsGenres;
   String? lastGetItemsYears;
   String? lastGetItemsOfficialRatings;
+
+  /// 最近一次 getItems 收到的飞牛 tags 筛选（八维单选下传断言用）。
+  Map<String, Object?>? lastGetItemsFilterTags;
 
   /// 最近一次 getFavoriteItems 收到的参数（收藏页筛选/排序下传断言用）。
   String? lastFavoriteIncludeItemTypes;
@@ -354,8 +385,30 @@ class FakeEmbyService extends EmbyService {
   @override
   Future<List<MediaItem>> searchItems(String query) async => searchResults;
 
+  /// 818：详情加载延迟（模拟慢网下页面已 pop 时返回）——用于验证
+  /// `_loadDetails` 的 mounted 守卫（否则 setState 于已销毁 State 抛
+  /// `Null check operator used on a null value`）。
+  Duration itemDetailsDelay = Duration.zero;
+
   @override
-  Future<MediaItem?> getItemDetails(String id) async => item;
+  Future<MediaItem?> getItemDetails(String id, {bool light = false}) async {
+    if (itemDetailsDelay > Duration.zero) {
+      await Future<void>.delayed(itemDetailsDelay);
+    }
+    return item;
+  }
+
+  /// getItemSources 返回结果（剧集多版本 UI 测试用；默认空 = 无版本）。
+  List<MediaSource> itemSources = const [];
+
+  /// 最近一次 getItemSources 的条目 id。
+  String? lastItemSourcesId;
+
+  @override
+  Future<List<MediaSource>> getItemSources(String id) async {
+    lastItemSourcesId = id;
+    return itemSources;
+  }
 
   /// 播放会话信息：测试环境不触网（真实实现会 POST 到服务器）。
   @override
@@ -398,6 +451,7 @@ class FakeEmbyService extends EmbyService {
     String? genres,
     String? years,
     String? officialRatings,
+    Map<String, Object?>? filterTags,
   }) async {
     lastGetItemsFields = fields;
     lastGetItemsSortBy = sortBy;
@@ -406,6 +460,7 @@ class FakeEmbyService extends EmbyService {
     lastGetItemsGenres = genres;
     lastGetItemsYears = years;
     lastGetItemsOfficialRatings = officialRatings;
+    lastGetItemsFilterTags = filterTags;
     return (parentId != null && itemsByParent.containsKey(parentId))
         ? itemsByParent[parentId]!
         : items;
@@ -462,7 +517,8 @@ class FakeEmbyService extends EmbyService {
   String? lastAuthPassword;
 
   @override
-  Future<Map<String, dynamic>> pingServer(String serverUrl) async {
+  Future<Map<String, dynamic>> pingServer(String serverUrl,
+      {String? userAgent}) async {
     final latency = pingLatencyMs;
     if (latency != null) {
       await Future.delayed(Duration(milliseconds: latency));
@@ -478,6 +534,7 @@ class FakeEmbyService extends EmbyService {
     required String username,
     required String password,
     required String deviceId,
+    String? userAgent,
   }) async {
     lastAuthUsername = username;
     lastAuthPassword = password;

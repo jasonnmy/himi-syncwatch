@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:himi_syncwatch/core/himi_text.dart';
 import 'package:himi_syncwatch/providers/device_profile_provider.dart';
 import 'package:himi_syncwatch/providers/settings_provider.dart';
 import 'package:himi_syncwatch/screens/player/player_screen.dart';
@@ -28,14 +29,14 @@ class DeviceCapabilityCard extends ConsumerWidget {
     return Padding(
       key: const ValueKey('deviceCapabilityCard'),
       padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
-      child: GlassContainer(
+      child: GlassContainer(solidSurface: true,
         padding: const EdgeInsets.fromLTRB(16, 14, 16, 8),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(
               children: [
-                const Icon(Icons.memory, size: 18, color: Colors.white70),
+                Icon(Icons.memory, size: 18, color: HimiText.secondary(context)),
                 const SizedBox(width: 8),
                 const Text(
                   '设备能力评估',
@@ -44,16 +45,16 @@ class DeviceCapabilityCard extends ConsumerWidget {
                 const Spacer(),
                 Text(
                   profile.probed ? '已评估' : '未评估',
-                  style: const TextStyle(fontSize: 12, color: Colors.white54),
+                  style: TextStyle(fontSize: 12, color: HimiText.t54(context)),
                 ),
               ],
             ),
             const SizedBox(height: 8),
             if (!profile.probed)
-              const Text(
+              Text(
                 '未执行原生评估（非 Android 或通道不可用）——'
                 '路由按历史默认行为执行。',
-                style: TextStyle(fontSize: 12, color: Colors.white60),
+                style: TextStyle(fontSize: 12, color: HimiText.t62(context)),
               )
             else ...[
               _CapRow(
@@ -194,13 +195,13 @@ class _CapRow extends StatelessWidget {
             width: 76,
             child: Text(
               label,
-              style: const TextStyle(fontSize: 12, color: Colors.white54),
+              style: TextStyle(fontSize: 12, color: HimiText.t54(context)),
             ),
           ),
           Expanded(
             child: Text(
               value,
-              style: const TextStyle(fontSize: 12, color: Colors.white70),
+              style: TextStyle(fontSize: 12, color: HimiText.secondary(context)),
             ),
           ),
         ],

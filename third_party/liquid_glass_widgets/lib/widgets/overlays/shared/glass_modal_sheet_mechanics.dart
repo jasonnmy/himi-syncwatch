@@ -9,6 +9,10 @@ part of '../glass_modal_sheet.dart';
 /// same line so the two can never disagree about who owns a drag.
 const double _kTopDetentThreshold = 0.95;
 
+/// Height of the touch zone along the sheet's top edge that drags the sheet
+/// and holds its drag handle.
+const double _kHandleZoneHeight = 44.0;
+
 /// The discrete snap positions a [GlassModalSheet] can occupy.
 enum GlassSheetState {
   /// Sheet is fully offscreen — invisible and not interactable.
@@ -33,10 +37,13 @@ enum GlassSheetState {
 ///     Sign in with Apple). Maps to [GlassSheetState.half] internally.
 ///   • [large]  — the screen-height, opaque stop (Maps / Music). Maps to
 ///     [GlassSheetState.full].
+///   • [fitted] — a stop at the height of the sheet's content. Maps to
+///     [GlassSheetState.half].
 ///
 /// A sheet declares any non-empty subset: `{medium}` is half-only glass,
 /// `{large}` is full-only opaque, `{medium, large}` is the default two-stop
-/// sheet, and adding [small] puts a peek floor underneath.
+/// sheet, and adding [small] puts a peek floor underneath. [fitted] must be
+/// the only detent, in [GlassSheetMode.dismissible].
 ///
 /// [small] is the maps-style resting floor — the state a persistent sheet
 /// returns to instead of dismissing. Its styling lives in the top-level
@@ -55,7 +62,16 @@ enum GlassSheetDetent {
 
   /// The full-screen detent — covers the screen and uses a solid fill, maps to [GlassSheetState.full].
   large,
+
+  /// The content-height detent — a sheet as tall as its content, maps to [GlassSheetState.half].
+  ///
+  /// The sheet is never taller than [GlassModalSheet.fullSize]. Must be the
+  /// only detent, in [GlassSheetMode.dismissible].
+  fitted,
 }
+
+const _fittedDetentMessage = 'GlassSheetDetent.fitted must be the only '
+    'detent, in GlassSheetMode.dismissible.';
 
 /// Controls whether the sheet can be swiped to dismiss or must stay docked.
 enum GlassSheetMode {
@@ -67,6 +83,113 @@ enum GlassSheetMode {
   /// peek is the minimum state, cannot be hidden.
   /// Swiping down from half returns to peek, not hidden.
   persistent,
+}
+
+/// Where a sheet sits across a screen with room on either side of it.
+///
+/// Mirrors SwiftUI's `presentationPlacement(_:)`. Only iPhone Duo's inner
+/// display has that room today: in its vertical bar strip layout
+/// ([GlassVerticalBar]) a sheet in a regular width is a card as wide as the
+/// display's shorter side less its margins — 653pt on the inner display in
+/// landscape — and this decides where the card sits. Everywhere else a sheet
+/// spans the width, the outer display in landscape included, and this is not
+/// read.
+enum GlassSheetPlacement {
+  /// The system decides: the card is centred, as natively.
+  automatic,
+
+  /// The card is centred on the screen.
+  center,
+
+  /// The card sits against the leading edge.
+  leading,
+
+  /// The card sits against the trailing edge.
+  ///
+  /// Where the strip is on that side the card covers it, and the sheet's own
+  /// bar moves into the strip — the one placement on the inner display whose
+  /// toolbar goes vertical, as natively.
+  trailing,
+}
+
+/// The sheet's insets from the left and right edges of the screen in iPhone
+/// Duo's vertical bar strip layout.
+///
+/// Natively a sheet there keeps [margin] from each side, 8pt. In a
+/// [regularWidth] it is no wider than the display's shorter side less those
+/// margins, and [placement] positions it across whatever width is left; in a
+/// compact one it spans the width.
+EdgeInsets _stripSheetInsets({
+  required Size screenSize,
+  required bool regularWidth,
+  required double margin,
+  required GlassSheetPlacement placement,
+  required TextDirection textDirection,
+}) {
+  final spare = regularWidth
+      ? math.max(0.0, screenSize.width - screenSize.shortestSide)
+      : 0.0;
+  final leadingShare = switch (placement) {
+    GlassSheetPlacement.automatic || GlassSheetPlacement.center => 0.5,
+    GlassSheetPlacement.leading => 0.0,
+    GlassSheetPlacement.trailing => 1.0,
+  };
+  final left = spare *
+      (textDirection == TextDirection.ltr ? leadingShare : 1.0 - leadingShare);
+  return EdgeInsets.only(left: margin + left, right: margin + spare - left);
+}
+
+/// Distance from the top of the screen to a sheet's top edge at its large
+/// detent in iPhone Duo's vertical bar strip layout.
+///
+/// The status bar is in the strip there, so natively the sheet rises to 8pt
+/// from the top rather than stopping below the status bar.
+const double _kStripSheetTop = 8.0;
+
+/// Distance from a sheet's top and leading edges to the title row of its own
+/// bar in iPhone Duo's vertical bar strip layout, as natively.
+const double _kStripSheetRowInset = 16.0;
+
+/// The strip a sheet's own bar lays out in, or null where its bar stays
+/// horizontal.
+///
+/// Natively a sheet takes the strip's place when it covers the strip: on the
+/// outer display always, and on the inner display at
+/// [GlassSheetPlacement.trailing]. Its bar then stacks down the sheet's own
+/// strip, which lies over the screen's, and keeps its title in a row at the
+/// sheet's top-leading corner. The first control stays clear of the status
+/// cluster at the top of the screen's strip, and otherwise starts level with
+/// the title row — at a medium detent, say. A centred or leading card keeps a
+/// horizontal bar.
+///
+/// [frame] is the sheet at rest, in screen coordinates.
+GlassVerticalBarData? _sheetVerticalBar({
+  required GlassVerticalBarData? bar,
+  required Rect frame,
+  required Size screenSize,
+  required TextDirection textDirection,
+}) {
+  if (bar == null) return null;
+  final stripOnRight = (bar.edge == GlassVerticalBarEdge.trailing) ==
+      (textDirection == TextDirection.ltr);
+  // The sheet's edge on the strip's side, as a distance from the strip's
+  // inner edge.
+  final reach = stripOnRight
+      ? frame.right - (screenSize.width - bar.width)
+      : bar.width - frame.left;
+  if (reach <
+      GlassVerticalBarMetrics.inset + GlassVerticalBarMetrics.controlExtent) {
+    return null;
+  }
+  return GlassVerticalBarData(
+    edge: bar.edge,
+    width: reach,
+    top: math.max(bar.top - frame.top, _kStripSheetRowInset),
+    bottom: bar.bottom,
+    collapsesTabBar: bar.collapsesTabBar,
+    rowTop: _kStripSheetRowInset,
+    titleInset: _kStripSheetRowInset,
+  );
 }
 
 /// Controls how the sheet transitions from its glass look to a solid color
@@ -173,6 +296,17 @@ class SheetGeometry {
   /// Whether the sheet can be dragged below its lowest detent to dismiss.
   final bool dismissible;
 
+  /// Whether the sheet's one stop fits [contentHeight]. See
+  /// [GlassSheetDetent.fitted].
+  final bool fitsContent;
+
+  /// The height in logical pixels that the sheet's one stop fits
+  /// when [fitsContent] is true, or null while it is not yet known.
+  ///
+  /// The detent never rises above [fittedLimitPosition]; it rests there while
+  /// this is null.
+  final double? contentHeight;
+
   /// Creates a sheet geometry configuration.
   const SheetGeometry({
     required this.mode,
@@ -183,6 +317,8 @@ class SheetGeometry {
     this.enableHalf = true,
     this.enableFull = true,
     this.dismissible = true,
+    this.fitsContent = false,
+    this.contentHeight,
   });
 
   /// Resolve whether the peek floor is active, from the public API's detents
@@ -198,6 +334,60 @@ class SheetGeometry {
   }) =>
       detents.contains(GlassSheetDetent.small) ||
       mode == GlassSheetMode.persistent;
+
+  /// Resolve whether the half stop is active, from the public API's detents.
+  ///
+  /// Both [GlassSheetDetent.medium] and [GlassSheetDetent.fitted] rest at
+  /// [GlassSheetState.half].
+  static bool resolveHalf({required Set<GlassSheetDetent> detents}) =>
+      detents.contains(GlassSheetDetent.medium) ||
+      detents.contains(GlassSheetDetent.fitted);
+
+  /// Resolve whether the full stop is active, from the public API's detents.
+  static bool resolveFull({required Set<GlassSheetDetent> detents}) =>
+      detents.contains(GlassSheetDetent.large);
+
+  /// Resolve whether the sheet fits its content, from the public API's
+  /// detents and mode.
+  ///
+  /// True only when [GlassSheetDetent.fitted] is the only detent and [mode]
+  /// is [GlassSheetMode.dismissible]. Any other set that holds
+  /// [GlassSheetDetent.fitted] is a mistake that the widget asserts against
+  /// in debug. In release, [resolveHalf] treats that detent as
+  /// [GlassSheetDetent.medium].
+  static bool resolveFitsContent({
+    required Set<GlassSheetDetent> detents,
+    required GlassSheetMode mode,
+  }) =>
+      mode == GlassSheetMode.dismissible &&
+      detents.length == 1 &&
+      detents.contains(GlassSheetDetent.fitted);
+
+  /// Resolve the state a sheet opens at, from the [requested] initial state
+  /// and the public API's detents and mode.
+  ///
+  /// A sheet that fits its content opens at [GlassSheetState.half] for any
+  /// [requested] state except [GlassSheetState.hidden]. Otherwise a
+  /// [requested] stop that [detents] does not offer falls back to the other
+  /// one; without this the sheet would have no matching rest position.
+  static GlassSheetState resolveInitialState(
+    GlassSheetState requested, {
+    required Set<GlassSheetDetent> detents,
+    required GlassSheetMode mode,
+  }) {
+    if (resolveFitsContent(detents: detents, mode: mode)) {
+      return requested == GlassSheetState.hidden
+          ? GlassSheetState.hidden
+          : GlassSheetState.half;
+    }
+    if (requested == GlassSheetState.half && !resolveHalf(detents: detents)) {
+      return GlassSheetState.full;
+    }
+    if (requested == GlassSheetState.full && !resolveFull(detents: detents)) {
+      return GlassSheetState.half;
+    }
+    return requested;
+  }
 
   /// The rest states this sheet can occupy, ordered low → high. This is the
   /// single source of truth for the state machine — snapping, min/max bounds,
@@ -244,7 +434,7 @@ class SheetGeometry {
         double pos = peekSize ?? 5.0;
         return pos > 1.0 ? pos / screenHeight : pos;
       case GlassSheetState.half:
-        double pos = halfSize ?? 0.45;
+        double pos = halfSize ?? 0.525;
         return pos > 1.0 ? pos / screenHeight : pos;
       case GlassSheetState.full:
         double? target = fullSize;
@@ -260,6 +450,16 @@ class SheetGeometry {
   /// Like [positionFor] but applies cascade constraints so snap positions are
   /// always ordered: `hidden ≤ peek ≤ half ≤ full`.
   double positionForState(GlassSheetState state, double screenHeight) {
+    if (fitsContent) {
+      if (state == GlassSheetState.hidden || state == GlassSheetState.peek) {
+        return 0;
+      }
+      final limit = fittedLimitPosition(screenHeight);
+      final height = contentHeight;
+      return height == null || screenHeight <= 0
+          ? limit
+          : (height / screenHeight).clamp(0.0, limit);
+    }
     final hiddenPos = positionFor(GlassSheetState.hidden, screenHeight,
         mode: mode, halfSize: halfSize, fullSize: fullSize, peekSize: peekSize);
     final peekPos = positionFor(GlassSheetState.peek, screenHeight,
@@ -285,6 +485,13 @@ class SheetGeometry {
         return safeFull;
     }
   }
+
+  /// Upper bound for a content-fitted sheet: the position of the full stop,
+  /// from [fullSize], although that stop is not active.
+  double fittedLimitPosition(double screenHeight) => screenHeight <= 0
+      ? 0
+      : positionFor(GlassSheetState.full, screenHeight, fullSize: fullSize)
+          .clamp(0.0, 1.0);
 
   /// The lowest detent in the active configuration.
   GlassSheetState get minState => orderedStates.first;
@@ -368,17 +575,21 @@ class SheetGeometry {
   }
 
   /// Applies rubber-band resistance when dragging beyond bounds.
+  ///
+  /// [minDetentResistance] replaces [resistance] below the smallest detent;
+  /// `0` stops the drag there. `null` keeps [resistance] on both sides.
   double applyResistance(
     double rawPosition,
     double screenHeight, {
     required double resistance,
+    double? minDetentResistance,
   }) {
     final minPos = positionForState(minState, screenHeight);
     final maxPos = positionForState(maxState, screenHeight);
 
     if (rawPosition < minPos) {
       final overflow = minPos - rawPosition;
-      return minPos - overflow * resistance;
+      return minPos - overflow * (minDetentResistance ?? resistance);
     }
     if (rawPosition > maxPos) {
       final overflow = rawPosition - maxPos;
@@ -429,6 +640,15 @@ class GlassModalSheetController {
   GlassSheetState get currentState =>
       _state?._currentState ?? GlassSheetState.hidden;
 
+  /// The last non-[GlassSheetState.hidden] detent the sheet occupied, or null
+  /// while no sheet is attached.
+  ///
+  /// Preserves the sheet's resting detent across a synchronous dismissal via
+  /// `snapToState(GlassSheetState.hidden)` (such as a barrier tap or close
+  /// button), which updates [currentState] to `hidden` before popping the
+  /// route.
+  GlassSheetState? get _lastVisibleState => _state?._lastVisibleState;
+
   /// Raw sheet position as a screen-height fraction (0.0–1.0).
   ///
   /// Reading during an animation gives the instantaneous value. Setting this
@@ -455,6 +675,36 @@ class GlassModalSheetController {
   /// sheet is, not where it was a frame ago); the null case distinguishes
   /// "not mounted yet" from a sheet genuinely sitting at 0.0.
   double? get _livePosition => _state?._animationController.value;
+
+  SheetGeometry? get _fittedGeometry {
+    final geometry = _state?._geometry;
+    return geometry != null && geometry.fitsContent ? geometry : null;
+  }
+
+  /// Whether a fitted sheet rests or follows its content, as opposed to
+  /// sliding a held frame under a finger or a spring.
+  bool get _fittedFollowsContent {
+    final state = _state;
+    return state != null &&
+        state._geometry.fitsContent &&
+        state._fitted.heldGeometry == null;
+  }
+
+  Rect _fittedFrame(Rect resting, double screenHeight) => Rect.fromLTWH(
+        resting.left,
+        screenHeight * (1 - value),
+        resting.width,
+        _state!._currentEffectiveHeight,
+      );
+
+  /// Freezes the sheet at its current position when the closing morph takes
+  /// over, so a dismissal does not keep sliding the sheet toward the floor
+  /// while the morph portal shrinks it back into the trigger.
+  void _freezeForMorphClose() => _state?._freezeForMorphClose();
+
+  /// Lets a fitted sheet follow its content once the opening morph has
+  /// handed off to it.
+  void _endMorphOpen() => _state?._endMorphOpen();
 }
 
 // ===========================================================================

@@ -102,7 +102,6 @@ QtObject {
     // UI（`NativePlayerTheme`）的规格**不同**：
     //   - Flutter 进度条 track 4 / thumb 6（原生是 6/8）
     //   - Flutter 音量滑杆 96 宽 + 数值 28/34 宽（原生无数值列）
-    //   - Flutter 亮度图标 #FFD54F（原生无此色）
     // 用户给的截图是 Flutter 播放页，所以 QML 照这组。
     readonly property real fpSeekTrackHeight: 4
     readonly property real fpSeekThumbRadius: 6

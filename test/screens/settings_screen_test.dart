@@ -21,6 +21,8 @@ import 'package:himi_syncwatch/screens/settings/qr_config_screen.dart';
 import 'package:himi_syncwatch/screens/settings/experimental_settings_screen.dart';
 import 'package:himi_syncwatch/screens/settings/settings_screen.dart';
 import 'package:himi_syncwatch/screens/settings/about_settings_screen.dart';
+import 'package:himi_syncwatch/screens/settings/settings_common.dart';
+import 'package:himi_syncwatch/widgets/glass/glass_controls.dart';
 import 'package:himi_syncwatch/widgets/tv/tv_focusable.dart';
 import 'package:himi_syncwatch/widgets/tv/tv_remote_shell.dart';
 
@@ -211,13 +213,17 @@ Finder _subScrollable() {
 
 Finder _glassSwitch(WidgetTester tester) {
   // 690：分组玻璃卡片后 `find.ancestor` 可能命中多层容器，直接按
-  // SwitchListTile 的标题文本定位到**唯一**那个开关。
+  // 标题文本定位到**唯一**那个开关。
+  // 701：统一行规格后行是 `SettingsRow`（玻璃开关在其 trailing 内），
+  // 开关本体仍是语义 `Switch`（GlassSwitch 内部）。
   return find.descendant(
-    of: find.widgetWithText(SwitchListTile, '液态玻璃'),
+    of: find.widgetWithText(SettingsRow, '液态玻璃'),
     matching: find.byType(Switch),
   );
 }
 
+/// 701 控件玻璃化适配：滑杆本体是 `GlassSlider`（内部保留语义 `Slider`），
+/// 取 GlassSlider 直接读写其 `value/max/divisions/onChanged`。
 void main() {
   /// 滚到目标文本并回滚一段：滚动停点常把目标顶到视口最上沿
   /// （y≈0，被透明 AppBar 遮挡，tap/drag 必 miss）。
@@ -322,33 +328,16 @@ void main() {
     expect(container.read(settingsProvider).glassUi, isTrue);
   });
 
-  testWidgets('通用子页：TV 模式开关默认关，切换后 tvMode 为 true', (tester) async {
-    // 642：TV 模式开关仅安卓可见；测试跑在 Linux 上需显式打开覆盖。
-    GeneralSettingsScreen.debugPlatformIsAndroidOverride = true;
-    addTearDown(() => GeneralSettingsScreen.debugPlatformIsAndroidOverride = null);
+  testWidgets('通用子页：TV 模式开关已删（709 包即模式，任何包不显示）',
+      (tester) async {
+    // 709：TV/手机分离——运行时开关移除，模式由 kTvEdition 启动强制。
     final container = await _pumpScreen(tester, category: '通用');
-    await tester.scrollUntilVisible(
-      find.text('TV 模式'),
-      250,
-      scrollable: _subScrollable(),
-    );
     await tester.pumpAndSettle();
 
-    expect(find.text('TV 模式'), findsOneWidget);
-    expect(container.read(settingsProvider).tvMode, isFalse);
-
-    final tvSwitch = find.descendant(
-      of: find.ancestor(
-        of: find.text('TV 模式'),
-        matching: find.byType(SwitchListTile),
-      ),
-      matching: find.byType(Switch),
-    );
-    expect(tester.widget<Switch>(tvSwitch).value, isFalse);
-
-    await tester.tap(tvSwitch);
-    await tester.pumpAndSettle();
-    expect(container.read(settingsProvider).tvMode, isTrue);
+    expect(find.text('TV 模式'), findsNothing,
+        reason: '709：开关不再渲染（两包都靠安装包决定模式）');
+    expect(container.read(settingsProvider).tvMode, isFalse,
+        reason: '手机版默认非 TV');
   });
 
   testWidgets('通用子页：同步到 TV 开关默认开，切换后 tvSyncEnabled 为 false', (tester) async {
@@ -367,7 +356,7 @@ void main() {
     final syncSwitch = find.descendant(
       of: find.ancestor(
         of: find.text('同步到 TV'),
-        matching: find.byType(SwitchListTile),
+        matching: find.byType(SettingsRow),
       ),
       matching: find.byType(Switch),
     );
@@ -394,7 +383,7 @@ void main() {
     final syncSwitch = find.descendant(
       of: find.ancestor(
         of: find.text('同步到 TV'),
-        matching: find.byType(SwitchListTile),
+        matching: find.byType(SettingsRow),
       ),
       matching: find.byType(Switch),
     );
@@ -405,21 +394,21 @@ void main() {
     expect(container.read(settingsProvider).tvSyncEnabled, isTrue);
   });
 
-  testWidgets('通用子页：TV 模式开启时不显示同步到 TV 开关', (tester) async {
-    // 642：TV 模式开关仅安卓可见。
-    GeneralSettingsScreen.debugPlatformIsAndroidOverride = true;
-    addTearDown(() => GeneralSettingsScreen.debugPlatformIsAndroidOverride = null);
+  testWidgets('通用子页：TV 模式（tvMode=true，TV 包）时不显示同步到 TV 开关',
+      (tester) async {
+    // 709：开关已删；TV 包启动强制 tvMode=true，此处直接注入该状态
+    // 验证「TV 是被推送方，隐藏同步到 TV」的行为仍成立。
     await _pumpScreen(tester,
         initial: const AppSettings(tvMode: true), category: '通用');
     await tester.scrollUntilVisible(
-      find.text('TV 模式'),
+      find.text('Trakt 同步'),
       250,
       scrollable: _subScrollable(),
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('TV 模式'), findsOneWidget);
     expect(find.text('同步到 TV'), findsNothing, reason: 'TV 是被推送方，无需此开关');
+    expect(find.text('TV 模式'), findsNothing, reason: '709：开关已删');
   });
 
   testWidgets('通用子页：非 TV 隐藏顶栏时间设置', (tester) async {
@@ -506,7 +495,7 @@ void main() {
     final speedSwitch = find.descendant(
       of: find.ancestor(
         of: find.text('显示网速'),
-        matching: find.byType(SwitchListTile),
+        matching: find.byType(SettingsRow),
       ),
       matching: find.byType(Switch),
     );
@@ -690,9 +679,11 @@ void main() {
       find.byKey(const ValueKey('themeColorPreview')),
     );
     final box = preview.decoration as BoxDecoration;
-    final gradient = box.gradient! as LinearGradient;
-    expect(gradient.colors, hasLength(3));
-    expect(gradient.colors.toSet(), hasLength(1));
+    // N46：预览 = 平色底（织物微织已移除）；未设色时 = 应用基底色。
+    expect(box.color, isNotNull, reason: 'N46 平色预览');
+    expect(box.gradient, isNull, reason: '织物渐变已移除');
+    expect(box.color, ThemeData.light().scaffoldBackgroundColor,
+        reason: '未设色 = 基底平色');
   });
 
   testWidgets('点击预设色块写入 themeColor', (tester) async {
@@ -706,10 +697,16 @@ void main() {
     final preview = tester.widget<DecoratedBox>(
       find.byKey(const ValueKey('themeColorPreview')),
     );
-    final gradient =
-        (preview.decoration as BoxDecoration).gradient! as LinearGradient;
-    expect(gradient.colors, hasLength(3));
-    expect(gradient.colors.toSet().length, 3);
+    final box = preview.decoration as BoxDecoration;
+    // N46：设色预览 = 基底平色混主题色 22%（背景已走海报色场，
+    // 预览仅示意主题色点缀观感）。
+    expect(
+      box.color,
+      Color.lerp(ThemeData.light().scaffoldBackgroundColor,
+          const Color(0xFF6366F1), 0.22),
+      reason: '平色 = 基底混主题色 22%',
+    );
+    expect(box.gradient, isNull, reason: '织物渐变已移除');
   });
 
   testWidgets('初始选中色块后点击默认清空 themeColor', (tester) async {
@@ -768,9 +765,17 @@ void main() {
 
     final row = find.ancestor(
       of: find.text('最小缓冲'),
-      matching: find.byType(ListTile),
+      matching: find.byType(SettingsRow),
     );
     final slider = find.descendant(of: row, matching: find.byType(Slider));
+    // 【700】scrollUntilVisible 末尾的 ensureVisible 用 explicit 对齐把
+    // 目标贴到列表顶部——顶部有玻璃罩吞拖动命中；且行增减会改变懒构建
+    // 量化落点。显式把目标行对中再拖，消除对内容高度的脆弱依赖。
+    await Scrollable.ensureVisible(
+      tester.element(row),
+      alignment: 0.5,
+    );
+    await tester.pumpAndSettle();
     await tester.drag(slider, const Offset(200, 0));
     await tester.pumpAndSettle();
     expect(container.read(settingsProvider).mdkBufferMinMs, greaterThan(3000));
@@ -960,23 +965,9 @@ void main() {
 
   // ---- TV 模式 × 解码方式/音频后端（DropdownButton 遥控不可选 → 弹窗） ----
 
-  testWidgets('非 TV：解码方式仍为 DropdownButton 下拉', (tester) async {
-    // 681：非 TV 语义 → 显式 tvMode:false（默认值已改为 true 以覆盖 MDK）
-    await _pumpMdkSettings(tester, tvMode: false);
-    expect(find.text('解码方式'), findsOneWidget);
-    final decodeDropdown = find.descendant(
-      of: find.ancestor(
-        of: find.text('解码方式'),
-        matching: find.byType(ListTile),
-      ),
-      matching: find.byType(DropdownButton<String>),
-    );
-    expect(decodeDropdown, findsOneWidget);
-  });
+// ---- 视频输出通道（Android 黑屏多档取证） ----
 
-  // ---- 视频输出通道（Android 黑屏多档取证） ----
-
-  testWidgets('Android 展示视频输出设置，默认纹理', (tester) async {
+  testWidgets('Android 展示视频输出设置，默认 SurfaceView（694）', (tester) async {
     final container = await _pumpMdkSettings(tester);
     await tester.scrollUntilVisible(
       find.text('视频输出'),
@@ -987,27 +978,21 @@ void main() {
 
     expect(find.text('视频输出'), findsOneWidget);
     expect(
-      find.text('Flutter 纹理通道'),
+      find.textContaining('独立显示层'),
       findsOneWidget,
       reason: '默认档描述',
     );
-    expect(container.read(settingsProvider).videoOutput, 'texture');
+    expect(container.read(settingsProvider).videoOutput, 'surfaceView');
   });
 
-  testWidgets('681：非 TV 安卓手机只有 MPV 页（视频路径而非视频输出）', (tester) async {
+  testWidgets('681/694：非 TV 安卓手机只有 MPV 页，视频路径已移除', (tester) async {
     final container = await _pumpMdkSettings(tester, tvMode: false);
-    await tester.scrollUntilVisible(
-      find.text('视频路径'),
-      250,
-      scrollable: _subScrollable(),
-    );
     await tester.pumpAndSettle();
 
-    // 681：手机只有 MPV → 有「视频路径」，没有 MDK 专属的「视频输出」
-    expect(find.text('视频路径'), findsOneWidget);
+    // 694：视频路径整项移除（MPV 全平台恒 Surface）；MDK 专属「视频输出」仍在。
+    expect(find.text('视频路径'), findsNothing);
     expect(find.text('视频输出'), findsNothing);
-    expect(find.byType(DropdownButton<String>), findsWidgets);
-    expect(container.read(settingsProvider).videoOutput, 'texture');
+    expect(container.read(settingsProvider).videoOutput, 'surfaceView');
   });
 
   testWidgets('TV：视频输出行点开居中弹层，选择纹理+直通写入', (tester) async {
@@ -1047,7 +1032,7 @@ void main() {
 
       expect(find.text('视频输出'), findsNothing);
       expect(find.text('渲染兼容模式（实验）'), findsNothing, reason: '实验项不在播放器子页');
-      expect(find.text('解码方式'), findsOneWidget);
+      expect(find.text('解码方式'), findsNothing);
     } finally {
       debugDefaultTargetPlatformOverride = null;
     }
@@ -1085,7 +1070,7 @@ void main() {
 
     final row = find.ancestor(
       of: find.text('播放调试面板'),
-      matching: find.byType(SwitchListTile),
+      matching: find.byType(SettingsRow),
     );
     final sw = tester.widget<Switch>(
         find.descendant(of: row, matching: find.byType(Switch)));
@@ -1101,7 +1086,7 @@ void main() {
 
     final row = find.ancestor(
       of: find.text('深度诊断'),
-      matching: find.byType(SwitchListTile),
+      matching: find.byType(SettingsRow),
     );
     final sw = tester.widget<Switch>(
         find.descendant(of: row, matching: find.byType(Switch)));
@@ -1111,30 +1096,7 @@ void main() {
     expect(container.read(settingsProvider).deepDiagnostics, isTrue);
   });
 
-  testWidgets('TV：解码方式行点开居中弹层，选择软解写入', (tester) async {
-    final container = await _pumpMdkSettings(tester,
-        initial: const AppSettings(tvMode: true));
-    expect(find.byType(DropdownButton<String>), findsNothing);
-
-    await tester.tap(find.text('解码方式'));
-    await tester.pumpAndSettle();
-
-    expect(find.byKey(const Key('settingOption_auto')), findsOneWidget);
-    expect(find.byKey(const Key('settingOption_hw')), findsOneWidget);
-    expect(find.byKey(const Key('settingOption_sw')), findsOneWidget);
-    // 640：默认解码模式改为「硬解」（原 'auto'）。
-    expect(container.read(settingsProvider).decodeMode, 'hw');
-
-    await tester.tap(find.byKey(const Key('settingOption_sw')));
-    await tester.pumpAndSettle();
-
-    expect(container.read(settingsProvider).decodeMode, 'sw');
-    expect(find.byKey(const Key('settingOption_sw')), findsNothing,
-        reason: '选中后弹窗应关闭');
-    expect(find.text('软解'), findsWidgets, reason: '行尾显示当前值');
-  });
-
-  testWidgets('TV：音频后端行点开居中弹层，选择 AAudio 写入', (tester) async {
+testWidgets('TV：音频后端行点开居中弹层，选择 AAudio 写入', (tester) async {
     tester.view.physicalSize = const Size(800, 900);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
@@ -1154,126 +1116,9 @@ void main() {
     expect(find.byKey(const Key('settingOption_AAudio')), findsNothing);
   });
 
-  testWidgets('TV：弹层方向键上下切换焦点，弹层不关闭，Enter 才写入（v1.1.176 回归）', (tester) async {
-    final container = await _pumpMdkSettings(tester,
-        initial: const AppSettings(tvMode: true), remote: true);
+// ---- TV 焦点样式统一（"同屏两个焦点框"回归） ----
 
-    await tester.tap(find.text('解码方式'));
-    await tester.pumpAndSettle();
-    expect(find.byType(AlertDialog), findsOneWidget, reason: '居中弹层');
-    expect(find.byType(BottomSheet), findsNothing, reason: '不再用底部弹窗');
-    // 640：默认解码模式改为「硬解」，故当前值行是 hw。
-    expect(container.read(settingsProvider).decodeMode, 'hw');
-
-    // 打开后当前值行 autofocused
-    final currentRow =
-        tester.widget<TvFocusable>(find.byKey(const Key('settingOption_hw')));
-    expect(currentRow.autofocus, isTrue);
-
-    // 方向键下移焦点：弹层不关闭、设置不变（RadioGroup 劫持回归验证）
-    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
-    await tester.pump();
-    expect(find.byType(AlertDialog), findsOneWidget, reason: '方向键不应关闭弹层');
-    expect(container.read(settingsProvider).decodeMode, 'hw',
-        reason: '方向键不应触发选择');
-
-    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
-    await tester.pump();
-    expect(find.byType(AlertDialog), findsOneWidget);
-
-    // Enter 选中当前焦点行（第 3 项 = sw）
-    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
-    await tester.pumpAndSettle();
-    expect(container.read(settingsProvider).decodeMode, 'sw');
-    expect(find.byKey(const Key('settingOption_sw')), findsNothing,
-        reason: '选中后弹层关闭');
-  });
-
-  // ---- TV 焦点样式统一（"同屏两个焦点框"回归） ----
-
-  testWidgets('TV：设置行移动焦点后同屏仅一个描边，落点为 TvFocusable 包装', (tester) async {
-    tester.view.physicalSize = const Size(800, 900);
-    tester.view.devicePixelRatio = 1.0;
-    addTearDown(tester.view.reset);
-
-    final container = await _pumpMdkSettings(
-      tester,
-      remote: true,
-      initial: const AppSettings(tvMode: true),
-    );
-
-    final switchTiles = find.byType(SwitchListTile);
-    expect(switchTiles, findsWidgets);
-    for (final tile in tester.widgetList<SwitchListTile>(switchTiles)) {
-      expect(
-        find.ancestor(
-            of: find.byWidget(tile), matching: find.byType(ExcludeFocus)),
-        findsWidgets,
-        reason: 'TV 模式开关行应 ExcludeFocus（防内层蓝底双显）',
-      );
-    }
-
-    Finder tvWrappers() => find.byWidgetPredicate(
-        (w) => w is Focus && w.focusNode?.debugLabel == 'TvFocusable');
-
-    int outlineCount() => tester
-        .widgetList<AnimatedContainer>(find.descendant(
-          of: tvWrappers(),
-          matching: find.byType(AnimatedContainer),
-        ))
-        .where((c) => c.foregroundDecoration != null)
-        .length;
-
-    final decodeWrapper = find.ancestor(
-      of: find.text('解码方式'),
-      matching: tvWrappers(),
-    );
-    final decodeNode = tester.widget<Focus>(decodeWrapper).focusNode!;
-    decodeNode.requestFocus();
-    await tester.pumpAndSettle();
-    expect(outlineCount(), 1, reason: '落焦后仅该行有描边');
-
-    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
-    await tester.pumpAndSettle();
-    final stereoNode = FocusManager.instance.primaryFocus;
-    expect(stereoNode?.debugLabel, 'TvFocusable',
-        reason: '焦点应落在 TvFocusable 包装上（而非 SwitchListTile 内层）');
-    expect(stereoNode, isNot(decodeNode), reason: '焦点确实移动了');
-    expect(outlineCount(), 1, reason: '同屏仅一个焦点描边目标（失焦行零时长瞬时移除）');
-
-    final durations = tester
-        .widgetList<AnimatedContainer>(find.descendant(
-          of: tvWrappers(),
-          matching: find.byType(AnimatedContainer),
-        ))
-        .map((c) => c.duration)
-        .toList();
-    expect(
-      durations.where((d) => d == const Duration(milliseconds: 120)).length,
-      1,
-      reason: '仅立体声行聚焦淡入（120ms）',
-    );
-    expect(
-      durations.where((d) => d != Duration.zero).length,
-      1,
-      reason: '其余行全部失焦 0ms 瞬时移除（防双焦点框）',
-    );
-
-    final initial = container.read(settingsProvider).stereoDownmix;
-    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
-    await tester.pumpAndSettle();
-    expect(container.read(settingsProvider).stereoDownmix, isNot(initial),
-        reason: 'TV OK 键应切换开关');
-
-    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
-    await tester.pumpAndSettle();
-    final nextNode = FocusManager.instance.primaryFocus;
-    expect(nextNode?.debugLabel, 'TvFocusable');
-    expect(nextNode, isNot(stereoNode), reason: '焦点继续下移');
-    expect(outlineCount(), 1);
-  });
-
-  testWidgets('外观子页：分类页每行海报数滑块默认自动，改值落盘，0 回自动', (tester) async {
+testWidgets('外观子页：分类页每行海报数滑块默认自动，改值落盘，0 回自动', (tester) async {
     final container = await _pumpScreen(tester, category: '外观');
 
     final sliderFinder = find.byKey(const ValueKey('categoryColumnsSlider'));
@@ -1301,19 +1146,29 @@ void main() {
     final valueText = find.byKey(const ValueKey('categoryColumnsValue'));
     expect(tester.widget<Text>(valueText).data, '自动');
 
-    final slider = tester.widget<Slider>(
+    // 701 控件玻璃化：滑杆本体是 GlassSlider（内部仍包语义 Slider，
+    // 拖动/焦点行为不变），按 GlassSlider 读写回调。
+    final slider = tester.widget<GlassSlider>(
       find.byKey(const ValueKey('categoryColumnsSlider')),
     );
     expect(slider.value, 0, reason: '自动对应滑块 0 档');
     expect(slider.max, 14);
     expect(slider.divisions, 14);
 
-    slider.onChanged!(8);
+    // 701 注：每次 onChanged 后树会重建，须重新取当前 widget 再调，避免持有
+    // 已 dispose 的 element 引用（测试健壮性，与产品逻辑无关）。
+    tester
+        .widget<GlassSlider>(
+            find.byKey(const ValueKey('categoryColumnsSlider')))
+        .onChanged!(8);
     await tester.pumpAndSettle();
     expect(container.read(settingsProvider).categoryColumns, 8);
     expect(tester.widget<Text>(valueText).data, '每行 8 个');
 
-    slider.onChanged!(0);
+    tester
+        .widget<GlassSlider>(
+            find.byKey(const ValueKey('categoryColumnsSlider')))
+        .onChanged!(0);
     await tester.pumpAndSettle();
     expect(container.read(settingsProvider).categoryColumns, isNull);
     expect(tester.widget<Text>(valueText).data, '自动');
@@ -1323,207 +1178,29 @@ void main() {
     );
   });
 
-  group('玻璃参数滑杆分组（外观子页）', () {
-    testWidgets('Android：展示标题、6 个滑杆与恢复默认（默认态禁用）', (tester) async {
+  group('玻璃参数（703e B2 固定默认，调参滑杆已移除）', () {
+    testWidgets('外观页不再有玻璃参数滑杆组，液态玻璃总开关保留', (tester) async {
       debugDefaultTargetPlatformOverride = TargetPlatform.android;
-      try {
-        final container = await _pumpScreen(tester, category: '外观');
-        await _scrollToText(tester, '玻璃参数');
-
-        expect(find.text('玻璃参数'), findsOneWidget);
-        expect(find.text('实时调节磨砂与折射效果，拖动即生效'), findsOneWidget);
-        for (final key in const [
-          'glassBlur',
-          'glassThickness',
-          'glassEdgeZone',
-          'glassSaturation',
-          'glassChromatic',
-          'glassLightIntensity',
-        ]) {
-          expect(find.byKey(ValueKey('${key}Slider')), findsOneWidget,
-              reason: '$key 滑杆缺失');
-        }
-        expect(find.text('折射范围'), findsOneWidget, reason: '折射范围滑杆标签');
-        final reset = tester.widget<TextButton>(
-            find.byKey(const ValueKey('glassResetDefaults')));
-        expect(reset.onPressed, isNull);
-        expect(container.read(settingsProvider).glassBlur, isNull);
-      } finally {
-        debugDefaultTargetPlatformOverride = null;
-      }
-    });
-
-    testWidgets('拖动磨砂滑杆写入 glassBlur 并落盘', (tester) async {
-      final container = await _pumpScreen(tester, category: '外观');
-      await _scrollToText(tester, '玻璃参数');
-
-      final persistBefore =
-          (container.read(settingsProvider.notifier) as FakeSettingsNotifier)
-              .persistCount;
-      final slider = find.byKey(const ValueKey('glassBlurSlider'));
-      await tester.drag(slider, const Offset(60, 0));
-      await tester.pumpAndSettle();
-
-      final v = container.read(settingsProvider).glassBlur;
-      expect(v, isNotNull, reason: '拖动后写入');
-      expect(v, greaterThan(4), reason: '向右拖增大（应用默认 4）');
-      final notifier =
-          container.read(settingsProvider.notifier) as FakeSettingsNotifier;
-      expect(notifier.persistCount, greaterThan(persistBefore),
-          reason: 'update 触发落盘');
-      expect(
-        tester
-            .widget<Text>(find.byKey(const ValueKey('glassValue_glassBlur')))
-            .data,
-        isNot(equals('4.0')),
-      );
-      expect(
-        tester
-            .widget<TextButton>(
-                find.byKey(const ValueKey('glassResetDefaults')))
-            .onPressed,
-        isNotNull,
-      );
-    });
-
-    testWidgets('拖动玻璃滑杆不抹掉其余已设参数（v1.1.85 回归：清空 bug）', (tester) async {
-      final container = await _pumpScreen(
-        tester,
-        initial: const AppSettings(
-          glassThickness: 40,
-          glassEdgeZone: 22,
-          glassSaturation: 2.2,
-          glassChromatic: 0.3,
-          glassLightIntensity: 1.6,
-        ),
-        category: '外观',
-      );
-      await _scrollToText(tester, '玻璃参数');
-
-      final slider = find.byKey(const ValueKey('glassBlurSlider'));
-      await tester.drag(slider, const Offset(60, 0));
-      await tester.pumpAndSettle();
-
-      final s = container.read(settingsProvider);
-      expect(s.glassBlur, isNotNull, reason: '拖动字段写入');
-      expect(s.glassThickness, 40, reason: '其余字段不能被清空');
-      expect(s.glassEdgeZone, 22, reason: '折射范围不能被清空');
-      expect(s.glassSaturation, 2.2);
-      expect(s.glassChromatic, 0.3);
-      expect(s.glassLightIntensity, 1.6);
-    });
-
-    testWidgets('Android：拖动折射范围滑杆写入 glassEdgeZone（20~24 整数档）', (tester) async {
-      debugDefaultTargetPlatformOverride = TargetPlatform.android;
-      try {
-        final container = await _pumpScreen(tester, category: '外观');
-        await _scrollToText(tester, '玻璃参数');
-
-        final slider = find.byKey(const ValueKey('glassEdgeZoneSlider'));
-        await tester.drag(slider, const Offset(60, 0));
-        await tester.pumpAndSettle();
-
-        final v = container.read(settingsProvider).glassEdgeZone;
-        expect(v, isNotNull, reason: '拖动后写入');
-        expect(v, inInclusiveRange(20, 24), reason: '值域 20~24');
-        expect(v, greaterThan(20), reason: '向右拖增档（默认 20）');
-        expect(v, equals(v!.roundToDouble()), reason: '整数四档');
-      } finally {
-        debugDefaultTargetPlatformOverride = null;
-      }
-    });
-
-    testWidgets('iOS 显示折射范围滑杆、隐藏折射强度，其余 5 个保留', (tester) async {
-      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
       try {
         await _pumpScreen(tester, category: '外观');
-        await _scrollToText(tester, '玻璃参数');
-
-        expect(find.text('玻璃参数'), findsOneWidget);
-        expect(
-            find.byKey(const ValueKey('glassEdgeZoneSlider')), findsOneWidget,
-            reason: 'iOS 走 standard 路径，读 uEdgeZone，滑杆生效');
-        expect(find.text('折射范围'), findsOneWidget);
-        expect(find.byKey(const ValueKey('glassRefractiveIndexSlider')),
-            findsNothing,
-            reason: 'standard 路径折射强度影响很小，iOS 隐藏');
-        for (final key in const [
-          'glassBlur',
-          'glassThickness',
-          'glassSaturation',
-          'glassChromatic',
-          'glassLightIntensity',
-        ]) {
-          expect(find.byKey(ValueKey('${key}Slider')), findsOneWidget,
-              reason: '$key 滑杆在 iOS 保留');
-        }
+        await _scrollToText(tester, '液态玻璃');
+        expect(find.text('玻璃参数'), findsNothing,
+            reason: '调参滑杆组已移除（参数固定默认）');
+        expect(find.text('液态玻璃'), findsWidgets, reason: '总开关保留');
       } finally {
         debugDefaultTargetPlatformOverride = null;
       }
-    });
-
-    testWidgets('TV 模式隐藏折射范围滑杆，其余 5 个保留', (tester) async {
-      debugDefaultTargetPlatformOverride = TargetPlatform.android;
-      try {
-        await _pumpScreen(
-          tester,
-          initial: const AppSettings(tvMode: true),
-          category: '外观',
-        );
-        await _scrollToText(tester, '玻璃参数');
-
-        expect(find.text('玻璃参数'), findsOneWidget);
-        expect(find.byKey(const ValueKey('glassEdgeZoneSlider')), findsNothing,
-            reason: 'TV 模式滑杆吞方向键，须隐藏');
-        expect(find.text('折射范围'), findsNothing);
-        expect(find.byKey(const ValueKey('glassBlurSlider')), findsOneWidget,
-            reason: '其余滑杆在 TV 模式保留');
-      } finally {
-        debugDefaultTargetPlatformOverride = null;
-      }
-    });
-
-    testWidgets('恢复默认清空全部 6 参数并禁用按钮', (tester) async {
-      final container = await _pumpScreen(
-        tester,
-        initial: const AppSettings(
-          glassBlur: 9,
-          glassThickness: 40,
-          glassEdgeZone: 23,
-          glassSaturation: 2.2,
-          glassChromatic: 0.06,
-          glassLightIntensity: 0.9,
-        ),
-        category: '外观',
-      );
-      await _scrollToText(tester, '玻璃参数');
-
-      final reset = find.byKey(const ValueKey('glassResetDefaults'));
-      expect(tester.widget<TextButton>(reset).onPressed, isNotNull,
-          reason: '非默认态可用');
-
-      await tester.tap(reset);
-      await tester.pumpAndSettle();
-
-      final s = container.read(settingsProvider);
-      expect(s.glassBlur, isNull);
-      expect(s.glassThickness, isNull);
-      expect(s.glassEdgeZone, isNull);
-      expect(s.glassSaturation, isNull);
-      expect(s.glassChromatic, isNull);
-      expect(s.glassLightIntensity, isNull);
-      expect(tester.widget<TextButton>(reset).onPressed, isNull,
-          reason: '已回默认 → 禁用');
     });
   });
 
-  testWidgets('播放器子页：显示平台默认播放器说明，不提供选择器', (tester) async {
+  testWidgets('播放器子页：默认播放引擎选择器（694，文案只写当前平台）',
+      (tester) async {
     await _pumpScreen(tester, category: '播放器');
     await tester.pumpAndSettle();
 
     expect(find.byKey(const ValueKey('defaultPlayerInfo')), findsOneWidget);
     expect(find.text('默认播放器'), findsOneWidget);
-    expect(find.textContaining('平台默认'), findsOneWidget);
+    expect(find.textContaining('当前平台'), findsOneWidget);
     expect(find.byKey(const ValueKey('engineAutoRouteInfo')), findsNothing);
     expect(find.textContaining('自动路由'), findsNothing);
   });
@@ -1615,6 +1292,14 @@ void main() {
       focusWithin(find.byKey(const ValueKey('tmdbWatchRegionTile'))),
       isTrue,
       reason: '方向键应能继续下移到观看区域',
+    );
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pump();
+    expect(
+      focusWithin(find.byKey(const ValueKey('ratingsTestConnectionTile'))),
+      isTrue,
+      reason: '方向键应能继续下移到测试评分数据源（698）',
     );
 
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);

@@ -1,15 +1,22 @@
+import 'dart:io';
+
+import 'package:himi_syncwatch/services/emby_user_agent.dart';
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:himi_syncwatch/core/himi_text.dart';
 import 'package:himi_syncwatch/models/emby_server_config.dart';
 import 'package:himi_syncwatch/models/media_counts.dart';
 import 'package:himi_syncwatch/providers/server_stats_provider.dart';
 import 'package:himi_syncwatch/providers/settings_provider.dart';
+import 'package:himi_syncwatch/services/local_avatar_store.dart';
 import 'package:himi_syncwatch/widgets/app_toast.dart';
 import 'package:himi_syncwatch/widgets/glass/glass_config.dart';
 import 'package:himi_syncwatch/widgets/glass/glass_container.dart';
 import 'package:himi_syncwatch/widgets/tv/tv_focusable.dart';
+import 'package:himi_syncwatch/core/himi_colors.dart';
+import '../core/ui_tokens.dart';
 
 /// 服务器头像渐变调色板（按 serverId hash 取色，同服务器恒定色）。
 const List<List<Color>> _avatarGradients = [
@@ -29,8 +36,15 @@ Color serverAvatarEndColor(String seed) =>
 
 /// Emby 用户头像地址；无 userId 或 accessToken 时返回 null（回退渐变字标）。
 ///
-/// [version] 非空时追加 `?_v=<version>`，用于上传/重新登录后绕过图片缓存。
+/// 751 P5：飞牛影视头像**本地文件**优先（本地存/本地显示，官方无头像
+/// 上传接口）；Emby 仍走服务器 `/Users/{id}/Images/Primary`。
+///
+/// [version] 非空时追加 `?_v=<version>`，用于上传/重新登录后绕过图片缓存
+/// （本地文件按文件名缓存自失效，忽略该参数）。
 String? serverAvatarUrl(EmbyServerConfig server, {int? version}) {
+  if (server.serverType == ServerTypes.fnos) {
+    return LocalAvatarStore.latestFor(server.id);
+  }
   final userId = server.userId;
   final token = server.accessToken;
   if (userId == null ||
@@ -66,19 +80,30 @@ class ServerAvatar extends StatelessWidget {
   Widget build(BuildContext context) {
     final url = imageUrl;
     if (url != null && url.isNotEmpty) {
-      return ClipOval(
-        child: Image.network(
-          url,
-          width: size,
-          height: size,
-          fit: BoxFit.cover,
-          headers: imageHeaders,
-          // 加载中显示渐变字标，避免闪白与进度圈
-          loadingBuilder: (context, child, progress) =>
-              progress == null ? child : _gradient(),
-          errorBuilder: (context, error, stack) => _gradient(),
-        ),
-      );
+      // 751 P5：http(s) 走网络（Emby）；本地路径走 Image.file（飞牛本地头像）。
+      final isNetwork =
+          url.startsWith('http://') || url.startsWith('https://');
+      final image = isNetwork
+          ? Image.network(
+              url,
+              width: size,
+              height: size,
+              fit: BoxFit.cover,
+              // 699：UA 白名单网关拦截（见 kEmbyUserAgent）。
+              headers: withEmbyUa(imageHeaders),
+              // 加载中显示渐变字标，避免闪白与进度圈
+              loadingBuilder: (context, child, progress) =>
+                  progress == null ? child : _gradient(),
+              errorBuilder: (context, error, stack) => _gradient(),
+            )
+          : Image.file(
+              File(url),
+              width: size,
+              height: size,
+              fit: BoxFit.cover,
+              errorBuilder: (context, error, stack) => _gradient(),
+            );
+      return ClipOval(child: image);
     }
     return _gradient();
   }
@@ -148,15 +173,18 @@ class MovieSeriesCounts extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = counts;
     if (c == null) return const SizedBox.shrink();
-    const style = TextStyle(fontSize: 12, color: Colors.white70);
+    final style = TextStyle(
+          fontSize: 12,
+          color: HimiText.secondary(context),
+        );
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        const Icon(Icons.movie_outlined, size: 14, color: Colors.white70),
+        Icon(Icons.movie_outlined, size: 14, color: HimiText.secondary(context)),
         const SizedBox(width: 2),
         Text('${c.movies}', style: style),
         const SizedBox(width: 8),
-        const Icon(Icons.tv, size: 14, color: Colors.white70),
+        Icon(Icons.tv, size: 14, color: HimiText.secondary(context)),
         const SizedBox(width: 2),
         Text('${c.series}', style: style),
       ],
@@ -531,8 +559,8 @@ class _ServerActionPanelState extends State<_ServerActionPanel>
 
     final panel = SizedBox(
       width: _panelWidth,
-      child: GlassContainer(
-        borderRadius: BorderRadius.circular(16),
+      child: GlassContainer(solidSurface: true,
+        borderRadius: BorderRadius.circular(UiTokens.radiusMd),
         tint: GlassConfig.popupTint,
         fallbackColor: GlassConfig.popupFallback,
         showShadow: false,
@@ -544,11 +572,11 @@ class _ServerActionPanelState extends State<_ServerActionPanel>
             children: [
               for (var i = 0; i < actions.length; i++) ...[
                 if (i == actions.length - 1)
-                  const Divider(
+                  Divider(
                     height: 1,
                     indent: 16,
                     endIndent: 16,
-                    color: Color(0x1AFFFFFF),
+                    color: HimiColors.of(context).divider,
                   ),
                 ValueListenableBuilder<int>(
                   valueListenable: widget.selection,
@@ -609,7 +637,7 @@ class _PanelItem extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final color = action.danger ? Colors.redAccent : Colors.white;
+    final color = action.danger ? Colors.redAccent : HimiText.primary(context);
     final primary = Theme.of(context).colorScheme.primary;
     final row = SizedBox(
       height: 48,
@@ -752,7 +780,7 @@ class ServerListCard extends StatelessWidget {
                 '${server.username} · ${server.serverUrl}',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 12, color: Colors.white54),
+                style: TextStyle(fontSize: 12, color: HimiText.t54(context)),
               ),
               const SizedBox(height: 6),
               Wrap(
@@ -772,14 +800,14 @@ class ServerListCard extends StatelessWidget {
 
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-      child: GlassContainer(
-        borderRadius: BorderRadius.circular(18),
+      child: GlassContainer(solidSurface: true,
+        borderRadius: BorderRadius.circular(UiTokens.radiusLg),
         // 激活态不着色（v1.1.246）：仅靠绿勾 + 加粗标识，玻璃保持中性
         tint: GlassConfig.panelTintOf(),
         child: Material(
           color: Colors.transparent,
           child: InkWell(
-            borderRadius: BorderRadius.circular(18),
+            borderRadius: BorderRadius.circular(UiTokens.radiusLg),
             canRequestFocus: !tvMode,
             onTap: onTap,
             child: Padding(
@@ -797,13 +825,13 @@ class ServerListCard extends StatelessWidget {
                       if (onSyncToTv != null)
                         InkWell(
                           key: const ValueKey('syncToTvButton'),
-                          borderRadius: BorderRadius.circular(8),
+                          borderRadius: BorderRadius.circular(UiTokens.radiusSm),
                           onTap: onSyncToTv,
-                          child: const SizedBox(
+                          child: SizedBox(
                             width: 40,
                             height: 40,
                             child: Icon(Icons.cast_connected,
-                                size: 20, color: Colors.white54),
+                                size: 20, color: HimiText.t54(context)),
                           ),
                         ),
                       ServerMoreButton(
@@ -886,10 +914,10 @@ class ServerGridCard extends StatelessWidget {
   /// 头像版本号（上传/重新登录后自增，用于绕过图片缓存刷新头像）。
   final int? avatarVersion;
 
-  Widget _gradient(Color start, Color end) => Positioned.fill(
+  Widget _gradient(context, Color start, Color end) => Positioned.fill(
         child: DecoratedBox(
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(18),
+            borderRadius: BorderRadius.circular(UiTokens.radiusLg),
             gradient: LinearGradient(
               begin: Alignment.topLeft,
               end: Alignment.bottomRight,
@@ -902,15 +930,15 @@ class ServerGridCard extends StatelessWidget {
         ),
       );
 
-  Widget _syncIcon() => InkWell(
+  Widget _syncIcon(BuildContext context) => InkWell(
         key: const ValueKey('syncToTvButton'),
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: BorderRadius.circular(UiTokens.radiusSm),
         onTap: onSyncToTv,
-        child: const SizedBox(
+        child: SizedBox(
           width: 40,
           height: 40,
           child:
-              Icon(Icons.cast_connected, size: 18, color: Colors.white54),
+              Icon(Icons.cast_connected, size: 18, color: HimiText.t54(context)),
         ),
       );
 
@@ -952,9 +980,9 @@ class ServerGridCard extends StatelessWidget {
                     server.username,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 13,
-                      color: Colors.white70,
+                      color: HimiText.secondary(context),
                       fontWeight: FontWeight.w500,
                     ),
                   ),
@@ -994,20 +1022,20 @@ class ServerGridCard extends StatelessWidget {
     // 主体（左）+ 右边缘垂直居中的 ···：手机端与 TV 共用同一结构
     // （v1.2.16：手机端 ··· 由第 1 行移到此位；TV 下 ··· 为独立焦点项）。
     // 手机端「同步到 TV」图标固定在右下角、与 ··· 同一列（v1.2.18）。
-    return GlassContainer(
-      borderRadius: BorderRadius.circular(18),
+    return GlassContainer(solidSurface: true,
+      borderRadius: BorderRadius.circular(UiTokens.radiusLg),
       // 激活态不着色（v1.1.246）：仅靠绿勾 + 加粗标识，玻璃保持中性
       tint: GlassConfig.panelTintOf(),
       child: Material(
         color: Colors.transparent,
         child: InkWell(
-          borderRadius: BorderRadius.circular(18),
+          borderRadius: BorderRadius.circular(UiTokens.radiusLg),
           canRequestFocus: !tvMode,
           onTap: onTap,
           child: Stack(
             children: [
               // 背景斜向渐变氛围（激活/未激活同强度，不再放大激活态）
-              _gradient(start, end),
+              _gradient(context, start, end),
               Padding(
                 padding: const EdgeInsets.all(14),
                 child: Row(
@@ -1028,7 +1056,7 @@ class ServerGridCard extends StatelessWidget {
                 Positioned(
                   right: 14,
                   bottom: 14,
-                  child: _syncIcon(),
+                  child: _syncIcon(context),
                 ),
             ],
           ),

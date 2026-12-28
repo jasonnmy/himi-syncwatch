@@ -56,24 +56,33 @@ void main() {
   // A. Esc 完全禁用
   // ═══════════════════════════════════════════════════════════════
 
-  group('A Esc 完全禁用', () {
-    test('A1 C++ 不再安装 EscapeFilter', () {
+  group('A Esc 窗口级路由（695：反转 686「完全禁用」）', () {
+    // 【结论再反转】686 用户要求「Esc 不做任何动作」；695 用户要求
+    // 「ESC 控制返回」（单人=Qt 返回控件同款；房间=解散/离开确认；全屏=
+    // 先退全屏）。686 真凶是旧实现 `requestExit + Qt.quit()` 竞态，不是
+    // Esc 本身——现由 C++ KeyRouter 窗口级转发，QML 阶梯无 Qt.quit()。
+
+    test('A1 C++ KeyRouter 安装事件过滤器（Space/Esc 窗口级路由）', () {
       final code = codeOnly(mainCpp);
-      expect(code, isNot(contains('EscapeFilter')));
-      expect(code, isNot(contains('installEventFilter')));
-      expect(code, isNot(contains('Qt::Key_Escape')));
-      expect(code, isNot(contains('notifyEscape')));
+      expect(code, contains('installEventFilter'),
+          reason: '695：按键统一走窗口事件过滤器（QML Shortcut 对 Space 无效）');
+      expect(code, isNot(contains('Qt.quit()')));
     });
 
-    test('A2 MpvWindow 不再有 escapePressed / notifyEscape', () {
+    test('A2 MpvWindow 暴露 escapePressed / notifyEscapePressed', () {
       final code = codeOnly(mpvH);
-      expect(code, isNot(contains('escapePressed')));
-      expect(code, isNot(contains('notifyEscape')));
+      expect(code, contains('escapePressed'));
+      expect(code, contains('notifyEscape'));
     });
 
-    test('A3 Overlay.qml 不再连接 onEscapePressed', () {
+    test('A3 Overlay.qml 连接 onEscapePressed 三层阶梯', () {
       final code = codeOnly(overlayQml);
-      expect(code, isNot(contains('onEscapePressed')));
+      expect(code, contains('onEscapePressed'));
+      final i = overlayQml.indexOf('function onEscapePressed()');
+      final body = overlayQml.substring(i, overlayQml.indexOf('}', i) + 200);
+      expect(body, contains('closePanels()'), reason: '第一层：收面板');
+      expect(body, contains('toggleHostFullscreen()'), reason: '第二层：退全屏');
+      expect(body, contains('"requestExit"'), reason: '第三层：返回');
     });
 
     test('A4 两窗 QML 都没有 Escape Shortcut', () {
@@ -81,8 +90,9 @@ void main() {
       expect(codeOnly(shortcutsQml), isNot(contains('sequence: "Escape"')));
     });
 
-    test('A5 Esc 不再触发退出（无 requestExit 绑在 Esc 上）', () {
-      // 整个 Overlay 的 Esc 分支已删除，requestExit 只剩其它入口
+    test('A5 Esc 退出链路无 Qt.quit()（686 真凶根治）', () {
+      // 695：Esc 第三层是 `requestExit`（Dart 侧 687 起正确分流），本地
+      // 不再 Qt.quit()——旧实现本地立即关窗与 requestExit 竞态。
       expect(codeOnly(overlayQml), isNot(contains('Qt.quit()')));
     });
   });
@@ -103,8 +113,12 @@ void main() {
     });
 
     test('B3 宽度按动画插值（72 → 200）', () {
-      expect(sideDrawer,
-          contains('_railWidth + (_expandedWidth - _railWidth) * curve'));
+      // 768（7）：`curve` → `_drawerT`（弹簧曲线统一入口，宽度/文字显隐
+      // 同一份变换）——语义不变：railWidth + 全距 × 进度。
+      expect(
+          sideDrawer,
+          contains(RegExp(
+              r'_railWidth \+ \(_expandedWidth - _railWidth\) \* (_drawerT|curve)')));
     });
 
     test('B4 不再用 240 宽抽屉', () {
@@ -145,7 +159,8 @@ void main() {
 
     test('C6 687：整条侧边栏包在大圆角玻璃里', () {
       expect(sideDrawer, contains('GlassContainer('));
-      expect(sideDrawer, contains('BorderRadius.circular(20)'));
+      // 819：圆角收敛到 token（20 → radiusLg）
+      expect(sideDrawer, contains('BorderRadius.circular(UiTokens.radiusLg)'));
     });
 
     test('C7 687：收起态品牌为单字母 H', () {
@@ -192,7 +207,7 @@ void main() {
       expect(sideDrawer, contains("const List<IconData> kShellNavIcons"));
       expect(sideDrawer,
           contains("const List<IconData> kShellNavSelectedIcons"));
-      expect(sideDrawer, contains("'首页', '收藏', 'Emby', '声网', '设置'"));
+      expect(sideDrawer, contains("'首页', '收藏', '资源', '声网', '设置'"));
     });
 
     test('D3 桌面断点仍 1000', () {
@@ -201,7 +216,11 @@ void main() {
 
     test('D4 动画只在外层监听（不再每 item 一个 AnimatedBuilder）', () {
       final count = RegExp(r'AnimatedBuilder\(').allMatches(sideDrawer).length;
-      expect(count, 1, reason: '5 个 item 各自监听会导致折叠时 5 次重建');
+      // 767：连体态外层监听（⌐ 形玻璃宽度随抽屉动画）；768：+HIMI 品牌
+      // 随宽度定位——仍是「外层监听」模式，5 个 item 依旧零各自监听。
+      expect(count, lessThanOrEqualTo(4),
+          reason: '5 个 item 各自监听会导致折叠时 5 次重建');
+      expect(count, greaterThanOrEqualTo(1));
     });
 
     test('D5 每个导航项有稳定 key（测试与自动化用）', () {

@@ -8,41 +8,33 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
-/// 687：页面转场（697 补鸿蒙）。
+import 'package:himi_syncwatch/core/transitions/cover_slide_transition.dart';
+
+/// 807：页面转场——**纯覆盖滑入**（[CoverSlidePageTransitionsBuilder]，
+/// 常规页基座；新页不透明滑入盖住旧页，旧页零位移零淡出 → 不会两页叠加）；
+/// 海报卡→详情走 **缩放铺满 + 渐隐揭示**（[CardExpandTransition] 路由级
+/// 容器变换，见 `core/transitions/card_expand_transition.dart`）。
 ///
-/// ## 分档
+/// ## 分档历史
 ///
-/// | 平台 | 转场 | 理由 |
+/// | 版本 | 方案 | 弃用原因 |
 /// |---|---|---|
-/// | Android / iOS / **鸿蒙** | `CupertinoPageTransitionsBuilder` | 从右侧滑入，比 Android 默认 Zoom 自然 |
-/// | Windows / macOS / Linux | `FadeUpwardsPageTransitionsBuilder` | 淡入上移，不抢眼 |
+/// | 687 | 触屏 Cupertino 横滑 / 桌面 FadeUpwards | — |
+/// | 706 | 全平台景深推移 | 横滑是「双层同平面反向位移」→ 新旧页重叠感（真机反馈） |
+/// | 762 | 右向帘幕展开（+ M1 卡片展开） | 纯遮罩擦除、无方向纵深，用户反馈「转场不好看」 |
+/// | 803 | iOS 式滑动推入（旧页 1/3 视差） | 用户反馈「两页内容叠在一起 / 不好看」 |
+/// | **807** | 纯覆盖滑入 + 卡片放大揭示 | — |
 ///
-/// ## 为什么不能写成常量 map（697 修复点）
+/// ## 为什么必须运行时构建（697 修复点，勿回退）
 ///
-/// 项目用两套 SDK 构建：
-/// - 鸿蒙用 `flutter_ohos`，`TargetPlatform` 里有 `ohos`；
-/// - 其它平台用 stock Flutter，**枚举里没有 `ohos`**。
-///
-/// 因此 `const PageTransitionsTheme(builders: {TargetPlatform.ohos: ...})`
-/// 会让 stock SDK 直接编译失败。687 当时只列了 5 个平台，鸿蒙于是走框架
-/// 兜底 `ZoomPageTransitionsBuilder`（缩放），不是设计的横滑。
-///
-/// 这里改为**运行时按 `TargetPlatform.values` 构建**：遇到 `name == 'ohos'`
-/// 就按手机档处理，两套 SDK 都能编译。
+/// 项目用两套 SDK 构建：鸿蒙用 `flutter_ohos`（`TargetPlatform` 有 `ohos`），
+/// 其它平台用 stock Flutter（枚举里**没有** `ohos`）。写常量 map 里的
+/// `TargetPlatform.ohos` 会让 stock SDK 编译失败，故按
+/// `TargetPlatform.values` 运行时遍历构建。
 PageTransitionsTheme buildHimiPageTransitions() {
   final builders = <TargetPlatform, PageTransitionsBuilder>{};
   for (final platform in TargetPlatform.values) {
-    builders[platform] = _isTouchFirst(platform)
-        ? const CupertinoPageTransitionsBuilder()
-        : const FadeUpwardsPageTransitionsBuilder();
+    builders[platform] = const CoverSlidePageTransitionsBuilder();
   }
   return PageTransitionsTheme(builders: builders);
-}
-
-/// 是否触屏手机形态（Android / iOS / 鸿蒙）。
-///
-/// 鸿蒙按 `name` 判定——stock Flutter 没有 `TargetPlatform.ohos`。
-bool _isTouchFirst(TargetPlatform platform) {
-  if (platform.name == 'ohos') return true;
-  return platform == TargetPlatform.android || platform == TargetPlatform.iOS;
 }

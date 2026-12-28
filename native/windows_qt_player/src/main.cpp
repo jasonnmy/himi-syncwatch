@@ -28,6 +28,8 @@
 #include <cstdio>     // stderr（控制台日志）
 
 #include "mpv_window.h"
+#include "danmaku_paint_item.h"
+#include "key_router.h"
 #include "pipe_server.h"
 #include "player_state.h"
 
@@ -36,10 +38,45 @@ namespace {
 /// 【673】封面网络磁盘缓存（对齐安卓 NativeLogoLoader 磁盘 LRU）：
 /// Emby 海报响应落盘 64MB LRU——重开面板/重启应用秒开，不再每次
 /// 全量重新下载（真机回归「选集面板封面加载太慢」）。
+/// 699：所有 QML 网络请求（封面/Logo 图片）统一注入 User-Agent。
+///
+/// 【为什么】媒体中转/CDN 网关按 UA 关键词白名单拦截热链，Qt 默认
+/// UA 会被回 520 → 封面全不显示。与主工程 kEmbyUserAgent 同值
+///（test/services/emby_user_agent_test 固化）。
+///
+/// 700：并注入**图片鉴权头**——飞牛 `/v/api/v1/sys/img` 鉴权在请求头
+/// （Authorization+Cookie，实测仅 Authorization 即可），裸请求只回 JSON
+/// 信封 → 选集面板封面全不显示；Emby `/Items/.../Images/` 补
+/// X-Emby-Token 兜底（URL 多带 api_key，缺失时救场）。
+class UaNetworkAccessManager : public QNetworkAccessManager {
+public:
+    using QNetworkAccessManager::QNetworkAccessManager;
+
+protected:
+    QNetworkReply* createRequest(Operation op,
+                                 const QNetworkRequest& req,
+                                 QIODevice* outgoing) override {
+        QNetworkRequest r(req);
+        r.setRawHeader("User-Agent", "HIMI/1.0 (mpv)");
+        const QString url = req.url().toString();
+        const QByteArray token = QtImageAuth::token.toUtf8();
+        if (!token.isEmpty()) {
+            if (url.contains(QLatin1String("/v/api/v1/"))) {
+                r.setRawHeader("Authorization", token);
+                r.setRawHeader("Cookie", "mode=relay");
+            } else if (url.contains(QLatin1String("/Items/")) &&
+                       url.contains(QLatin1String("/Images/"))) {
+                r.setRawHeader("X-Emby-Token", token);
+            }
+        }
+        return QNetworkAccessManager::createRequest(op, r, outgoing);
+    }
+};
+
 class DiskCacheNamFactory : public QQmlNetworkAccessManagerFactory {
 public:
     QNetworkAccessManager* create(QObject* parent) override {
-        auto* nam = new QNetworkAccessManager(parent);
+        auto* nam = new UaNetworkAccessManager(parent);
         auto* cache = new QNetworkDiskCache(nam);
         const QString dir = QStandardPaths::writableLocation(
                                 QStandardPaths::CacheLocation) +
@@ -219,6 +256,10 @@ int main(int argc, char* argv[]) {
     // 【673】封面磁盘缓存必须在 load 前装上（Image 网络源走 NAM）
     static DiskCacheNamFactory namFactory;
     engine.setNetworkAccessManagerFactory(&namFactory);
+    // 695：弹幕自绘渲染（QQuickPaintedItem 单画布，对齐安卓 Canvas 自绘——
+    // 治 QML Text 场景图 N 节点/绑定风暴导致的掉帧）。
+    qmlRegisterType<DanmakuPaintItem>("HimiPlayer", 1, 0, "DanmakuPaint");
+
     engine.rootContext()->setContextProperty("playerState", &state);
     // 694：构建指纹（弹窗角标，真机截图即诊断——终结「还是不行」的
     // 版本歧义）。
@@ -331,6 +372,13 @@ int main(int argc, char* argv[]) {
                         GWLP_HWNDPARENT,
                         reinterpret_cast<LONG_PTR>(
                             reinterpret_cast<HWND>(host->winId())));
+
+    // 695：窗口级键盘路由（Space=暂停/播放、Esc=阶梯返回）。装在两窗上：
+    // 焦点在哪个窗口，按键就在哪个窗口生效（「锁定的窗口」语义）。
+    // QML Shortcut 对 Space 无效（真机回归），统一走事件过滤器。
+    auto* keyRouter = new KeyRouter(&state, &pipe, &mpv, &app);
+    host->installEventFilter(keyRouter);
+    overlay->installEventFilter(keyRouter);
 
     // 位置同步：悬浮层恒贴住宿主客户区（拖动/缩放/最小化/全屏）。
     // 50ms 轮询 + 变化才动（无抖动），宿主活跃时 raise 双保险。
@@ -449,15 +497,64 @@ int main(int argc, char* argv[]) {
     if (!prewarm) showWindows();
 
     auto* syncTimer = new QTimer(&app);
+    ULONGLONG lastOverlayDiag = 0;  // 诊断日志节流（每 2s 一条）
     QObject::connect(syncTimer, &QTimer::timeout, &app,
-                     [host, overlay, syncOverlayGeometry]() {
+                     [host, overlay, syncOverlayGeometry, &lastOverlayDiag,
+                      &mpv]() {
         if (host == nullptr || overlay == nullptr) return;
-        // QQuickWindow（QWindow）没有 isMinimized()，用 visibility 判定
-        const bool show = host->isVisible()
+        // QQuickWindow（QWindow）没有 isMinimized()，用 visibility 判定。
+        // 698 N81：激活态改用系统真值 GetForegroundWindow()（不依赖 Qt
+        // isActive 跨进程回落是否可靠）。Flutter 主窗前台时把 Qt 视频窗 +
+        // 控件层压到底（HWND_BOTTOM），确保「选哪个窗口鼠标就到哪个窗口」
+        // ——主窗可点、无 beep；点视频窗（任务栏）再抬回来。
+        const HWND hostHwnd = reinterpret_cast<HWND>(host->winId());
+        const HWND overlayHwnd = reinterpret_cast<HWND>(overlay->winId());
+        const HWND fg = ::GetForegroundWindow();
+        const bool qtForeground = (fg == hostHwnd) || (fg == overlayHwnd);
+        const bool hostVisible = host->isVisible()
                 && host->visibility() != QWindow::Minimized;
+        const bool show = hostVisible && qtForeground;
         if (overlay->isVisible() != show) {
-            qInfo() << "[overlay] 跟随宿主显隐 ->" << show;
             overlay->setVisible(show);
+        }
+        // 698：**房间模式不压底**——房间两窗要「同一层、始终相邻」，点
+        // 面板窗时把 Qt 视频窗压到 z-order 最底会拆散两窗（真机回归）。
+        // 房间的「一起抬升」由 raisedToFront / raiseTogether 联动处理。
+        if (!qtForeground && !mpv.isRoomLinkageMode()) {
+            // Flutter 主窗前台：把 Qt 窗组压到底，绝不盖住主窗。
+            if (hostHwnd != nullptr) {
+                ::SetWindowPos(hostHwnd, HWND_BOTTOM, 0, 0, 0, 0,
+                               SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+            if (overlayHwnd != nullptr) {
+                ::SetWindowPos(overlayHwnd, HWND_BOTTOM, 0, 0, 0, 0,
+                               SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+        }
+        // 698 N78：点击穿透兜底——失活时给透明控件层加 WS_EX_TRANSPARENT，
+        // 让点击**物理上**穿过透明层落到下层 Flutter 主窗（恢复「选哪个
+        // 窗口鼠标就到哪个窗口」），不再依赖 isActive 判断是否可靠。
+        const HWND oh = reinterpret_cast<HWND>(overlay->winId());
+        if (oh != nullptr) {
+            const LONG_PTR ex = ::GetWindowLongPtrW(oh, GWL_EXSTYLE);
+            const LONG_PTR wanted = show
+                ? (ex & ~static_cast<LONG_PTR>(WS_EX_TRANSPARENT))
+                : (ex | static_cast<LONG_PTR>(WS_EX_TRANSPARENT));
+            if (wanted != ex) {
+                ::SetWindowLongPtrW(oh, GWL_EXSTYLE, wanted);
+            }
+        }
+        // 诊断（每 2s）：定位「主窗在前但控件层仍挡」时用。
+        const ULONGLONG now = ::GetTickCount64();
+        if (now - lastOverlayDiag >= 2000) {
+            lastOverlayDiag = now;
+            qInfo().noquote() << "[overlay-diag] show=" << show
+                              << "hostVisible=" << hostVisible
+                              << "qtForeground=" << qtForeground
+                              << "overlayVisible=" << overlay->isVisible()
+                              << "exStyle=" << Qt::hex
+                              << ::GetWindowLongPtrW(oh, GWL_EXSTYLE)
+                              << Qt::dec;
         }
         if (!show) return;
         syncOverlayGeometry();
@@ -589,7 +686,13 @@ int main(int argc, char* argv[]) {
                                          QStringLiteral("subtitle")) + 1);
                                  state.applyJson(patch);
                              });
-                         } else if (type == QLatin1String("setPaused")) {
+                         } else if (type == QLatin1String("statePatch")) {
+                            // 695：轻量增量状态（网速文本等）——直接并入
+                            // PlayerState，不触发全量解析（全量推送上千弹幕
+                            // 每秒重建 = 「跑一秒停顿一下」根因）。
+                            state.applyJson(
+                                cmd.value(QLatin1String("patch")).toObject());
+                        } else if (type == QLatin1String("setPaused")) {
                              mpv.setPaused(
                                  cmd.value(QLatin1String("paused")).toBool());
                          } else if (type == QLatin1String("seekTo")) {
@@ -610,6 +713,27 @@ int main(int argc, char* argv[]) {
                                  cmd.value(QLatin1String("value")).toString();
                              if (!name.isEmpty()) {
                                  mpv.setProperty(name, value);
+                             }
+                         } else if (type == QLatin1String("getProperty")) {
+                             // 694：回读校验（Anime4K glsl-shaders 是否真
+                             // 挂载）——setProperty 只证明写入，回读才证明
+                             // mpv 接受并挂载。用 sendCommand 回发 propertyValue。
+                             const QString name =
+                                 cmd.value(QLatin1String("name")).toString();
+                             const QString requestId =
+                                 cmd.value(QLatin1String("requestId"))
+                                     .toString();
+                             if (!name.isEmpty()) {
+                                 QJsonObject resp;
+                                 resp.insert(QStringLiteral("type"),
+                                             QStringLiteral("propertyValue"));
+                                 resp.insert(QStringLiteral("requestId"),
+                                             requestId);
+                                 resp.insert(QStringLiteral("name"), name);
+                                 resp.insert(QStringLiteral("value"),
+                                             mpv.readMpvString(
+ name.toUtf8().constData()));
+                                 pipe.sendCommand(resp);
                              }
                          } else if (type == QLatin1String("setHdrMode")) {
                              // 669：HDR 晚绑定——进程提前拉起（起播直接
@@ -680,9 +804,19 @@ int main(int argc, char* argv[]) {
                                     QLatin1String("setWindowVisible")) {
                              // 678：房间弹窗期间让位（分享/搜索/确认框
                              // 会被顶层 Qt 窗盖住）。
-                             mpv.setWindowVisible(
+                             const bool visible =
                                  cmd.value(QLatin1String("visible"))
-                                     .toBool(true));
+                                     .toBool(true);
+                             mpv.setWindowVisible(visible);
+                             // 766：预热窗口（670 隐藏待命）的**首次显示**
+                             // 走 showWindows 全套（show + 680 任务栏条目 +
+                             // overlay）——空房进房永远没有 load，不补就
+                             // 「只剩面板窗」（真机回归 hostVisible 恒
+                             // false）。后续 678 让位恢复只 setVisible，
+                             // 不抢焦点（windowsShown 已置位）。
+                             if (visible && !windowsShown) {
+                                 showWindows();
+                             }
                          } else if (type == QLatin1String("stop")) {
                              // 680：删除「正在播放的资源」→ 卸载媒体
                              //（只 pause 会让画面停在最后一帧）
@@ -727,6 +861,15 @@ int main(int argc, char* argv[]) {
                          patch.insert(QStringLiteral("durationMs"), dur);
                          state.applyJson(patch);
                      });
+    // 695：首帧即就绪（占位「请从资源面板选择要播放的内容」常驻根治）——
+    // playerReady 不再等 Dart 推送节奏，Qt 侧 mpv 首帧信号权威置位。
+    QObject::connect(&mpv, &MpvWindow::firstFrameRendered, &state,
+                     [&state]() {
+                         QJsonObject patch;
+                         patch.insert(QStringLiteral("playerReady"), true);
+                         state.applyJson(patch);
+                     });
+
     QObject::connect(&mpv, &MpvWindow::pausedChanged, &state,
                      [&](bool paused) {
                          QJsonObject patch;
@@ -753,6 +896,8 @@ int main(int argc, char* argv[]) {
         pb.insert(QStringLiteral("paused"), state.paused());
         pb.insert(QStringLiteral("rate"), state.speed());
         pb.insert(QStringLiteral("buffering"), state.buffering());
+        // 699：eof 活跃位（Dart 防抖后复核「eof 仍成立」）。
+        pb.insert(QStringLiteral("eof"), mpv.eofReached());
         pipe.sendPlayback(pb);
     });
     const auto flushPlaybackSoon = [playbackTimer]() {
@@ -765,7 +910,7 @@ int main(int argc, char* argv[]) {
 
     // 边沿（暂停/播放）立即发，不等节流。
     QObject::connect(&mpv, &MpvWindow::pausedChanged, &app,
-                     [&pipe, &state](bool paused) {
+                     [&mpv, &pipe, &state](bool paused) {
                          QJsonObject pb;
                          pb.insert(QStringLiteral("positionMs"),
                                    state.positionMs());
@@ -775,6 +920,8 @@ int main(int argc, char* argv[]) {
                          pb.insert(QStringLiteral("rate"), state.speed());
                          pb.insert(QStringLiteral("buffering"),
                                    state.buffering());
+                         // 699：eof 活跃位（防抖后复核用）。
+                         pb.insert(QStringLiteral("eof"), mpv.eofReached());
                          pipe.sendPlayback(pb);
                      });
 

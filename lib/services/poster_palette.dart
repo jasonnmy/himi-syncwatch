@@ -1,4 +1,8 @@
+import 'package:himi_syncwatch/services/emby_user_agent.dart';
 import 'dart:async';
+
+import 'package:color_thief_dart/color_thief_dart.dart' as thief;
+import 'package:palette_generator/palette_generator.dart';
 import 'dart:typed_data';
 
 import 'package:cached_network_image/cached_network_image.dart';
@@ -82,6 +86,361 @@ class PosterPalette {
   static final Map<String, Future<List<Color>?>> _inflight =
       <String, Future<List<Color>?>>{};
 
+  /// 698 N53：dominant 取色结果（占比最大簇 + 辅簇）。
+  ///
+  /// 过滤：剔除近白（L>0.88）、近黑（L<0.07）、近灰（S<0.04）像素；
+  /// K-means 6 簇取占比最大簇为 dominant、次大为 secondary。
+  static (Color, Color?) computeDominant(Uint8List rgba, int width, int height) {
+    if (width <= 0 || height <= 0 || rgba.length < width * height * 4) {
+      return (const Color(0xFF808080), null);
+    }
+    // ① 过滤 + 收集（698 N54：y 加权——像素权重 1+0.8×y/h，越靠下
+    // 权重越高 → 主导色偏向海报下半部，与轮播底缘渐隐带天然协调，
+    // 根治「主色和海报色上下不搭」）。
+    final pts = <(HSLColor, double)>[];
+    final total = width * height;
+    var stride = (total / targetSamples).ceil();
+    if (stride < 1) stride = 1;
+    for (var i = 0; i < total; i += stride) {
+      final o = i * 4;
+      if (rgba[o + 3] < 128) continue;
+      final hsl = HSLColor.fromColor(
+          Color.fromARGB(255, rgba[o], rgba[o + 1], rgba[o + 2]));
+      if (hsl.lightness > 0.88) continue; // 近白剔除
+      if (hsl.lightness < 0.07) continue; // 近黑剔除
+      if (hsl.saturation < 0.04) continue; // 近灰剔除
+      final y = i ~/ width;
+      pts.add((hsl, 1.0 + 0.8 * y / height));
+    }
+    if (pts.isEmpty) return (const Color(0xFF808080), null);
+
+    // ② K-means 6 簇（轻量迭代——像素量小，8 轮收敛足够）。
+    const k = 6;
+    final centers = <HSLColor>[];
+    for (var i = 0; i < k; i++) {
+      centers.add(pts[(i * pts.length) ~/ k].$1);
+    }
+    var assigns = List<int>.filled(pts.length, 0);
+    for (var iter = 0; iter < 8; iter++) {
+      for (var i = 0; i < pts.length; i++) {
+        var best = 0;
+        var bestD = double.infinity;
+        for (var c = 0; c < k; c++) {
+          final d = _hslDist(pts[i].$1, centers[c]);
+          if (d < bestD) {
+            bestD = d;
+            best = c;
+          }
+        }
+        assigns[i] = best;
+      }
+      // 簇均值更新（H 圆均值；**y 加权**——下半像素权重高）。
+      final sums = List.generate(k, (_) => <double>[0, 0, 0, 0]);
+      for (var i = 0; i < pts.length; i++) {
+        final c = assigns[i];
+        final w = pts[i].$2;
+        final hRad = pts[i].$1.hue * 3.1415926535 / 180;
+        sums[c][0] += _cos(hRad) * w;
+        sums[c][1] += _sin(hRad) * w;
+        sums[c][2] += pts[i].$1.lightness * w;
+        sums[c][3] += w;
+      }
+      for (var c = 0; c < k; c++) {
+        if (sums[c][3] <= 0) continue;
+        final hue = (_atan2(sums[c][1], sums[c][0]) * 180 / 3.1415926535 + 360) % 360;
+        centers[c] = HSLColor.fromAHSL(
+            1, hue, centers[c].saturation, sums[c][2] / sums[c][3]);
+      }
+    }
+
+    // ③ 加权占比排序 → top2。
+    final counts = List<double>.filled(k, 0);
+    for (var i = 0; i < pts.length; i++) {
+      counts[assigns[i]] += pts[i].$2;
+    }
+    final order = [for (var c = 0; c < k; c++) c]
+      ..sort((a, b) => counts[b].compareTo(counts[a]));
+    final dom = centers[order[0]].toColor();
+    final sec = counts[order[1]] > 0 ? centers[order[1]].toColor() : null;
+    return (dom, sec);
+  }
+
+  static double _cos(double x) {
+    // 8 阶泰勒（x∈[-π,π] 足够准）。
+    final x2 = x * x;
+    return 1 - x2 / 2 * (1 - x2 / 12 * (1 - x2 / 30 * (1 - x2 / 56 * (1 - x2 / 90))));
+  }
+
+  static double _sin(double x) {
+    final x2 = x * x;
+    return x * (1 - x2 / 6 * (1 - x2 / 20 * (1 - x2 / 42 * (1 - x2 / 72))));
+  }
+
+  static double _atan2(double y, double x) {
+    if (x.abs() > y.abs()) {
+      final t = y / x;
+      final a = t * (0.97239411 - 0.19194795 * t * t);
+      return x > 0 ? a : (y >= 0 ? a + 3.14159265 : a - 3.14159265);
+    }
+    final t = x / y;
+    final a = 1.57079633 - t * (0.97239411 - 0.19194795 * t * t);
+    return y > 0 ? a : -a;
+  }
+
+  /// K-means 距离（H 色相圆距 + L/S 加权）。
+  static double _hslDist(HSLColor a, HSLColor b) {
+    final dh = ((a.hue - b.hue + 540) % 360) - 180;
+    final dl = a.lightness - b.lightness;
+    final ds = a.saturation - b.saturation;
+    return dh * dh * 0.5 + dl * dl * 2.0 + ds * ds;
+  }
+
+  /// 698 N57：同色调派生（提亮版）——H 保留、L 压 0.22~0.32（N53 的
+  /// 0.11~0.18 太暗，用户反馈提亮）、S ×0.75 上限 0.54；深色保底
+  ///（dominant L<0.20 → 提 0.28 防丢色相）。
+  /// 返回 `(top(保底/主调), mid(L0.30), base(L0.22))`；双色流动：色相
+  /// 向辅簇微移（top 15% / mid 8% / base 5%）。
+  static (Color, Color, Color) ambientTrio(Color dominant, Color? secondary) {
+    final src = HSLColor.fromColor(dominant);
+    var s = src.saturation * 0.75;
+    if (s > 0.54) s = 0.54;
+    var l = src.lightness.clamp(0.22, 0.32);
+    if (src.lightness < 0.20) l = 0.28; // 深色保底
+
+    double flowHue(double t) {
+      if (secondary == null) return src.hue;
+      final sh = HSLColor.fromColor(secondary).hue;
+      final dh = ((sh - src.hue + 540) % 360) - 180;
+      return (src.hue + dh * t + 360) % 360;
+    }
+
+    Color at(double t, double lightness) =>
+        HSLColor.fromAHSL(1, flowHue(t), s, lightness).toColor();
+    return (at(0.15, l), at(0.08, 0.30), at(0.05, 0.22));
+  }
+
+  /// 698 N55：设计调色板——**palette_generator（Vibrant.js 同源六 swatch
+  /// 目标法）+ color_thief（MMCQ）交叉验证**，替代自研 K-means。
+  ///
+  /// - 基调（背景底色）= **下半区** darkMuted ?? muted ?? darkVibrant
+  ///   ——下半区取色与轮播底缘渐隐带天然协调（根治上下不搭）；
+  /// - 晕染（邻色）= 全图 vibrant ?? lightVibrant（鲜色 subtle 混入）；
+  /// - color_thief 交叉验证：MMCQ top 色与基调色相接近（≤60°）则采用
+  ///   thief 色（两边都认 = 可靠）；差太远信 palette（目标法更设计导向）；
+  ///   palette 全空时 thief 顶色兜底。
+  /// 测试注入（PaletteGenerator 真异步在 fake-async 测试环境不推进
+  /// ——测试注入同步实现；生产走六 swatch + thief 交叉验证）。
+  static Future<(Color, Color?)> Function(ui.Image image)? debugExtractPalette;
+
+  static Future<(Color, Color?)> extractDesignPalette(ui.Image image) async {
+    if (debugExtractPalette != null) return debugExtractPalette!(image);
+    final w = image.width.toDouble();
+    final h = image.height.toDouble();
+    PaletteGenerator? full;
+    PaletteGenerator? lower;
+    // spec 过滤（近白/近黑/近灰剔除）——替代默认 avoidRedBlackWhite
+    //（默认会避开红色系，红色海报主色丢失的元凶）。
+    // PaletteFilter 语义：true = 保留（include）——spec 三剔除的反面。
+    bool specFilter(HSLColor hsl) =>
+        hsl.lightness <= 0.88 &&
+        hsl.lightness >= 0.07 &&
+        hsl.saturation >= 0.04;
+    try {
+      // fromByteData（纯字节，不碰 dart:ui——比 fromImage 稳）。
+      final bytes =
+          await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+      if (bytes != null) {
+        final encoded =
+            EncodedImage(bytes, width: image.width, height: image.height);
+        full = await PaletteGenerator.fromByteData(encoded,
+            maximumColorCount: 16, filters: [specFilter]);
+        lower = await PaletteGenerator.fromByteData(
+          encoded,
+          region: Rect.fromLTWH(0, h / 2, w, h / 2),
+          maximumColorCount: 16,
+          filters: [specFilter],
+        );
+      }
+    } catch (_) {
+      // palette 失败走 thief 兜底。
+    }
+
+    final baseSwatch = lower?.darkMutedColor ??
+        lower?.mutedColor ??
+        lower?.darkVibrantColor ??
+        lower?.dominantColor ?? // 下半区主导色兜底（上下协调关键）
+        full?.darkMutedColor ??
+        full?.mutedColor ??
+        full?.darkVibrantColor ??
+        full?.dominantColor;
+    final washSwatch = full?.vibrantColor ?? full?.lightVibrantColor;
+
+    Color? base = baseSwatch?.color;
+    Color? wash = washSwatch?.color;
+
+    // color_thief 交叉验证（RGBA 像素）。
+    try {
+      final data = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+      if (data != null) {
+        final rgba = data.buffer.asUint8List();
+        final top = await thief.getPaletteFromBytes(
+            rgba, image.width, image.height, 5, 10);
+        if (top != null && top.isNotEmpty) {
+          final topColor = Color.fromARGB(255, top[0][0], top[0][1], top[0][2]);
+          if (base == null) {
+            base = topColor; // 兜底
+          } else {
+            final dh = ((HSLColor.fromColor(topColor).hue -
+                        HSLColor.fromColor(base).hue +
+                        540) %
+                    360) -
+                180;
+            if (dh.abs() <= 60) {
+              base = topColor; // 两边都认 → 采用 thief 顶色
+            }
+          }
+        }
+      }
+    } catch (_) {
+      // thief 失败保持 palette 结果。
+    }
+
+    if (base == null) return (const Color(0xFF3A3A3A), wash);
+    return (base, wash);
+  }
+
+  /// 测试注入（真异步解码在 fake-async 测试环境不推进）。
+  static Future<LightField?> Function(ui.Image image)? debugExtractLightField;
+
+  /// 698 N56：海报光场数据（多色调色板 + 3×3 网格光影 + 基调）。
+  static Future<LightField?> extractLightField(ui.Image image) async {
+    if (debugExtractLightField != null) return debugExtractLightField!(image);
+    // ① 多色调色板：thief 6 色 + palette 六 swatch 合并去重（4~6 色）。
+    final swatchColors = <Color>[];
+    Color? base;
+    try {
+      final bytes = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+      if (bytes == null) return null;
+      final rgba = bytes.buffer.asUint8List();
+      final w = image.width;
+      final h = image.height;
+
+      // palette 六 swatch。
+      bool specFilter(HSLColor hsl) =>
+          hsl.lightness <= 0.88 &&
+          hsl.lightness >= 0.07 &&
+          hsl.saturation >= 0.04;
+      try {
+        final encoded = EncodedImage(bytes, width: w, height: h);
+        final full = await PaletteGenerator.fromByteData(encoded,
+            maximumColorCount: 16, filters: [specFilter]);
+        final lower = await PaletteGenerator.fromByteData(encoded,
+            region: Rect.fromLTWH(0, h / 2, w.toDouble(), h / 2),
+            maximumColorCount: 16,
+            filters: [specFilter]);
+        for (final sc in [
+          full.vibrantColor,
+          full.lightVibrantColor,
+          full.darkVibrantColor,
+          full.mutedColor,
+          full.lightMutedColor,
+          full.darkMutedColor,
+        ]) {
+          if (sc != null) swatchColors.add(sc.color);
+        }
+        base = lower.darkMutedColor?.color ??
+            lower.mutedColor?.color ??
+            lower.darkVibrantColor?.color ??
+            lower.dominantColor?.color ??
+            full.darkMutedColor?.color ??
+            full.mutedColor?.color ??
+            full.darkVibrantColor?.color ??
+            full.dominantColor?.color;
+      } catch (_) {
+        // palette 失败走 thief。
+      }
+
+      // thief 6 色并入。
+      try {
+        final top = await thief.getPaletteFromBytes(rgba, w, h, 6, 10);
+        if (top != null) {
+          for (final c in top) {
+            swatchColors.add(Color.fromARGB(255, c[0], c[1], c[2]));
+          }
+        }
+      } catch (_) {
+        // thief 失败忽略。
+      }
+
+      // 去重（色相+明度近似 12°/0.08 内视为同色）→ 上限 6 色。
+      final palette = <Color>[];
+      for (final c in swatchColors) {
+        final ch = HSLColor.fromColor(c);
+        final dup = palette.any((p) {
+          final ph = HSLColor.fromColor(p);
+          final dh = ((ch.hue - ph.hue + 540) % 360) - 180;
+          return dh.abs() < 12 && (ch.lightness - ph.lightness).abs() < 0.08;
+        });
+        if (!dup && palette.length < 6) palette.add(c);
+      }
+
+      // ② 3×3 网格光影：每格像素均色 + 亮度。
+      final grid = <(Color, double)>[];
+      for (var gy = 0; gy < 3; gy++) {
+        for (var gx = 0; gx < 3; gx++) {
+          final x0 = w * gx ~/ 3;
+          final x1 = w * (gx + 1) ~/ 3;
+          final y0 = h * gy ~/ 3;
+          final y1 = h * (gy + 1) ~/ 3;
+          var r = 0, g = 0, b = 0, n = 0;
+          for (var y = y0; y < y1; y++) {
+            for (var x = x0; x < x1; x++) {
+              final o = (y * w + x) * 4;
+              if (rgba[o + 3] < 128) continue;
+              r += rgba[o];
+              g += rgba[o + 1];
+              b += rgba[o + 2];
+              n++;
+            }
+          }
+          if (n == 0) {
+            grid.add((base ?? const Color(0xFF808080), 0.2));
+            continue;
+          }
+          final c = Color.fromARGB(255, r ~/ n, g ~/ n, b ~/ n);
+          grid.add((c, HSLColor.fromColor(c).lightness));
+        }
+      }
+
+      if (palette.isEmpty && base != null) palette.add(base);
+      // 698 N58：底缘带原色（y>0.90 像素均色）——渐变顶带直接用它，
+      // 与轮播底缘机械同色（零分割回归，根治首页分割感）。
+      var er = 0, eg = 0, eb = 0, en = 0;
+      final ey0 = (h * 0.90).floor();
+      for (var y = ey0; y < h; y++) {
+        for (var x = 0; x < w; x++) {
+          final o = (y * w + x) * 4;
+          if (rgba[o + 3] < 128) continue;
+          er += rgba[o];
+          eg += rgba[o + 1];
+          eb += rgba[o + 2];
+          en++;
+        }
+      }
+      final edge = en == 0
+          ? (base ?? palette.first)
+          : Color.fromARGB(255, er ~/ en, eg ~/ en, eb ~/ en);
+      return LightField(
+        base: base ?? palette.first,
+        palette: palette.isEmpty ? [const Color(0xFF808080)] : palette,
+        grid: grid,
+        edge: edge,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// 清空缓存与调试注入（测试用）。
   static void debugReset() {
     _cache.clear();
@@ -114,19 +473,30 @@ class PosterPalette {
     return _raw(url, headers: headers);
   }
 
+  /// 698 N46：**底部垂直三带取色**（背景色场专用）——返回
+  /// `[顶衔接色, 中主色, 底深调色]`，分别取自海报底部三带：
+  /// y 0.90~1.0（底缘，衔接轮播零分割）/ 0.75~0.90 / 0.60~0.75。
+  /// 每带 4-bit 量化取高频桶均色；空带向邻带借（保 3 色恒定）。
+  /// 缓存 key `url#bottom3` 与全图 trio 共存；失败返回 null。
+  static Future<List<Color>?> extractTrioBottom(String url,
+      {Map<String, String>? headers}) {
+    return _raw(url, headers: headers, bottom: true);
+  }
+
   /// 读取原始三色组（缓存存 raw，压暗/提亮/中深在各入口按需派生）。
   static Future<List<Color>?> _raw(String url,
-      {Map<String, String>? headers}) async {
+      {Map<String, String>? headers, bool bottom = false}) async {
     if (url.isEmpty) return null;
-    final hit = _cache.remove(url);
+    final key = bottom ? '$url#bottom3' : url;
+    final hit = _cache.remove(key);
     if (hit != null) {
-      _cache[url] = hit;
+      _cache[key] = hit;
       return hit;
     }
-    final pending = _inflight[url];
+    final pending = _inflight[key];
     if (pending != null) return pending;
-    final future = _load(url, headers: headers);
-    _inflight[url] = future;
+    final future = _load(url, headers: headers, bottom: bottom);
+    _inflight[key] = future;
     try {
       return await future;
     } finally {
@@ -135,20 +505,21 @@ class PosterPalette {
   }
 
   static Future<List<Color>?> _load(String url,
-      {Map<String, String>? headers}) async {
+      {Map<String, String>? headers, bool bottom = false}) async {
     try {
-      final source =
-          await (debugImageLoader ?? _loadImage)(url, headers: headers)
-              .timeout(debugTimeout);
+      final source = await (debugImageLoader ?? _loadImageWithRetry)(url,
+              headers: headers)
+          .timeout(debugTimeout);
       if (source == null) return null;
       final small = await _downscale(source, sampleSize);
       try {
         final data = await small.toByteData(format: ui.ImageByteFormat.rawRgba);
         if (data == null) return null;
-        final colors =
-            compute(data.buffer.asUint8List(), small.width, small.height);
+        final colors = bottom
+            ? computeBottom(data.buffer.asUint8List(), small.width, small.height)
+            : compute(data.buffer.asUint8List(), small.width, small.height);
         if (colors.isEmpty) return null;
-        _putCache(url, colors);
+        _putCache(bottom ? '$url#bottom3' : url, colors);
         return colors;
       } finally {
         small.dispose();
@@ -158,9 +529,86 @@ class PosterPalette {
     }
   }
 
+  /// 698 N46：底部垂直三带取色——`[顶衔接色, 中主色, 底深调色]`。
+  /// 三带：y ∈ [0.90, 1.0] / [0.75, 0.90] / [0.60, 0.75]；每带 4-bit
+  /// 量化分桶取最高频桶均色（带内近黑/近白不滤——底段本就深）；
+  /// 空带（全透明/噪点）向下方邻带借、仍空则整体失败返回空表。
+  static List<Color> computeBottom(Uint8List rgba, int width, int height) {
+    if (width <= 0 || height <= 0) return const [];
+    if (rgba.length < width * height * 4) return const [];
+    const bands = <(double, double)>[
+      (0.90, 1.0), // 底缘衔接带（顶段渐变起点）
+      (0.75, 0.90), // 中主色带
+      (0.60, 0.75), // 深调色带
+    ];
+    final result = <Color>[];
+    for (final (y0, y1) in bands) {
+      final counts = <int, int>{};
+      final sums = <int, List<int>>{};
+      // floor 半开区间 [y0h, y1h)：三带不重叠；极小图保底至少 1 行。
+      var rowStart = (height * y0).floor();
+      var rowEnd = (height * y1).floor();
+      if (rowEnd <= rowStart) rowEnd = rowStart + 1;
+      if (rowEnd > height) rowEnd = height;
+      if (rowStart < 0) rowStart = 0;
+      for (var y = rowStart; y < rowEnd; y++) {
+        for (var x = 0; x < width; x++) {
+          final offset = (y * width + x) * 4;
+          if (rgba[offset + 3] < 128) continue;
+          final r = rgba[offset];
+          final g = rgba[offset + 1];
+          final b = rgba[offset + 2];
+          final key = (r >> 4) << 8 | (g >> 4) << 4 | (b >> 4);
+          counts[key] = (counts[key] ?? 0) + 1;
+          final sum = sums[key] ??= <int>[0, 0, 0];
+          sum[0] += r;
+          sum[1] += g;
+          sum[2] += b;
+        }
+      }
+      if (counts.isEmpty) {
+        // 空带向下方邻带借（result 顺序顶→底，已收的是更靠顶的带）。
+        if (result.isNotEmpty) result.add(result.last);
+        continue;
+      }
+      var bestKey = 0;
+      var bestCount = -1;
+      counts.forEach((key, count) {
+        if (count > bestCount) {
+          bestCount = count;
+          bestKey = key;
+        }
+      });
+      final sum = sums[bestKey]!;
+      result.add(Color.fromARGB(
+        255,
+        sum[0] ~/ bestCount,
+        sum[1] ~/ bestCount,
+        sum[2] ~/ bestCount,
+      ));
+    }
+    return result;
+  }
+
+  /// 700（补充 C#7）：带一次退避重试的图加载——弱网瞬断下第一发失败后
+  /// 短退避再试一次，仍失败才回 null（背景色不至于常年不生效）。
+  static Future<ui.Image?> _loadImageWithRetry(String url,
+      {Map<String, String>? headers, int attempts = 2}) async {
+    for (var i = 0; i < attempts; i++) {
+      final img = await _loadImage(url, headers: headers);
+      if (img != null) return img;
+      if (i < attempts - 1) {
+        await Future<void>.delayed(const Duration(milliseconds: 350));
+      }
+    }
+    return null;
+  }
+
   static Future<ui.Image?> _loadImage(String url,
       {Map<String, String>? headers}) {
-    final provider = CachedNetworkImageProvider(url, headers: headers);
+    // 699：UA 白名单网关拦截（见 kEmbyUserAgent）。
+    final provider =
+        CachedNetworkImageProvider(url, headers: withEmbyUa(headers));
     final completer = Completer<ui.Image?>();
     final stream = provider.resolve(const ImageConfiguration());
     late ImageStreamListener listener;
@@ -176,6 +624,42 @@ class PosterPalette {
     );
     stream.addListener(listener);
     return completer.future;
+  }
+
+  /// 700：沉浸式氛围背景取色源——`dominant → muted → null`（调用方兜底
+  /// `#0B0B0D`）。图缩到 **128px** 再跑 palette_generator（性能）；
+  /// 解析失败/加载失败一律回 null（绝不抛错）。
+  ///
+  /// 测试注入：[debugImageLoader]（图源）与 [debugExtractAmbientSource]
+  ///（palette 步骤——真 PaletteGenerator 异步在 fake-async 测试环境不推进）。
+  static Future<Color?> Function(ui.Image image)? debugExtractAmbientSource;
+
+  static Future<Color?> extractAmbientSource(String url,
+      {Map<String, String>? headers}) async {
+    try {
+      final source = await (debugImageLoader ?? _loadImageWithRetry)(url,
+          headers: headers);
+      if (source == null) return null;
+      final small = await _downscale(source, 128);
+      try {
+        if (debugExtractAmbientSource != null) {
+          return await debugExtractAmbientSource!(small);
+        }
+        final bytes =
+            await small.toByteData(format: ui.ImageByteFormat.rawRgba);
+        if (bytes == null) return null;
+        final encoded =
+            EncodedImage(bytes, width: small.width, height: small.height);
+        final palette =
+            await PaletteGenerator.fromByteData(encoded, maximumColorCount: 8);
+        final swatch = palette.dominantColor ?? palette.mutedColor;
+        return swatch?.color;
+      } finally {
+        small.dispose();
+      }
+    } catch (_) {
+      return null;
+    }
   }
 
   static Future<ui.Image> _downscale(ui.Image source, int size) async {
@@ -340,8 +824,30 @@ class PosterPalette {
     return hsl.toColor();
   }
 
+  /// 698 N41 页面背景**纯平色**（主题色退出背景）：深 #0F1116 / 浅
+  /// #F4F5F7（由 scaffoldBackgroundColor 传入）。[glow] 非空时顶部叠
+  /// 主题色氛围光带（α6%、向下渐隐，首页不传）。
+  static Gradient pageFlat(Color base, {Color? glow}) {
+    if (glow == null) {
+      return LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        colors: [base, base, base],
+      );
+    }
+    final glowMix = Color.lerp(base, glow, 0.06)!;
+    return LinearGradient(
+      begin: Alignment.topCenter,
+      end: Alignment.bottomCenter,
+      colors: [glowMix, base, base],
+      stops: const [0.0, 0.18, 1.0], // 顶部 ~150px 渐隐到平色
+    );
+  }
+
   /// 页面背景垂直渐变：顶部 [accent] 主色 → 底部 [base] 页面底色。
   /// [accent] 为 null 时整页保持 [base]（与取色前视觉一致）。
+  /// 【N41 起弃用：主题色退出背景——改用 [pageFlat]。】
+  @Deprecated('698 N41: 主题色退出背景，改用 pageFlat')
   static LinearGradient pageGradient(Color? accent, Color base) {
     if (accent == null) {
       return LinearGradient(
@@ -402,4 +908,31 @@ class _Bucket {
   final Color color;
   final double luma;
   final int count;
+}
+
+/// 织物微粒噪点层（698 N43）：确定性种子细点阵——微亮/微暗交替 3~5%
+/// 亮度差，静态一次绘制（随背景铺满），玻璃折射穿出细腻织纹。
+/// 织物微粒噪点蒙层（698 N43）：确定性种子细点阵（微亮/微暗 α 低），
+/// 全局叠一层出胶片颗粒/织物细粒感——玻璃折射穿出细腻微纹理。
+
+/// 698 N56：海报光场数据——多色调色板 + 3×3 网格光影 + 基调。
+class LightField {
+  const LightField({
+    required this.base,
+    required this.palette,
+    required this.grid,
+    required this.edge,
+  });
+
+  /// 基调（下半区 darkMuted——S 曲线打底源）。
+  final Color base;
+
+  /// 多色调色板（4~6 色，thief + palette 合并去重）。
+  final List<Color> palette;
+
+  /// 3×3 网格（9 格：格均色 + 亮度 0~1）。
+  final List<(Color, double)> grid;
+
+  /// 698 N58：底缘带原色（渐变顶带零分割衔接色）。
+  final Color edge;
 }

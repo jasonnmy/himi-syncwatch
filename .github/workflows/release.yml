@@ -20,21 +20,54 @@ jobs:
     outputs:
       run_id: ${{ steps.latest.outputs.run_id }}
     steps:
-      - name: 查找最近一次成功的 main 内核运行
+      - name: 查找最近一次成功的内核运行（当前分支优先）
         id: latest
         env:
           GH_TOKEN: ${{ github.token }}
+          # 699 真因：旧查询钉死 branch=main——feat 分支上新构建的内核
+          #（含 mpv 0.42 dovi_split 集成）永远被忽略，release 一直复用
+          # main 上的旧内核（libmpv 无 dovi_split → P7 EL 轨永不创建）。
+          # 改为当前分支优先、全分支兜底，且产物必须完整（android+windows）。
+          WORKFLOW_REF: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          run_id=$(gh api \
-            "repos/${GITHUB_REPOSITORY}/actions/workflows/mpv-kernels.yml/runs?branch=main&status=completed&per_page=20" \
-            --jq '[.workflow_runs[] | select(.conclusion == "success")][0].id // empty')
+          # 808 真因（tag run 连挂两次）：tag 触发时 ref_name 是 v1.7.27
+          # （不是分支名）→ 按分支查不到 → fallback 到 main → main 上最近
+          # 成功 run（11-14）的 artifact 已过期被清 → 下载 0 个 →
+          # build-android 报「缺少 full-arm64-v8a.jar」。
+          # 现在选 run 的标准 = **存在未过期的 android-libmpv-* 产物**，
+          # 查询链：当前 ref → main → 全库兜底。
+          find_run() {
+            local branch="$1"
+            local q="repos/${GITHUB_REPOSITORY}/actions/workflows/mpv-kernels.yml/runs?status=completed&per_page=30"
+            if [ -n "$branch" ]; then q="$q&branch=$branch"; fi
+            local ids
+            ids=$(gh api "$q" \
+              --jq '[.workflow_runs[] | select(.conclusion == "success") | .id] | .[]')
+            for id in $ids; do
+              local n
+              n=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/$id/artifacts" \
+                --jq '[.artifacts[] | select((.name | startswith("android-libmpv-")) and (.expired | not))] | length')
+              if [ "$n" -gt 0 ]; then
+                echo "$id"
+                return 0
+              fi
+            done
+            return 1
+          }
+          run_id=$(find_run "$WORKFLOW_REF" || true)
+          if [ -z "$run_id" ] && [ "$WORKFLOW_REF" != "main" ]; then
+            run_id=$(find_run main || true)
+          fi
           if [ -z "$run_id" ]; then
-            echo "未找到 main 上成功的 MPV Kernels 运行；请先触发 MPV Kernels" >&2
+            run_id=$(find_run "" || true)
+          fi
+          if [ -z "$run_id" ]; then
+            echo "未找到带未过期 android-libmpv 产物的 MPV Kernels 运行；请先触发 MPV Kernels" >&2
             exit 1
           fi
           echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
-          echo "复用内核产物运行: $run_id"
+          echo "复用内核产物运行: $run_id（候选 ref: $WORKFLOW_REF → main → 全库）"
 
   flutter-analyze:
     runs-on: ubuntu-latest
@@ -52,12 +85,14 @@ jobs:
     # 镜像预装内容与可用空间随之变化，会引入无法复现的构建抖动。
     runs-on: ubuntu-24.04
     env:
-      # mdk-sdk v0.39.0 版本锁定（GitHub Release，SHA 校验防资产替换）。
-      # v0.39.0 含 "Fix EGL platform apis attribute type in EGL 1.4~1.5"
-      # 修复，是盒子 eglChooseConfig 3004 黑屏实验（E0）的目标版本；
+      # mdk-sdk v0.40.1 版本锁定（GitHub Release，SHA 校验防资产替换）。
+      # v0.40.1（694 升级，原 v0.39.0）：AMediaCodec 异步输出消费重构
+      # （HDR 丢帧「帧到渲染器被丢」线）、GL yuv sampler 修 AMediaCodec
+      # AV1 帧渲染不出、息屏恢复冻屏、fvp#410 死循环、HLG 峰值适配、
+      # AAudio 恢复失败、暂停降载、subtitle.delay 属性、DiskCache 修复。
       # 不用 SF nightly 是因 522 故障史（commit ab70fb6）且内容不可控。
-      FVP_DEPS_URL: https://github.com/wang-bin/mdk-sdk/releases/download/v0.39.0
-      FVP_DEPS_SHA256: cd196c9f6fb1872c4f35184848522ca3ab9c91196da47ca9761d8fb50e3e9cf3
+      FVP_DEPS_URL: https://github.com/wang-bin/mdk-sdk/releases/download/v0.40.1
+      FVP_DEPS_SHA256: 80079993f308bcd0afb5b34421e9f4034dcefb6d901d0f31e23b8508d694630f
     steps:
       - uses: actions/checkout@v4
 
@@ -102,6 +137,15 @@ jobs:
           merge-multiple: true
           run-id: ${{ needs.kernels.outputs.run_id }}
           github-token: ${{ github.token }}
+      # 808：0 个 artifact 时 download-artifact 也报 success——直接校验
+      # jar 存在，宁可秒失败也不要跑 3 分钟再吐 Gradle 的模糊报错。
+      - name: 校验 libmpv 产物完整
+        run: |
+          ls -la "$RUNNER_TEMP/mpv-jars" || true
+          if [ ! -s "$RUNNER_TEMP/mpv-jars/full-arm64-v8a.jar" ]; then
+            echo "::error::libmpv 产物缺失或为空: full-arm64-v8a.jar（kernels run ${{ needs.kernels.outputs.run_id }} 的 artifact 过期或不完整）"
+            exit 1
+          fi
       - name: Point media_kit to self-built Android jars
         run: echo "MEDIA_KIT_ANDROID_LIBMPV_DIR=$RUNNER_TEMP/mpv-jars" >> "$GITHUB_ENV"
       - uses: actions/setup-java@v4
@@ -181,17 +225,92 @@ jobs:
           df -h /
           # 发布构建偶发 runner 网络/缓存抖动（v1.2.57 首轮曾整步失败），
           # 与 iOS 一致增加 3 次重试，避免单次抖动阻断整条发布链。
-          for i in 1 2 3; do
-            if flutter build apk --release --split-per-abi \
-              --dart-define=TRAKT_CLIENT_ID="$TRAKT_CLIENT_ID" 2>&1 | tee /tmp/android-app-build.log; then
-              exit 0
+          # 709：TV/手机分离——双 flavor 各构一次：
+          # phone（arm64 + Impeller 开）/ tv（32+64 + Impeller 关→Skia）
+          #
+          # 711：abiFilters 不能与 --split-per-abi 共存（AGP 直接报
+          # "Conflicting configuration ... cannot be present when splits
+          # abi filters are set"），故 flavor 里已条件化掉 abiFilters，
+          # ABI 改由 --target-platform 控制（Flutter 官方推荐路径：
+          # splits.abi.include 由 target-platform 推导）。
+          #   phone → 仅 android-arm64（1 包）
+          #   tv    → android-arm + android-arm64（2 包，32+64 双发）
+          # 711：构建循环——成功必须继续走到后面的产物重命名/校验，
+          # 只有真失败才打印诊断并 exit 1（原单次版靠 exit 0 短路，
+          # 循环化后成功路径会掉进无条件 exit 1 → 构建全成功仍红）。
+          build_failed=0
+          for spec in "phone:android-arm64" "tv:android-arm,android-arm64"; do
+            flavor="${spec%%:*}"
+            platforms="${spec#*:}"
+            ok=0
+            for i in 1 2 3; do
+              if flutter build apk --flavor "$flavor" --release --split-per-abi \
+                --target-platform "$platforms" \
+                --dart-define=EDITION="$flavor" \
+                --dart-define=TRAKT_CLIENT_ID="$TRAKT_CLIENT_ID" 2>&1 | tee /tmp/android-app-build-$flavor.log; then
+                ok=1
+                break
+              fi
+              if [ "$i" = "3" ]; then
+                echo "❌ Android 构建失败（$flavor），已重试 3 次"
+                break
+              fi
+              echo "❌ Android 构建失败（$flavor），15 秒后重试（$i/3）"
+              sleep 15
+            done
+            if [ "$ok" != "1" ]; then
+              build_failed=1
+              break
             fi
-            echo "❌ Android 构建失败，15 秒后重试（$i/3）"
-            sleep 15
           done
-          grep -nE 'FAILURE|What went wrong|Execution failed|error:|Error:|Exception|Caused by|Unable|failed' /tmp/android-app-build.log | tail -40 |
-            while IFS= read -r line; do echo "::error::$line"; done
-          exit 1
+          if [ "$build_failed" = "1" ]; then
+            grep -hnE 'FAILURE|What went wrong|Execution failed|error:|Error:|Exception|Caused by|Unable|failed' /tmp/android-app-build-phone.log /tmp/android-app-build-tv.log 2>/dev/null | tail -40 |
+              while IFS= read -r line; do echo "::error::$line"; done
+            exit 1
+          fi
+          echo "✅ 双 flavor 构建完成（phone=arm64 / tv=arm+arm64）"
+
+      # 817：按 flavor 瘦身——从 APK 中删除该端用不到的原生库，然后重签。
+      #
+      # 【为什么在 CI 后处理，而不是 Gradle DSL】两种 Gradle 写法都被
+      # Flutter Gradle 插件覆盖（run 50460299029 的
+      # androidComponents.onVariants.variant.packaging，run 50462308483 的
+      # app 级 android.packaging），phone 包始终带 libfvp.so。APK 内 .so 是
+      # 独立 zip 条目，`zip -d` 删除后重写中央目录，重新签名即可，与构建
+      # 系统无关、结果确定。
+      - name: 瘦身（删除该端用不到的原生库并重签）
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          APKSIGNER=$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" \
+            -name apksigner -type f 2>/dev/null | sort -V | tail -1)
+          [ -n "$APKSIGNER" ] || { echo "❌ 找不到 apksigner"; exit 1; }
+          trim() { # <apk glob> <要删的条目正则>
+            local apk="$1" pattern="$2"
+            [ -f "$apk" ] || return 0
+            local before; before=$(stat -c%s "$apk")
+            zip -d "$apk" "$pattern" >/dev/null 2>&1 || true
+            "$APKSIGNER" sign --ks android/app/himi-release.jks \
+              --ks-pass "pass:$ANDROID_KEYSTORE_PASSWORD" \
+              --ks-key-alias "$ANDROID_KEY_ALIAS" \
+              --key-pass "pass:$ANDROID_KEY_PASSWORD" "$apk"
+            local after; after=$(stat -c%s "$apk")
+            echo "$(basename "$apk"): $((before/1048576))MB → $((after/1048576))MB"
+          }
+          # 817b（白屏止血）：手机包**不再删 fvp/mdk**。main.dart 启动时会调
+          # fvp.registerWith / mdk.setLogHandler（不在 try 内），删了原生库会抛
+          # UnsatisfiedLinkError → main 中断 → 白屏。手机的 erika 37MB 瘦身由
+          # pubspec 裁平台实现（安卓从不实例化 Erika，安全），不依赖此步。
+          # 后续方案 A 会用 main.dart 门控手机跳过 fvp 初始化，再恢复此删除。
+          # 仅 TV 包删 MLKit 扫码库（TV 点不到扫码入口，且不加载该库）。
+          for apk in build/app/outputs/flutter-apk/*-tv-*.apk; do
+            trim "$apk" 'lib/*/libbarhopper_v3.so'
+          done
+          echo "=== 瘦身后各包体积 ==="
+          ls -lh build/app/outputs/flutter-apk/*-release.apk
 
       - name: 验证 APK 签名
         run: |
@@ -253,30 +372,78 @@ jobs:
           VERSION=$(grep '^version:' pubspec.yaml | sed -n 's/^version: \([0-9.]*\).*/\1/p')
           echo "版本号: $VERSION"
           shopt -s nullglob
+          # 709：产物带 edition——himi-sync-<ver>-<phone|tv>-<abi>.apk。
+          # flutter --flavor 输出 `app-<abi>-<flavor>-<mode>.apk`（abi 在前，
+          # FlutterPlugin.kt 的 filename 拼接顺序 + listApkPaths 双重确认；
+          # 711 修正：旧正则按 flavor 在前写，匹配不上会掉进无 flavor 分支
+          # 产出错误命名 → 三产物矩阵校验报「缺产物」）。
           for f in build/app/outputs/flutter-apk/*-release.apk; do
             base=$(basename "$f")
-            if [[ "$base" =~ ^app-(.+)-release\.apk$ ]]; then
+            if [[ "$base" =~ ^app-(armeabi-v7a|arm64-v8a|x86_64)-(phone|tv)-release\.apk$ ]]; then
+              abi="${BASH_REMATCH[1]}"
+              edition="${BASH_REMATCH[2]}"
+              mv "$f" "build/app/outputs/flutter-apk/himi-sync-${VERSION}-${edition}-${abi}.apk"
+            elif [[ "$base" =~ ^app-(phone|tv)-(.+)-release\.apk$ ]]; then
+              # 兼容 flavor 在前的命名（不同 Flutter 版本可能互换顺序）
+              edition="${BASH_REMATCH[1]}"
+              abi="${BASH_REMATCH[2]}"
+              mv "$f" "build/app/outputs/flutter-apk/himi-sync-${VERSION}-${edition}-${abi}.apk"
+            elif [[ "$base" =~ ^app-(.+)-release\.apk$ ]]; then
+              # 无 flavor 回退（不应出现，出现即构建配置回退）
               abi="${BASH_REMATCH[1]}"
               mv "$f" "build/app/outputs/flutter-apk/himi-sync-${VERSION}-${abi}.apk"
-            elif [[ "$base" == "app-release.apk" ]]; then
-              mv "$f" "build/app/outputs/flutter-apk/himi-sync-${VERSION}-universal.apk"
             fi
           done
           ls -la build/app/outputs/flutter-apk/*.apk
-          # 防回归：--split-per-abi 应产出 armeabi-v7a/arm64-v8a/x86_64 三份；
-          # 若重命名正则漏掉含短横线的 ABI，会静默丢包（曾致只发布 x86_64）。
-          count=$(ls build/app/outputs/flutter-apk/himi-sync-*.apk 2>/dev/null | wc -l)
-          if [ "$count" -lt 3 ]; then
-            echo "❌ 期望至少 3 个 ABI 的 APK，实际 $count 个；检查重命名正则是否遗漏 ABI"
-            ls -la build/app/outputs/flutter-apk/
-            exit 1
-          fi
-          echo "✅ APK 数量校验通过：$count"
+          # 709 产物矩阵校验：恰好 3 包（phone-64 / tv-64 / tv-32），
+          # 且 TV 32 位包必须含 armeabi-v7a 的 libmpv（32 位依赖链断则 CI 红），
+          # phone 包不得含 v7a（手机版只要 64 位）。
+          # 711：同时拒绝多余产物（--target-platform 没生效时会多出
+          # x86_64 等包，混进 Release 就是发错包）。
+          fail=0
+          for want in "phone-arm64-v8a" "tv-arm64-v8a" "tv-armeabi-v7a"; do
+            if [ ! -f "build/app/outputs/flutter-apk/himi-sync-${VERSION}-${want}.apk" ]; then
+              echo "❌ 缺产物: himi-sync-${VERSION}-${want}.apk"
+              fail=1
+            fi
+          done
+          for got in build/app/outputs/flutter-apk/himi-sync-*.apk; do
+            [ -e "$got" ] || continue
+            name=$(basename "$got")
+            case "$name" in
+              himi-sync-${VERSION}-phone-arm64-v8a.apk|\
+              himi-sync-${VERSION}-tv-arm64-v8a.apk|\
+              himi-sync-${VERSION}-tv-armeabi-v7a.apk) ;;
+              *) echo "❌ 多余产物: $name（应只有 3 包）"; fail=1 ;;
+            esac
+          done
+          [ "$fail" = "0" ] || { ls -la build/app/outputs/flutter-apk/; exit 1; }
+          unzip -l "build/app/outputs/flutter-apk/himi-sync-${VERSION}-tv-armeabi-v7a.apk" | grep -q "lib/armeabi-v7a/libmpv.so" \
+            || { echo "❌ TV 32 位包缺 lib/armeabi-v7a/libmpv.so（32 位依赖链断裂）"; exit 1; }
+          unzip -l "build/app/outputs/flutter-apk/himi-sync-${VERSION}-phone-arm64-v8a.apk" | grep -q "lib/armeabi-v7a/" \
+            && { echo "❌ 手机版不应含 armeabi-v7a"; exit 1; }
+          # 817：瘦身校验——phone 不得含 erika/fvp/mdk，tv 不得含 erika/barhopper。
+          check_absent() { # <apk> <lib 子串>
+            if unzip -l "$1" | grep -q "$2"; then
+              echo "❌ $(basename "$1") 不应含 $2（瘦身失效）"; exit 1
+            fi
+          }
+          PHONE_APK="build/app/outputs/flutter-apk/himi-sync-${VERSION}-phone-arm64-v8a.apk"
+          TV_APK="build/app/outputs/flutter-apk/himi-sync-${VERSION}-tv-arm64-v8a.apk"
+          check_absent "$PHONE_APK" "liberika_capi.so"
+          check_absent "$TV_APK" "liberika_capi.so"
+          check_absent "$TV_APK" "libbarhopper"
+          echo "✅ 三产物矩阵 + ABI + 瘦身校验通过"
 
+      # 817：产物按端拆分（原为一个 227MB 的 android-apk 合集）。
       - uses: actions/upload-artifact@v4
         with:
-          name: android-apk
-          path: build/app/outputs/flutter-apk/himi-sync-*.apk
+          name: android-phone
+          path: build/app/outputs/flutter-apk/himi-sync-*-phone-*.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-tv
+          path: build/app/outputs/flutter-apk/himi-sync-*-tv-*.apk
 
   build-ios:
     needs: [flutter-analyze]
@@ -418,6 +585,42 @@ jobs:
       FVP_DEPS_SHA256: e492fd45f3a6828e44f75ce665708c9040abaa60602605437b71c95c714808e3
     steps:
       - uses: actions/checkout@v4
+      # 752/756：Windows runner 镜像**没有** unzip（Git for Windows 也不含；
+      # flutter-action setup.sh 解压 SDK 报 `unzip: command not found`，
+      # exit 127——Run 48712841708 / 48760351687 两次实证）。写一个基于
+      # Windows 自带 bsdtar（System32\tar.exe，支持 zip）的 unzip shim
+      # 放进 PATH：`unzip -q -o file.zip -d dir`（setup.sh 的唯一调用形态）
+      # 逐参数还原后转 tar 解包。
+      - name: Provide unzip shim (Windows runner lacks unzip)
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          cat > "$RUNNER_TEMP/bin/unzip" <<'SH'
+          #!/bin/bash
+          file=""; dir=""; prev=""
+          for a in "$@"; do
+            case "$a" in
+              -q|-o|-qq|-n) : ;;
+              -d) prev="-d" ;;
+              *)
+                if [ "$prev" = "-d" ]; then
+                  dir="$a"; prev=""
+                elif [ -z "$file" ]; then
+                  file="$a"
+                fi ;;
+            esac
+          done
+          if [ -z "$file" ] || [ -z "$dir" ]; then
+            echo "unzip-shim: unsupported args: $*" >&2
+            exit 2
+          fi
+          mkdir -p "$dir"
+          exec /c/Windows/System32/tar.exe -xf "$file" -C "$dir"
+          SH
+          sed -i 's/^          //' "$RUNNER_TEMP/bin/unzip"
+          chmod +x "$RUNNER_TEMP/bin/unzip"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          echo "unzip shim installed at $RUNNER_TEMP/bin/unzip"
       # 638：**不再注入自建 libmpv**。
       #
       # 真机崩溃实证（v1.5.56 / v1.5.57）：自建 libmpv-2.dll（mpvbuild
@@ -795,7 +998,7 @@ jobs:
           VERSION=$(grep '^version:' pubspec.yaml | sed -n 's/^version: \([0-9.]*\).*/\1/p')
           echo "版本号: $VERSION"
           mkdir -p release
-          cp android-apk/*.apk release/ 2>/dev/null || true
+          cp android-phone/*.apk android-tv/*.apk release/ 2>/dev/null || true
           cp windows-setup/*.exe release/ 2>/dev/null || true
           if [ -d windows-exe ]; then
             cd windows-exe

@@ -1,13 +1,18 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:ui';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:fvp/fvp.dart' as fvp;
 import 'package:fvp/mdk.dart' as mdk;
 import 'package:media_kit/media_kit.dart';
 import 'package:package_info_plus/package_info_plus.dart';
+import 'package:himi_syncwatch/services/window_bounds_store.dart';
+import 'package:himi_syncwatch/services/window_controls.dart';
+import 'package:himi_syncwatch/core/edition.dart';
 import 'package:himi_syncwatch/core/app.dart';
+import 'package:himi_syncwatch/core/app_close_gate.dart';
 import 'package:himi_syncwatch/models/app_settings.dart';
 import 'package:himi_syncwatch/providers/device_profile_provider.dart';
 import 'package:himi_syncwatch/providers/emby_provider.dart';
@@ -16,14 +21,19 @@ import 'package:himi_syncwatch/providers/settings_provider.dart';
 import 'package:himi_syncwatch/services/device_profile.dart';
 import 'package:himi_syncwatch/services/emby_auth_service.dart';
 import 'package:himi_syncwatch/services/egl_fault_detector.dart';
+import 'package:himi_syncwatch/services/himi_secure_storage.dart';
+import 'package:himi_syncwatch/services/cover_studio/cover_store_service.dart';
+import 'package:himi_syncwatch/services/cover_studio/local_library_cover_store.dart';
+import 'package:himi_syncwatch/services/local_avatar_store.dart';
 import 'package:himi_syncwatch/services/app_icon_service.dart';
 import 'package:himi_syncwatch/services/cache/himi_image_cache_manager.dart';
+import 'package:himi_syncwatch/services/cache/image_cache_tuning.dart';
 import 'package:himi_syncwatch/services/fvp_options.dart';
 import 'package:himi_syncwatch/services/env_service.dart';
+import 'package:himi_syncwatch/services/local_media_proxy.dart';
 import 'package:himi_syncwatch/services/log_service.dart';
 import 'package:himi_syncwatch/services/player/mpv_session_platform.dart';
 import 'package:himi_syncwatch/services/room/room_exit_request.dart';
-import 'package:himi_syncwatch/services/tv_detection_service.dart';
 import 'package:himi_syncwatch/services/update/update_package_cleaner.dart';
 import 'package:himi_windows_rtm/himi_windows_rtm.dart';
 import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
@@ -39,9 +49,8 @@ Future<int> _runRtmSmoke() async {
   var stepNo = 0;
   void step(String msg) {
     stepNo++;
+    // 走 LogService → himi_runtime.log（落盘）+ 控制台（stdout）。
     LogService().log('SMOKE', '[$stepNo] $msg');
-    // ignore: avoid_print
-    stdout.writeln('[SMOKE][$stepNo] $msg');
   }
 
   try {
@@ -130,11 +139,13 @@ void _installErrorHooks() {
   final prevPresent = FlutterError.onError;
   FlutterError.onError = (details) {
     LogService().log('FATAL',
-        'FlutterError: ${details.exceptionAsString()}\n${details.stack}');
+        'FlutterError: ${details.exceptionAsString()}\n${details.stack}',
+        sync: true);
     prevPresent?.call(details);
   };
   PlatformDispatcher.instance.onError = (error, stack) {
-    LogService().log('FATAL', 'Uncaught async error: $error\n$stack');
+    LogService().log('FATAL', 'Uncaught async error: $error\n$stack',
+        sync: true);
     return true;
   };
   // 645：把 debugPrint 也接入运行时日志。
@@ -176,18 +187,80 @@ Future<void> _cleanupInstalledUpdatePackages() async {
 }
 
 Future<void> _bootstrap() async {
+  // 711：启动分段计时——每段耗时落日志，「等好久」直接看哪段最贵。
+  final bootWatch = Stopwatch()..start();
+  int bootMarkMs = 0;
+  void bootStage(String name) {
+    final now = bootWatch.elapsedMilliseconds;
+    LogService()
+        .log('Boot', '$name +${now - bootMarkMs}ms（累计 ${now}ms）');
+    bootMarkMs = now;
+  }
+
   if (Platform.isWindows &&
       Platform.environment.containsKey('HIMI_RTM_SMOKE')) {
     final smokeCode = await _runRtmSmoke();
     exit(smokeCode);
   }
+  bootStage('基础初始化（缓存/代理/更新清理已派发）');
   HimiImageCacheManager.install();
+  // 700（流畅度）：图片内存缓存按设备内存分档放宽（海报墙滚动少驱逐少重解码，
+  // 见 image_cache_tuning.dart）。探测失败传 0 → 最低档。
+  applyImageCacheTuning(estimateTotalMemoryMb());
+  // 700：本机媒体代理（图片鉴权转发 / 云盘续签 302，官方 fnproxy 同款）。
+  // 启动期初始化；未启动时改写函数优雅降级（原 URL / 续签不可用）。
+  // 不在业务路径自动启动：HttpServer 构造会挂 idle 定时器，测试 FakeAsync
+  // 域内启动会以「Timer 未清」炸测试。
+  unawaited(LocalMediaProxy.instance.start());
   unawaited(_cleanupInstalledUpdatePackages());
+  // 751 P5：本地头像目录预热（飞牛「上传头像」本地存/本地显示；
+  // serverAvatarUrl 同步读，须在首帧前备好目录）。
+  unawaited(LocalAvatarStore.ensureReady());
+  // 752：本地自定义库封面目录预热（getLibraries 映射同步读）。
+  unawaited(LocalLibraryCoverStore.ensureReady());
+  // 753：社区模板目录预热（模板选择器预览路径同步读）。
+  unawaited(ImportedTemplateStore.ensureReady());
   // 桌面三端：窗口管理（播放器窗口全屏）依赖
-  if (Platform.isWindows || Platform.isMacOS || Platform.isLinux) {
+  final isDesktopHost = Platform.isWindows ||
+      Platform.isMacOS ||
+      Platform.isLinux;
+  if (isDesktopHost) {
     try {
       await windowManager.ensureInitialized();
+      // 796：窗口控制通道（自绘标题条）+ **启动即启用自绘无边框**
+      //（shell 首页属非房间；进房间时播放页会立刻置回 false = 系统标题栏）。
+      WindowControls.ensureInitialized();
+      unawaited(WindowControls.setFrameless(true));
+      // 708：最小窗口尺寸（防拖太小布局崩坏）。
+      await windowManager.setMinimumSize(const Size(960, 600));
+      // 708：窗口关闭时保存几何（fire-and-forget，不阻塞退出）。
+      windowManager.addListener(_WindowBoundsListener());
     } catch (_) {}
+  }
+
+  // 710 启动提速：几何恢复与下面的加载项并行（原串行拖首帧数秒）。
+  Future<void> restoreWindowBounds() async {
+    try {
+      // 712：旧 secure storage 几何一次性迁移（读失败静默；引擎活着时
+      // 读通道安全，关闭链上已不再碰 secure storage）。
+      // 713（G2）：迁移读也走门面串行队列（全项目零裸插件调用）。
+      final legacy = HimiSecureStorage();
+      WindowBoundsStore.legacyRead =
+          (key) => legacy.read(key: key);
+      final bounds =
+          await WindowBoundsStore().load().timeout(const Duration(seconds: 3));
+      if (bounds == null) return;
+      if (bounds.maximized) {
+        await windowManager.setBounds(
+            Rect.fromLTWH(bounds.x, bounds.y, bounds.width, bounds.height));
+        await windowManager.maximize();
+      } else {
+        await windowManager.setBounds(Rect.fromLTWH(
+            bounds.x, bounds.y, bounds.width, bounds.height));
+      }
+    } catch (e) {
+      LogService().log('Diag', '窗口几何恢复失败/超时（用默认位置）: $e');
+    }
   }
   // 676：主窗口关闭 → Qt 播放窗**跟随退出**。
   //
@@ -203,32 +276,35 @@ Future<void> _bootstrap() async {
   HttpOverrides.global = _SelfSignedHttpOverrides();
 
   final authService = EmbyAuthService();
-  try {
-    await authService.init();
-  } catch (e, st) {
-    LogService().log('FATAL', 'EmbyAuthService.init 失败（继续启动）: $e\n$st');
-  }
-
   final agoraNotifier = AgoraConfigNotifier();
-  try {
-    await agoraNotifier.load();
-  } catch (e, st) {
-    LogService().log('FATAL', 'AgoraConfigNotifier.load 失败（继续启动）: $e\n$st');
+  final settingsNotifier = SettingsNotifier();
+  DeviceProfile deviceProfile = const DeviceProfile();
+
+  // 709 白屏加固 + 710 启动提速：启动项**并行**执行——
+  // ① 每项独立 try + 3s 超时（低端盒子 KeyStore 阉割 → secure storage
+  //    可能挂起，无超时则 runApp 永不执行 → 纯白屏）；
+  // ② 原先 auth → agora → settings → probe 四段串行累加秒级延迟，
+  //    互不依赖的四段改 Future.wait 并行，首帧显著提前。
+  Future<void> guard(String name, Future<void> Function() run) async {
+    try {
+      await run().timeout(const Duration(seconds: 3));
+    } catch (e, st) {
+      LogService().log('FATAL', '$name 失败/超时（降级继续）: $e\n$st');
+    }
   }
 
-  final settingsNotifier = SettingsNotifier();
-  try {
-    await settingsNotifier.load();
-  } catch (e, st) {
-    LogService().log('FATAL', 'SettingsNotifier.load 失败（继续启动）: $e\n$st');
-  }
-  DeviceProfile deviceProfile = const DeviceProfile();
-  try {
-    deviceProfile = await DeviceProfileService.instance.probe();
-    LogService().log('Diag', '设备能力评估: ${deviceProfile.summary}');
-  } catch (e, st) {
-    LogService().log('FATAL', '设备能力评估失败（用默认值继续）: $e\n$st');
-  }
+  await Future.wait([
+    guard('EmbyAuthService.init', () => authService.init()),
+    guard('AgoraConfigNotifier.load', () => agoraNotifier.load()),
+    guard('SettingsNotifier.load', () => settingsNotifier.load()),
+    guard('设备能力评估', () async {
+      final p = await DeviceProfileService.instance.probe();
+      deviceProfile = p;
+      LogService().log('Diag', '设备能力评估: ${p.summary}');
+    }),
+    if (isDesktopHost) restoreWindowBounds(),
+  ]);
+  bootStage('并行启动项（auth/agora/settings/probe/窗口几何）');
   // EGL 故障跨重启持久化（H96_Max_RK3528）：已确认故障的设备启动即
   // 置位检测器 → 首次进片走 SurfaceView 直写，跳过 texture GL 创建，
   // 根除「3004 → 自愈 stop 与 EGL 创建并发 → native crash」链路。
@@ -243,12 +319,21 @@ Future<void> _bootstrap() async {
     LogService().log('Diag',
         '启动能力评估: EGL 不可用（${deviceProfile.gl.error ?? deviceProfile.gl.windowError ?? "?"}）→ 已持久化直写标记');
   }
-  // TV 自动识别（策略 A）：用户手动设置过则内部直接跳过，不覆盖
+  // 709：TV/手机彻底分离——模式由安装包决定，不再运行时自动识别：
+  // tv 包恒 TV 模式、phone 包恒非 TV（含旧存档迁移，标 userSet 防翻回）。
   try {
-    final isTv = await const TvDetectionService().isTelevision();
-    await settingsNotifier.applyTvAutoDetection(isTelevision: isTv);
+    // update(tvMode:) 内部自动置 tvModeUserSet=true（防旧自动识别翻回）。
+    if (kTvEdition && !settingsNotifier.snapshot.tvMode) {
+      await settingsNotifier
+          .update(tvMode: true)
+          .timeout(const Duration(seconds: 3));
+    } else if (kPhoneEdition && settingsNotifier.snapshot.tvMode) {
+      await settingsNotifier
+          .update(tvMode: false)
+          .timeout(const Duration(seconds: 3));
+    }
   } catch (e, st) {
-    LogService().log('FATAL', 'TV 识别失败（继续启动）: $e\n$st');
+    LogService().log('FATAL', 'EDITION 模式写入失败（继续启动）: $e\n$st');
   }
 
   // fvp/mdk 全局选项：registerWith 全局生效一次且须在首个播放器创建
@@ -267,6 +352,10 @@ Future<void> _bootstrap() async {
   }
   if (_isOhos) {
     LogService().log('Diag', 'HarmonyOS: 仅 MPV 内核，跳过 fvp/mdk 初始化');
+  } else if (Platform.isIOS) {
+    // 817：iOS 单用 Erika（vendored fvp 的 ios 平台已裁掉）——不能再调
+    // fvp.registerWith（插件未注册会抛），也无需 mdk / MediaKit 初始化。
+    LogService().log('Diag', 'iOS: Erika 单引擎，跳过 fvp/mdk 初始化');
   } else {
     final fvpOptions = buildFvpOptions(
       xa2Persistent: Platform.isWindows,
@@ -295,13 +384,32 @@ Future<void> _bootstrap() async {
     });
   }
 
-  // 液态玻璃 shader 预热（纯异步磁盘 I/O，不阻塞窗口首帧；
-  // 不预热则首次出现玻璃面板时有占位帧/白闪）。
-  try {
-    await LiquidGlassWidgets.initialize();
-  } catch (e, st) {
-    LogService().log('FATAL', '液态玻璃预热失败（继续启动）: $e\n$st');
-  }
+  bootStage('fvp/media_kit 初始化' + (_isOhos ? '（鸿蒙跳过）' : ''));
+
+  // 液态玻璃 shader 预热——710 移出阻塞链（原注释即承诺「不阻塞窗口
+  // 首帧」，实现却在 runApp 前 await）：首帧画完立即后台跑，首次出现
+  // 玻璃面板时大概率已就绪（未就绪则占位帧/白闪一次，与旧版最坏一致）。
+  WidgetsBinding.instance.addPostFrameCallback((_) async {
+    try {
+      await LiquidGlassWidgets.initialize(
+        // 766：显式 always——1.26.0 起 `auto` 在安卓跳过全部 shader 预载
+        // （防 Flutter 3.50+ GLES 后端阻塞图片解码，#616）。HIMI 固定
+        // Flutter 3.47 不受该问题影响，且本调用已在首帧后后台跑（710 脱离
+        // 阻塞链）——保持既有「启动期编译完、首用零编译」语义，不让升级
+        // 静默改变预热行为。
+        // 767：warmUpMode 平台化（**Windows 启动黑屏回归修复**）——`always`
+        // 会强制预载 Windows 永不绘制的 premium 着色器（liquid_glass_render
+        // 1564 行 + lens_content_warp），FXC 编译风暴 = 714 杀掉的「给不用
+        // 的功能付启动费」原样回归。仅安卓保留 always（1.26.0 起 auto 会
+        // 跳过安卓全部 shader 预载），其余平台 auto。
+      warmUpMode: (!kIsWeb && defaultTargetPlatform == TargetPlatform.android)
+          ? GlassWarmUpMode.always
+          : GlassWarmUpMode.auto,
+      ).timeout(const Duration(seconds: 3));
+    } catch (e, st) {
+      LogService().log('FATAL', '液态玻璃预热失败/超时（降级继续）: $e\n$st');
+    }
+  });
 
   // 670：Qt 播放器**启动即预热**（隐藏待命）——冷启动的数秒被完全
   // 掩盖，起播窗口秒出。失败静默（起播时再试/回退 646）。
@@ -310,6 +418,26 @@ Future<void> _bootstrap() async {
   if (Platform.isWindows) {
     unawaited(MpvSessionPlatform.prewarmQtPlayer());
     LogService().log('Diag', 'Qt 播放器预热已触发（隐藏待命）');
+  }
+
+  bootStage('runApp 前置（Qt 预热派发等）');
+
+  // 713（P0）：帧级打点——addPostFrameCallback 的「首帧完成」只是 UI 线程
+  // 提交绘制指令；**像素上屏**耗时在 raster 线程（着色器编译就发生在这）。
+  // 逐帧落 build/raster 耗时（前 12 帧），启动黑箱直接看 rasterDuration。
+  {
+    var frameNo = 0;
+    WidgetsBinding.instance.addTimingsCallback((timings) {
+      for (final t in timings) {
+        if (frameNo >= 12) return;
+        frameNo++;
+        LogService().log(
+            'Boot',
+            '帧#$frameNo build=${t.buildDuration.inMilliseconds}ms '
+            'raster=${t.rasterDuration.inMilliseconds}ms '
+            'total=${t.totalSpan.inMilliseconds}ms');
+      }
+    });
   }
 
   runApp(
@@ -324,6 +452,36 @@ Future<void> _bootstrap() async {
     ),
   );
 
+  // 803：Agora RTM SDK **启动期预热**（Windows）。
+  //
+  // 房间首开的「卡几秒」= 首次 `createAgoraRtmClient`（含 SDK 冷初始化）
+  // 同步跑在平台线程（Win32 消息泵被堵 → 窗口看得见点不动）。C++ 侧已把
+  // initialize 挪到工作线程（不再堵消息泵），这里再把一次性成本提前到
+  // 启动空闲期——进房时 RTM 建连显著变快。失败静默（进房会再试）。
+  if (Platform.isWindows) {
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      final appId = agoraNotifier.snapshot?.appId;
+      if (appId == null || appId.isEmpty) return;
+      try {
+        final sw = Stopwatch()..start();
+        await WindowsRtmClient.initialize(
+          appId: appId,
+          userId: 'himi_rtm_prewarm',
+        );
+        LogService().log('RTM', '启动预热完成（${sw.elapsedMilliseconds}ms）');
+      } catch (e) {
+        LogService().log('RTM', '启动预热失败（进房重试）: $e');
+      }
+    });
+  }
+
+  // 711：首帧完成打点。713 勘误：addPostFrameCallback = UI 线程**提交**
+  // 绘制指令，不代表像素上屏（窗口 Show 已在 713 与首帧解耦，见
+  // flutter_window.cpp；上屏耗时看上面的帧级 rasterDuration）。
+  WidgetsBinding.instance.addPostFrameCallback((_) {
+    bootStage('首帧提交完成（UI 线程绘制指令已提交）');
+  });
+
   // 应用图标启动自愈：已存设置与系统当前图标不一致时重应用
   // （首帧后执行，确保插件 Activity 已附着）。
   WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -332,11 +490,51 @@ Future<void> _bootstrap() async {
 }
 
 void main() async {
+  // 711：启动耗时取证首行——native wWinMain 已把进程入口墙钟写进
+  // HIMI_BOOT_WALL_MS。此前日志首条就是 bootstrap 中段，「双击 →
+  // Dart VM」这段黑箱（真机 160552：首条 21.755，前面无从判断）。
+  _logBootEntry();
   WidgetsFlutterBinding.ensureInitialized();
   _installErrorHooks();
   runZonedGuarded(_bootstrap, (error, stack) {
-    LogService().log('FATAL', 'Zone error: $error\n$stack');
-  });
+    LogService().log('FATAL', 'Zone error: $error\n$stack', sync: true);
+  }, zoneSpecification: ZoneSpecification(
+    // 694：全项目所有 print 也进 himi_logs（限流防刷盘，同 debugPrint）。
+    print: (self, parent, zone, line) {
+      LogService().log('print', line);
+    },
+  ));
+}
+
+/// 711：进程入口 → Dart main() 耗时打点（仅 Windows 写了该环境变量；
+/// 其他平台静默跳过）。负值/超 120s 视为时钟异常不打，避免误导。
+///
+/// 712：拆**三段**——真机 183740 实测 Dart 侧全程只 ~1.4s，「等 15 秒」
+/// 的 ~13.6s 落在「进程创建 → wWinMain」（EXE/DLL 映像加载 + 杀软扫描），
+/// 要靠 GetProcessTimes 的进程创建墙钟才能看见：
+///   ① 进程创建 → wWinMain 入口（HIMI_BOOT_PROC_CREATE_MS → WALL）
+///   ② wWinMain 入口 → Dart main（WALL → now）
+///   （③ Dart main → 首帧在 _bootstrap 的 bootStage 里）
+void _logBootEntry() {
+  try {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final wallRaw = Platform.environment['HIMI_BOOT_WALL_MS'];
+    final wallMs = wallRaw == null ? null : int.tryParse(wallRaw);
+    if (wallMs == null || wallMs <= 0) return;
+    final toMain = now - wallMs;
+    if (toMain < 0 || toMain > 120000) return;
+
+    final procRaw = Platform.environment['HIMI_BOOT_PROC_CREATE_MS'];
+    final procMs = procRaw == null ? null : int.tryParse(procRaw);
+    if (procMs != null && procMs > 0) {
+      final loadImage = wallMs - procMs;
+      if (loadImage >= 0 && loadImage <= 120000) {
+        LogService().log('Boot',
+            '进程创建 → wWinMain: ${loadImage}ms（EXE/DLL 加载+杀软扫描段）');
+      }
+    }
+    LogService().log('Boot', '进程入口 → Dart main: ${toMain}ms');
+  } catch (_) {}
 }
 
 /// 676：主窗口关闭事件 → 收掉 Qt 播放器进程（幂等）。
@@ -350,6 +548,69 @@ void main() async {
 /// - 房间播放中（[RoomExitRequest.hasRoomListener]）→ 只发退出请求，
 ///   **不关 Qt**；由播放页弹确认框决定后续
 /// - 单人播放 → 直接关 Qt（保持原语义）
+///
+/// 708：窗口关闭时保存几何（fire-and-forget）。
+///
+/// 711（关闭崩溃根治）：**关闭链零异步、零通道调用**——
+/// 旧实现在 onWindowClose 里 `await windowManager.getBounds()` +
+/// secure storage 写盘，与引擎拆除（WM_DESTROY → flutter_controller_
+/// 销毁）赛跑，通道应答打到已释放引擎 → flutter_windows.dll
+/// 0xc0000005（真机 1000 事件 ×2，固定偏移 0x1551f）。
+/// 现改为：**移动/缩放/最大化事件里节流缓存**几何（运行期调用，引擎活着），
+/// onWindowClose 只做一次**同步**文件写（零 await）。
+class _WindowBoundsListener with WindowListener {
+  _WindowBoundsListener();
+
+  /// 运行期缓存的几何（事件里更新，关闭时同步写出）。
+  WindowBounds? _cached;
+  DateTime _lastPersist = DateTime.fromMillisecondsSinceEpoch(0);
+
+  /// 运行期事件里更新缓存 + 节流落盘（2s）。
+  Future<void> _refreshCache() async {
+    try {
+      final rect = await windowManager.getBounds();
+      final maximized = await windowManager.isMaximized();
+      _cached = WindowBounds(
+        x: rect.left,
+        y: rect.top,
+        width: rect.width,
+        height: rect.height,
+        maximized: maximized,
+      );
+      final now = DateTime.now();
+      if (now.difference(_lastPersist) > const Duration(seconds: 2)) {
+        _lastPersist = now;
+        await WindowBoundsStore().save(_cached!);
+      }
+    } catch (_) {}
+  }
+
+  @override
+  void onWindowMoved() => unawaited(_refreshCache());
+
+  @override
+  void onWindowResized() => unawaited(_refreshCache());
+
+  @override
+  void onWindowMaximize() => unawaited(_refreshCache());
+
+  @override
+  void onWindowUnmaximize() => unawaited(_refreshCache());
+
+  @override
+  void onWindowRestore() => unawaited(_refreshCache());
+
+  @override
+  void onWindowClose() {
+    // 711：同步写出（零 await/零通道）——绝不与引擎拆除竞态。
+    // 没缓存（未移动过窗口）→ 直接跳过，下次用默认几何，无损失。
+    final b = _cached;
+    if (b != null) {
+      WindowBoundsStore().saveSync(b);
+    }
+  }
+}
+
 class _QtPlayerWindowCloseListener with WindowListener {
   @override
   void onWindowClose() {
@@ -358,6 +619,9 @@ class _QtPlayerWindowCloseListener with WindowListener {
       RoomExitRequest.request();
       return;
     }
+    // 713（H1）：真走关闭 → 第一件事落闩——此后 secure storage/RTM 一律
+    // 不再发起通道类调用（应答撞引擎拆除即 flutter_windows.dll 崩溃）。
+    AppCloseGate.seal();
     unawaited(MpvSessionPlatform.closeQtPlayer());
   }
 }

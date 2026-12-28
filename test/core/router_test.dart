@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import '../helpers/tintable_finder.dart';
 import 'package:go_router/go_router.dart';
 import 'package:himi_syncwatch/core/router.dart';
 import 'package:himi_syncwatch/models/app_settings.dart';
@@ -20,11 +22,13 @@ import 'package:himi_syncwatch/screens/settings/settings_screen.dart';
 import 'package:himi_syncwatch/screens/settings/tmdb_settings_screen.dart';
 import 'package:himi_syncwatch/screens/settings/trakt_settings_screen.dart';
 import 'package:himi_syncwatch/screens/shell/main_shell.dart';
+import 'package:himi_syncwatch/widgets/slide_hide.dart';
 import 'package:himi_syncwatch/screens/shell/shell_nav_bar.dart';
 import 'package:himi_syncwatch/screens/tmdb/tmdb_grid_screen.dart';
 import 'package:himi_syncwatch/services/emby_service.dart';
 import 'package:himi_syncwatch/services/global_search_service.dart';
 import 'package:himi_syncwatch/services/poster_palette.dart';
+import 'package:himi_syncwatch/widgets/artwork_ambient_background.dart';
 import 'package:liquid_glass_widgets/liquid_glass_widgets.dart' as lg;
 
 import '../helpers/cache_fakes.dart';
@@ -81,11 +85,26 @@ Future<GoRouter> _pumpApp(
           // 与生产（core/app.dart）一致：提供 GlassBackgroundSource 所需的采样键
           return lg.LiquidGlassScope(
             child: MaterialApp.router(
+              theme: ThemeData(brightness: Brightness.dark),
               routerConfig: router,
               // 模拟真机系统栏（edge-to-edge 下 padding 已被消费，仅 viewPadding 保留）
               builder: (context, child) => MediaQuery(
                 data: MediaQuery.of(context).copyWith(viewPadding: viewPadding),
-                child: child ?? const SizedBox.shrink(),
+                // 698 N47：与生产（core/app.dart）一致——全局背景四合一
+                // 层（色场+明暗保色+暗角聚光）覆盖所有路由。
+                child: Stack(
+                  fit: StackFit.passthrough,
+                  children: [
+                    Positioned.fill(
+                      child: KeyedSubtree(
+                        key: const ValueKey('shellBackground'),
+                        // 700（背景方案换代）：沉浸式氛围背景（无色源 = 纯底）。
+                        child: const ArtworkAmbientBackground(),
+                      ),
+                    ),
+                    child ?? const SizedBox.shrink(),
+                  ],
+                ),
               ),
             ),
           );
@@ -125,19 +144,14 @@ FakeEmbyService _scrollableEmby() => FakeEmbyService(
     );
 
 double _navOpacity(WidgetTester tester) {
-  final opacities = tester.widgetList<AnimatedOpacity>(
+  // 703e A3：滑入滑出显隐（SlideHide）——1 = 显示，0 = 隐藏。
+  final slide = tester.widget<SlideHide>(
     find.descendant(
       of: find.byType(MainShell),
-      matching: find.byType(AnimatedOpacity),
+      matching: find.byKey(const ValueKey('shellNavVisibility')),
     ),
   );
-  // 导航显隐的 AnimatedOpacity 是第一个且唯一带 300ms 的
-  return opacities
-      .firstWhere(
-        (o) => o.duration == const Duration(milliseconds: 300),
-        orElse: () => opacities.first,
-      )
-      .opacity;
+  return slide.visible ? 1.0 : 0.0;
 }
 
 int _shellIndex(WidgetTester tester) {
@@ -160,18 +174,19 @@ void main() {
     expect(find.byType(HomeScreen), findsOneWidget);
     expect(find.byType(Drawer), findsNothing);
 
-    expect(find.text('首页'), findsOneWidget);
-    expect(find.text('收藏'), findsOneWidget);
-    expect(find.text('Emby'), findsOneWidget);
-    expect(find.text('声网'), findsOneWidget);
-    expect(find.text('设置'), findsOneWidget);
+    // 701 换核：GlassTabBar 双层渲染 label（选中/未选各一层）→ findsWidgets。
+    expect(find.text('首页'), findsWidgets);
+    expect(find.text('收藏'), findsWidgets);
+    expect(find.text('资源'), findsWidgets);
+    expect(find.text('声网'), findsWidgets);
+    expect(find.text('设置'), findsWidgets);
     expect(_shellIndex(tester), 0);
   });
 
-  testWidgets('点击标签切换到 Emby 服务器页', (tester) async {
+  testWidgets('点击标签切换到资源页', (tester) async {
     await _pumpApp(tester);
 
-    await tester.tap(find.text('Emby'));
+    await tester.tap(find.text('资源').first);
     await tester.pumpAndSettle();
 
     expect(_shellIndex(tester), 2);
@@ -182,7 +197,7 @@ void main() {
   testWidgets('点击标签切换到声网配置页', (tester) async {
     await _pumpApp(tester);
 
-    await tester.tap(find.text('声网'));
+    await tester.tap(find.text('声网').first);
     await tester.pumpAndSettle();
 
     expect(_shellIndex(tester), 3);
@@ -193,7 +208,7 @@ void main() {
   testWidgets('点击标签切换到设置页', (tester) async {
     await _pumpApp(tester);
 
-    await tester.tap(find.text('设置'));
+    await tester.tap(find.text('设置').first);
     await tester.pumpAndSettle();
 
     expect(_shellIndex(tester), 4);
@@ -343,39 +358,43 @@ void main() {
     expect(find.byType(HomeScreen), findsOneWidget);
   });
 
-  testWidgets('底部导航胶囊上移，无安全区时留 20 间距', (tester) async {
+  testWidgets('①款整宽 + 只垫安全区（702 照搬 example：留白由 bar 自带）',
+      (tester) async {
     await _pumpApp(tester);
 
     final padding = tester.widget<Padding>(
       find.byKey(const ValueKey('shellNavBarPadding')),
     );
     final insets = padding.padding as EdgeInsets;
-    expect(insets.left, 12);
-    expect(insets.right, 12);
-    expect(insets.bottom, 20, reason: 'v1.1.84 胶囊再上移（原 4）');
+    expect(insets.left, 0, reason: '702：①款整宽（bar 自带 21 水平留白）');
+    expect(insets.right, 0);
+    expect(insets.bottom, 0,
+        reason: '702：bar 自带 20 悬浮留白（platter 距屏底 20 不贴边）');
   });
 
-  testWidgets('三键虚拟按键(48)时胶囊贴其上沿 +12，避免被遮挡', (tester) async {
+  testWidgets('三键虚拟按键(48)时①款垫安全区 48（platter 距系统栏 20）',
+      (tester) async {
     await _pumpApp(tester, viewPadding: const EdgeInsets.only(bottom: 48));
 
     final padding = tester.widget<Padding>(
       find.byKey(const ValueKey('shellNavBarPadding')),
     );
-    expect((padding.padding as EdgeInsets).bottom, 60,
-        reason: 'v1.1.83 上沿留白 +2 → +12');
+    expect((padding.padding as EdgeInsets).bottom, 48,
+        reason: '702：①款只垫安全区本体，bar 自带 20 留白继续上移');
   });
 
-  testWidgets('手势导航条(34)时胶囊留 20 间距（按无安全区处理）', (tester) async {
+  testWidgets('手势导航条(34)时①款垫安全区 34（bar 自带留白）', (tester) async {
     await _pumpApp(tester, viewPadding: const EdgeInsets.only(bottom: 34));
 
     final padding = tester.widget<Padding>(
       find.byKey(const ValueKey('shellNavBarPadding')),
     );
-    expect((padding.padding as EdgeInsets).bottom, 20,
-        reason: 'v1.1.84 手势条与无安全区统一 20');
+    expect((padding.padding as EdgeInsets).bottom, 34,
+        reason: '702：①款只垫安全区本体');
   });
 
-  testWidgets('首页滑到底部导航胶囊淡出隐藏，回滚立即显示', (tester) async {
+  testWidgets('首页滚动时导航瞬时隐藏，停止滚动恢复显示（703d 无淡化）',
+      (tester) async {
     final auth = FakeEmbyAuthService(
       serverIds: ['s1'],
       sessions: {'s1': _sessionJson()},
@@ -384,35 +403,49 @@ void main() {
 
     expect(_navOpacity(tester), 1.0);
 
-    // 滑到最底部 → 淡出隐藏
-    await tester.drag(find.byType(ListView).first, const Offset(0, -3000));
-    await tester.pumpAndSettle();
-    expect(_navOpacity(tester), 0.0);
+    // 滚动中 → 瞬时隐藏（无淡化动画，703d）
+    await tester.drag(find.byType(ListView).first, const Offset(0, -300));
+    await tester.pump();
+    expect(_navOpacity(tester), 0.0, reason: '703d：滚动中瞬时隐藏');
 
-    // 回滚 → 淡入显示
-    await tester.drag(find.byType(ListView).first, const Offset(0, 400));
-    await tester.pumpAndSettle();
-    expect(_navOpacity(tester), 1.0);
+    // 停止滚动 → 120ms 后瞬时恢复
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(_navOpacity(tester), 1.0, reason: '703d：停止滚动恢复显示');
   });
 
-  testWidgets('非首页标签滚动到底同样隐藏导航栏', (tester) async {
-    // 用「Emby」标签（列表内容足够长可滚动）验证非首页也生效
-    final serverList =
-        List.generate(20, (i) => _serverConfig('s$i', name: '服务器$i'));
-    await _pumpApp(tester, serverList: serverList);
+  testWidgets('非首页标签滚动同样隐藏导航栏（703d 滚动即藏）', (tester) async {
+    // 用「收藏」标签（长列表可纵向滚动）验证非首页也生效。
+    // U5 后「资源」页改为上下固定分区 + 横向滑动（取消纵向下滑），
+    // 原用例的滚动场景迁移到收藏页。
+    final emby = FakeEmbyService(
+      favoriteItems: List.generate(
+        20,
+        (i) => MediaItem(id: 'f$i', name: '收藏$i', type: 'Movie'),
+      ),
+    );
+    await _pumpApp(tester, emby: emby);
 
     await tester.tap(find.descendant(
       of: find.byType(ShellNavBar),
-      matching: find.text('Emby'),
+      matching: find.text('收藏').first,
     ));
     await tester.pumpAndSettle();
-    expect(_shellIndex(tester), 2);
+    expect(_shellIndex(tester), 1);
 
-    // 服务器页列表视图为 ReorderableListView（非 ListView 子类），
-    // 用 Scrollable 通用定位可滚动区域
-    await tester.drag(find.byType(Scrollable).first, const Offset(0, -3000));
-    await tester.pumpAndSettle();
-    expect(_navOpacity(tester), 0.0);
+    // 拖纵向主滚动区到底（机制「仅竖向滚动响应显隐」）。
+    final vertical = find.byType(Scrollable).evaluate().where((e) {
+      final w = e.widget as Scrollable;
+      return w.axis == Axis.vertical;
+    }).toList();
+    expect(vertical, isNotEmpty, reason: '收藏页应有纵向滚动区');
+    await tester.drag(
+      find.byElementPredicate((e) => e == vertical.first),
+      const Offset(0, -300),
+    );
+    await tester.pump();
+    expect(_navOpacity(tester), 0.0, reason: '703d：非首页滚动同样瞬时隐藏');
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(_navOpacity(tester), 1.0, reason: '停止滚动恢复显示');
   });
 
   testWidgets('长按导航拖动，松手落点切换标签', (tester) async {
@@ -474,45 +507,92 @@ void main() {
     expect(find.byType(ShellNavBar), findsNothing); // 顶层路由覆盖导航
   });
 
-  testWidgets('壳层带主题色三段渐变背景，默认为应用底色同色三段', (tester) async {
-    await _pumpApp(tester);
+  testWidgets('壳层背景回退带色渐变（N50 极简，无暗角聚光）', (
+      tester,
+    ) async {
+      await _pumpApp(tester);
 
-    final shell = tester.widget<AnimatedContainer>(
-      find.byKey(const ValueKey('shellBackground')),
-    );
-    final gradient =
-        (shell.decoration! as BoxDecoration).gradient! as LinearGradient;
-    expect(gradient.colors, hasLength(3));
-    expect(
-      gradient.colors.toSet(),
-      {ThemeData.light().scaffoldBackgroundColor},
-    );
-  });
+      // 700（背景方案换代）：无色源 → 渐变走默认画布 kAmbientBase；
+      // 702 a′：对角三停靠 + 底部微光（明度 +0.05/色相 +12°），只有
+      // Linear 渐变（无暗角聚光）。
+      final layers = tester
+          .widgetList<DecoratedBox>(find.descendant(
+            of: find.byKey(const ValueKey('shellBackground')),
+            matching: find.byType(DecoratedBox),
+          ))
+          .toList();
+      expect(layers, isNotEmpty, reason: '回退态渲染');
 
-  testWidgets('主题色写入后壳层渐变为压暗主题色，切标签仍在', (tester) async {
+      final base = layers.first.decoration! as BoxDecoration;
+      expect(base.gradient, isA<LinearGradient>(), reason: '线性渐变容器（无径向暗角）');
+      final g = base.gradient! as LinearGradient;
+      expect(g.colors[0], ambientBoost(kAmbientBase), reason: '顶部加强区（带色提亮）');
+      expect(g.colors[1], kAmbientBase);
+      expect(g.colors[2], ambientGlow(kAmbientBase), reason: '底部微光（702 a′）');
+      expect(g.stops, const [0.0, 0.45, 1.0], reason: 'a′ stop（45% 处回画布色）');
+    });
+
+  testWidgets('主题色写入后壳层背景保持中性平色（N41 主题色退出背景）',
+      (tester) async {
     await _pumpApp(
       tester,
       settings: const AppSettings(themeColor: 0xFF22D3EE),
     );
 
-    LinearGradient shellGradient() {
-      final shell = tester.widget<AnimatedContainer>(
-        find.byKey(const ValueKey('shellBackground')),
+    Color shellCanvasColor() {
+      // 700：回退态画布色 = 渐变第 2 色（无色源 = 默认画布）。
+      final layer = tester.widget<DecoratedBox>(
+        find
+            .descendant(
+              of: find.byKey(const ValueKey('shellBackground')),
+              matching: find.byType(DecoratedBox),
+            )
+            .first,
       );
-      return (shell.decoration! as BoxDecoration).gradient! as LinearGradient;
+      return ((layer.decoration! as BoxDecoration).gradient! as LinearGradient)
+          .colors[1];
     }
 
-    expect(
-      shellGradient().colors.first,
-      PosterPalette.darkenForPage(const Color(0xFF22D3EE)),
-    );
-    expect(shellGradient().colors.toSet().length, 3);
+    // N41/N46：主题色退出背景——回退画布不含主题色。
+    expect(shellCanvasColor(), isNot(const Color(0xFF22D3EE)),
+        reason: '无强主题色染');
 
-    // 切到设置页，壳层渐变仍存在
-    await tester.tap(find.text('设置'));
+    // 切到设置页，壳层背景仍存在
+    await tester.tap(find.text('设置').first);
     await tester.pumpAndSettle();
-    expect(shellGradient(), isA<LinearGradient>());
+    expect(shellCanvasColor(), kAmbientBase);
     expect(find.byType(SettingsScreen), findsOneWidget);
+  });
+
+  testWidgets('TV 模式无色源时保持纯底（700 拍板换代：TV 有氛围渐变）',
+      (tester) async {
+    await _pumpApp(tester, settings: const AppSettings(tvMode: true));
+
+    final layers = tester
+        .widgetList<DecoratedBox>(find.descendant(
+          of: find.byKey(const ValueKey('shellBackground')),
+          matching: find.byType(DecoratedBox),
+        ))
+        .toList();
+    expect(layers, isNotEmpty, reason: '全局背景层在');
+    final base = layers.first.decoration! as BoxDecoration;
+    final g = base.gradient! as LinearGradient;
+    expect(g.colors[1], kAmbientBase,
+        reason: 'TV 无色源 → 默认画布（背景方案换代：有色源时 TV 同样氛围渐变）');
+  });
+
+  testWidgets('N47 背景全局统一：push 独立路由下色场仍在（与首页同款）',
+      (tester) async {
+    final router = await _pumpApp(tester);
+
+    // push 独立路由（不在 shell 内）——全局层背景须覆盖。
+    router.push('/detail/42?server=srv-b');
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('shellBackground')), findsOneWidget,
+        reason: 'N47 全局背景层覆盖 push 路由');
+    expect(find.byType(ArtworkAmbientBackground), findsOneWidget,
+        reason: '700 同款沉浸式氛围背景（色场/回退语义全路由一致）');
   });
 
   testWidgets('detail 路由解析 server 参数注入 DetailScreen', (tester) async {
@@ -567,7 +647,7 @@ void main() {
     );
 
     // 首页搜索入口（需要已认证的当前服务器）
-    await tester.tap(find.byIcon(Icons.search));
+    await tester.tap(findTintableIcon(Icons.search));
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField), '影片');
     await tester.pump(const Duration(milliseconds: 320)); // 搜索防抖到期

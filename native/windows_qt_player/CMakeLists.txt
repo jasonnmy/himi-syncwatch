@@ -33,6 +33,8 @@ qt_standard_project_setup()
 
 qt_add_executable(himi_qt_player
     src/main.cpp
+    src/danmaku_paint_item.cpp
+    src/key_router.cpp
     src/mpv_window.cpp
     src/pipe_server.cpp
     src/player_state.cpp
@@ -53,7 +55,7 @@ qt_add_executable(himi_qt_player
 #   虽然改代码成 `qrc:/HimiPlayer/...` 也能跑，但 `/qt/qml` 是 Qt 6 的
 #   标准约定（QQmlEngine 会自动搜索该前缀，`import HimiPlayer` 的模块
 #   解析也依赖它），所以显式设置 RESOURCE_PREFIX 保持标准。
-foreach(_qml Main Overlay PlayerShortcuts VideoGestures TopBar BottomBar
+foreach(_qml Main Overlay PlayerShortcuts VideoGestures TopBar BottomBar MediaInfoPanel
              ControlButton Panel Theme Icons PlayerSlider EpisodeLogo
              DisplayAdjustPanel WindowResizeEdges DanmakuLayer DebugPanel
              DanmakuPanel)
@@ -110,6 +112,7 @@ qt_add_qml_module(himi_qt_player
         src/qml/DanmakuLayer.qml
         src/qml/DebugPanel.qml
         src/qml/DanmakuPanel.qml
+        src/qml/MediaInfoPanel.qml
         src/qml/evolveui/ETheme.qml
         src/qml/evolveui/EButton.qml
         src/qml/evolveui/ESlider.qml

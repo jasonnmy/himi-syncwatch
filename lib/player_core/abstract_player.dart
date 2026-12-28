@@ -1,3 +1,4 @@
+import 'dart:typed_data' show Uint8List;
 import 'dart:ui' show Size;
 
 
@@ -135,6 +136,41 @@ abstract interface class ErikaViewPlayer {
   Object get erikaPlayer;
 }
 
+/// 调试快照能力（766）：输出引擎内部的详细媒体/管线状态 map。
+///
+/// NipaMdkAdapter / NipaErikaAdapter 均已实现同名方法——提为接口后
+/// player_screen / DebugMetricsCollector 可按能力探测取数（Erika 的
+/// 调试面板数据源即 `getDetailedMediaInfoAsync()`）。
+abstract interface class DetailedMediaInfoPlayer {
+  Map<String, dynamic> getDetailedMediaInfo();
+  Future<Map<String, dynamic>> getDetailedMediaInfoAsync();
+}
+
+/// 系统媒体集成能力（766 阶段 3，Erika 专属）：锁屏/控制中心 Now Playing。
+///
+/// 引擎自带 Remote Command Center 接管播放/暂停/进度；本接口补两件事：
+/// 元数据（片名/剧名/季集/封面）与上一集/下一集按钮可用性（按钮事件经
+/// `PlayerMediaEvent(category: 'erika.systemMediaNavigation')` 回传）。
+abstract interface class ErikaSystemMediaCapable {
+  Future<void> setNowPlaying({
+    required String title,
+    String? artist,
+    String? album,
+    Uint8List? artwork,
+  });
+
+  Future<void> setSystemMediaNavigation({
+    required bool previousEnabled,
+    required bool nextEnabled,
+  });
+}
+
+/// 超分能力（766 阶段 4）：设置档位 → 引擎，状态回读（含 inactive 原因）。
+abstract interface class UpscalerCapable {
+  Future<void> setUpscaler(PlayerUpscalerMode mode);
+  Future<PlayerUpscalerStatus> getUpscalerStatus();
+}
+
 abstract interface class ErikaDanmakuCapable {
   Future<void> loadDanmakuJsonString(String json);
   Future<void> setDanmakuEnabled(bool enabled);
@@ -153,6 +189,11 @@ abstract interface class ErikaDanmakuCapable {
 }
 
 abstract class AbstractPlayer {
+  /// 694：静止渲染/解码线程（三段式释放第一段：静止 → 卸视图 → 删除）。
+  /// 默认 no-op；MDK 覆写为 stop + waitFor(stopped)。释放前先静止，后续
+  /// 的视图销毁与 native delete 就都不再与活跃渲染相撞（UAF 闪退根因）。
+  Future<void> quiesce() async {}
+
   double get volume;
   set volume(double value);
 

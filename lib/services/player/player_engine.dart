@@ -35,6 +35,12 @@ class PlayerEngineFactory {
   static PlayerAdapter create(
     PlayerEngine engine, {
     ErikaOutputMode erikaOutputMode = ErikaOutputMode.sdr,
+    // 766：ERIKA 后台播放（iOS 锁屏继续播）；不进 debug override 签名，
+    // 避免改动多个测试里的假适配器工厂。
+    bool erikaBackgroundPlayback = false,
+    // 823：Erika 网络预读/回退窗口（MB）；不进 debug override 签名，理由同上。
+    int erikaReadAheadMb = 32,
+    int erikaBackBufferMb = 64,
   }) {
     final override = debugCreateOverride;
     if (override != null) {
@@ -46,6 +52,9 @@ class PlayerEngineFactory {
       case PlayerEngine.erika:
         return PlayerCoreBridge(NipaErikaAdapter(
           androidOutputMode: PlayerErikaAndroidOutputMode.sdr,
+          allowBackgroundPlayback: erikaBackgroundPlayback,
+          readAheadMb: erikaReadAheadMb,
+          backBufferMb: erikaBackBufferMb,
         ));
       case PlayerEngine.mpv:
         return MpvPlayerAdapter();
@@ -67,20 +76,18 @@ class PlayerEngineFactory {
   /// - **Windows**：只 MPV（646 起走 Qt 独立窗口 + vo=gpu-next HDR 直出）
   /// - **iOS**：只 Erika
   ///
-  /// [tvMode] 决定安卓是否保留三引擎——TV 遥控场景用户仍需要按机型
+  /// [tvMode] 决定安卓是否保留多引擎——TV 遥控场景用户仍需要按机型
   /// 挑内核（不同盒子硬解能力差异大），手机端则统一 MPV 避免歧义。
   static List<PlayerEngine> supportedEngines({bool tvMode = false}) {
     if (isOhos) return const <PlayerEngine>[PlayerEngine.mpv];
     if (kIsWeb) return const <PlayerEngine>[PlayerEngine.mdk];
     switch (defaultTargetPlatform) {
       case TargetPlatform.android:
-        // 681：手机只 MPV；TV 保留三引擎（用户明确要求）
+        // 681：手机只 MPV。
+        // 694：TV 移除 Erika（用户拍板）——TV 双引擎 MDK/MPV（按机型挑
+        // 硬解内核的诉求仍在；Erika 仅 iOS 保留）。
         return tvMode
-            ? const <PlayerEngine>[
-                PlayerEngine.mdk,
-                PlayerEngine.erika,
-                PlayerEngine.mpv,
-              ]
+            ? const <PlayerEngine>[PlayerEngine.mdk, PlayerEngine.mpv]
             : const <PlayerEngine>[PlayerEngine.mpv];
       case TargetPlatform.iOS:
         return const <PlayerEngine>[PlayerEngine.erika];
@@ -121,11 +128,14 @@ class PlayerEngineFactory {
     return PlayerEngine.mdk;
   }
 
-  /// 解析落盘内核 id；不支持时回退平台默认。
+  /// 解析落盘内核 id；未设置时取平台默认；不支持时回退平台默认。
   ///
   /// 【681】安卓手机老用户存档可能是 `mdk` / `erika`——收敛到仅 MPV 后
   /// 必须回退，否则会拿到一个当前平台不支持的引擎。
+  /// 【694】空 id = 未设置 → 平台默认（旧 fromId('') 兜底 mdk 会把
+  /// 「默认引擎」意外变成 MDK）。
   static PlayerEngine resolveSelectedEngine(String? id, {bool tvMode = false}) {
+    if (id == null || id.isEmpty) return defaultEngine();
     final selected = PlayerEngine.fromId(id);
     return supportedEngines(tvMode: tvMode).contains(selected)
         ? selected

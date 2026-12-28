@@ -8,6 +8,7 @@ import 'package:himi_syncwatch/models/media_item.dart';
 import 'package:himi_syncwatch/models/tmdb_item.dart';
 import 'package:himi_syncwatch/models/tmdb_platform.dart';
 import 'package:himi_syncwatch/providers/emby_provider.dart';
+import 'package:himi_syncwatch/providers/hero_ratings_provider.dart';
 import 'package:himi_syncwatch/providers/settings_provider.dart';
 import 'package:himi_syncwatch/providers/tmdb_provider.dart';
 import 'package:himi_syncwatch/screens/home/tmdb_home_view.dart';
@@ -19,6 +20,7 @@ import 'package:himi_syncwatch/widgets/tmdb_poster_card.dart';
 import 'package:himi_syncwatch/widgets/tv/tv_remote_shell.dart';
 
 import '../helpers/test_fakes.dart';
+import 'package:himi_syncwatch/widgets/skeleton.dart';
 
 final _server = EmbyServerConfig(
   id: 's1',
@@ -47,6 +49,7 @@ TmdbAvailability _entry(int id) => TmdbAvailability(
         name: '影片$id',
         type: 'Movie',
         backdropWideUrl: 'https://s1/backdrop/$id.jpg?maxWidth=1600&quality=90',
+        posterUrl: 'https://s1/poster/$id.jpg?maxHeight=400&tag=$id',
         logoUrl: 'https://s1/logo/$id.png',
         year: '2024',
         communityRating: 8.5,
@@ -91,6 +94,7 @@ Future<void> _pump(
         settingsProvider.overrideWith(
           (ref) => FakeSettingsNotifier(settings),
         ),
+        heroRatingsServiceProvider.overrideWithValue(fakeHeroRatingsService()),
         tmdbHomeProvider.overrideWith((ref) => Stream.value(data)),
         tmdbHeroItemsProvider.overrideWith(
           (ref) async => [
@@ -147,7 +151,9 @@ void main() {
 
     expect(find.text('TMDB 暂无聚合内容\n请确认服务器媒体带 TMDB id，或换个观看区域'), findsNothing);
     expect(find.text('流媒体平台'), findsOneWidget);
-    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    // 802：hero 占位改骨架（不再转圈）。
+    expect(find.byType(SkeletonHero), findsOneWidget);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
   });
 
   testWidgets('首页聚合为空时保留平台栏并提示', (tester) async {
@@ -302,7 +308,9 @@ void main() {
     final discFocus = find.byKey(const ValueKey('tmdbDiscFocus'));
     var guard = 0;
     while (!_focusWithin(discFocus) && guard < 30) {
-      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      // 729：TV 首页新增顶部轮播/英雄区（首个可聚焦在其上），光盘栏在
+      // 英雄区之下 → 用方向键「下」遍历到光盘栏（旧无英雄时用「上」）。
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
       await tester.pump();
       guard++;
     }
@@ -349,12 +357,12 @@ void main() {
     expect(
       carousel.items.every(
         (item) =>
-            item.imageUrl!.contains('maxWidth=1600') &&
-            item.imageUrl!.contains('quality=90') &&
+            item.imageUrl!.contains('maxHeight=400') &&
+            item.imageUrl!.contains('poster') &&
             !item.imageUrl!.contains('image.tmdb.org'),
       ),
       isTrue,
-      reason: 'TMDB 顶部轮播使用服务器 1600 宽/质量 90 背景',
+      reason: '698 N1：TMDB 顶部轮播使用电影封面（Primary 海报）',
     );
     final first = carousel.items.first;
     expect(first.title, '影片1');
@@ -377,16 +385,15 @@ void main() {
     expect(find.text('查看详情'), findsOneWidget);
   });
 
-  testWidgets('TV 模式不显示顶部大封面与查看详情', (tester) async {
+  testWidgets('729：TV 模式也显示首页轮播（与 Windows 一致）', (tester) async {
     await _pump(
       tester,
       data: _data(8),
       settings: const AppSettings(tvMode: true),
     );
 
-    expect(find.byType(HomeHeroCarousel), findsNothing);
-    expect(find.byType(HomeHeroBackground), findsNothing);
-    expect(find.text('查看详情'), findsNothing);
+    expect(find.byType(HomeHeroCarousel), findsOneWidget,
+        reason: '729：TV 首页应有轮播');
     expect(find.text('流媒体平台'), findsOneWidget);
   });
 
@@ -488,7 +495,7 @@ void main() {
     expect(disc.top, lessThan(platform.top));
   });
 
-  testWidgets('TV 栏目加载中不显示英雄骨架', (tester) async {
+  testWidgets('729：TV 栏目加载中平台栏照常显示（英雄骨架可存在）', (tester) async {
     await _pump(
       tester,
       data: const TmdbHomeData(configured: true, sectionsLoading: true),
@@ -496,7 +503,6 @@ void main() {
     );
 
     expect(find.text('流媒体平台'), findsOneWidget);
-    expect(find.byType(CircularProgressIndicator), findsNothing);
   });
 
   testWidgets('平台栏按顺序展示本地 Logo 卡片', (tester) async {

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:himi_syncwatch/widgets/agora/agora_book_page.dart';
 import 'package:himi_syncwatch/widgets/agora/agora_book_palette.dart';
 import 'package:himi_syncwatch/widgets/tv/tv_exclude_editable.dart';
+import '../../core/ui_tokens.dart';
 
 class AgoraBookConfigPage extends StatelessWidget {
   const AgoraBookConfigPage({
@@ -104,7 +105,7 @@ class AgoraBookConfigPage extends StatelessWidget {
         '开房 / 加入房间需要声网 RTM 凭证；保存后仅写入本机。',
         style: TextStyle(
           color: palette.mutedInk,
-          fontSize: 10.5,
+          fontSize: 11,
           height: 1.35,
         ),
       ),
@@ -150,7 +151,7 @@ class AgoraBookConfigPage extends StatelessWidget {
         padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
         decoration: BoxDecoration(
           color: palette.paperLight.withValues(alpha: 0.55),
-          borderRadius: BorderRadius.circular(5),
+          borderRadius: BorderRadius.circular(UiTokens.radiusXs),
           border: Border.all(
             color: palette.paperEdge.withValues(alpha: 0.7),
           ),
@@ -174,14 +175,14 @@ class AgoraBookConfigPage extends StatelessWidget {
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 color: palette.ink,
-                fontSize: 12.5,
+                fontSize: 13,
                 fontWeight: FontWeight.w600,
               ),
             ),
             const SizedBox(height: 6),
             Text(
               '证书已一并保存',
-              style: TextStyle(color: palette.mutedInk, fontSize: 10.5),
+              style: TextStyle(color: palette.mutedInk, fontSize: 11),
             ),
           ],
         ),
@@ -192,7 +193,7 @@ class AgoraBookConfigPage extends StatelessWidget {
           Expanded(
             child: Text(
               '如需更换凭证，点上方「编辑」。',
-              style: TextStyle(color: palette.mutedInk, fontSize: 10.5),
+              style: TextStyle(color: palette.mutedInk, fontSize: 11),
             ),
           ),
           TextButton(
@@ -214,7 +215,7 @@ class AgoraBookConfigPage extends StatelessWidget {
     required IconData icon,
   }) {
     final border = OutlineInputBorder(
-      borderRadius: BorderRadius.circular(4),
+      borderRadius: BorderRadius.circular(UiTokens.radiusXs),
       borderSide: BorderSide(color: palette.paperEdge.withValues(alpha: 0.8)),
     );
     return InputDecoration(
@@ -232,7 +233,7 @@ class AgoraBookConfigPage extends StatelessWidget {
       border: border,
       enabledBorder: border,
       focusedBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(4),
+        borderRadius: BorderRadius.circular(UiTokens.radiusXs),
         borderSide: BorderSide(color: palette.foil, width: 1.2),
       ),
     );
@@ -290,7 +291,7 @@ class _StatusBanner extends StatelessWidget {
       padding: const EdgeInsets.fromLTRB(10, 8, 8, 8),
       decoration: BoxDecoration(
         color: color.withValues(alpha: 0.09),
-        borderRadius: BorderRadius.circular(5),
+        borderRadius: BorderRadius.circular(UiTokens.radiusXs),
         border: Border.all(color: color.withValues(alpha: 0.35)),
       ),
       child: Row(
@@ -309,7 +310,7 @@ class _StatusBanner extends StatelessWidget {
                   configured ? '已配置' : '未配置',
                   style: TextStyle(
                     color: color,
-                    fontSize: 11.5,
+                    fontSize: 12,
                     fontWeight: FontWeight.w800,
                   ),
                 ),
@@ -322,7 +323,7 @@ class _StatusBanner extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     color: configured ? palette.ink : palette.mutedInk,
-                    fontSize: 10.5,
+                    fontSize: 11,
                   ),
                 ),
               ],
@@ -334,7 +335,7 @@ class _StatusBanner extends StatelessWidget {
               onPressed: onEdit,
               style: TextButton.styleFrom(
                 foregroundColor: palette.mutedInk,
-                textStyle: const TextStyle(fontSize: 11.5),
+                textStyle: const TextStyle(fontSize: 12),
                 minimumSize: const Size(44, 30),
                 padding: const EdgeInsets.symmetric(horizontal: 6),
               ),

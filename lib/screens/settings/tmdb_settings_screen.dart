@@ -2,12 +2,15 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:himi_syncwatch/models/app_settings.dart';
+import 'package:himi_syncwatch/models/hero_rating.dart';
 import 'package:himi_syncwatch/providers/settings_provider.dart';
 import 'package:himi_syncwatch/screens/settings/settings_common.dart';
+import 'package:himi_syncwatch/services/hero_ratings_service.dart';
 import 'package:himi_syncwatch/services/tmdb_service.dart';
 import 'package:himi_syncwatch/widgets/app_toast.dart';
 import 'package:himi_syncwatch/widgets/tv/tv_confirm_dialog.dart';
 import 'package:himi_syncwatch/widgets/tv/tv_exclude_editable.dart';
+import 'package:himi_syncwatch/core/himi_text.dart';
 
 /// TMDB 聚合模式设置：凭据 / API 与图片代理 / 观看区域。
 class TmdbSettingsScreen extends ConsumerStatefulWidget {
@@ -21,10 +24,12 @@ class _TmdbSettingsScreenState extends ConsumerState<TmdbSettingsScreen> {
   late final TextEditingController _key;
   late final TextEditingController _apiBase;
   late final TextEditingController _imageBase;
+  late final TextEditingController _omdbKey;
   final FocusNode _qrFocusNode = FocusNode(debugLabel: 'tmdbQrConfigEntry');
   Animation<double>? _routeAnimation;
   bool _obscure = true;
   bool _testing = false;
+  bool _testingRatings = false;
 
   @override
   void initState() {
@@ -33,6 +38,7 @@ class _TmdbSettingsScreenState extends ConsumerState<TmdbSettingsScreen> {
     _key = TextEditingController(text: s.tmdbApiKey);
     _apiBase = TextEditingController(text: s.tmdbApiBase);
     _imageBase = TextEditingController(text: s.tmdbImageBase);
+    _omdbKey = TextEditingController(text: s.omdbApiKey);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && ref.read(settingsProvider).tvMode) {
         _qrFocusNode.requestFocus();
@@ -66,6 +72,7 @@ class _TmdbSettingsScreenState extends ConsumerState<TmdbSettingsScreen> {
     _key.dispose();
     _apiBase.dispose();
     _imageBase.dispose();
+    _omdbKey.dispose();
     _qrFocusNode.dispose();
     super.dispose();
   }
@@ -75,12 +82,14 @@ class _TmdbSettingsScreenState extends ConsumerState<TmdbSettingsScreen> {
     String? tmdbApiBase,
     String? tmdbImageBase,
     String? tmdbWatchRegion,
+    String? omdbApiKey,
   }) {
     ref.read(settingsProvider.notifier).update(
           tmdbApiKey: tmdbApiKey,
           tmdbApiBase: tmdbApiBase,
           tmdbImageBase: tmdbImageBase,
           tmdbWatchRegion: tmdbWatchRegion,
+          omdbApiKey: omdbApiKey,
         );
   }
 
@@ -107,6 +116,54 @@ class _TmdbSettingsScreenState extends ConsumerState<TmdbSettingsScreen> {
     }
   }
 
+  /// 测试评分数据源（698）：内置标准片实打 OMDb + 豆瓣/Letterboxd 爬页，
+  /// 透出 key 错误与缺枚信息——把「解析 bug」和「条目无数据」分开。
+  Future<void> _testRatings() async {
+    final s = ref.read(settingsProvider);
+    setState(() => _testingRatings = true);
+    try {
+      final service = HeroRatingsService(omdbApiKey: s.omdbApiKey);
+      final result = await service.selfCheck();
+      if (!mounted) return;
+
+      const omdbAll = {
+        RatingPlatform.imdb,
+        RatingPlatform.rottenTomatoesCritic,
+        RatingPlatform.metacritic,
+      };
+      final omdbGot = result.omdbBadges.map((b) => b.platform).toSet();
+      final omdbMissing = omdbAll.difference(omdbGot);
+      final omdbMsg = result.omdbError != null
+          ? 'OMDb 失败：${result.omdbError}'
+          : omdbMissing.isEmpty
+              ? 'OMDb：IMDb ✓ 烂番茄 ✓ Metacritic ✓'
+              : 'OMDb：缺 ${omdbMissing.map(_platformLabel).join(' / ')}'
+                  '（解析或响应形态异常，标准片应三源齐备）';
+
+      final bridgeGot = result.bridgeBadges.map((b) => b.platform).toSet();
+      final bridgeMsg = result.bridgeError != null
+          ? '爬页：${result.bridgeError}'
+          : '爬页：${bridgeGot.map(_platformLabel).join(' / ')}'
+              '${result.doubanBlocked ? '（豆瓣反爬拦截，评分抓取会自动重试）' : ' ✓'}';
+
+      showAppToast(context, '$omdbMsg；$bridgeMsg');
+    } catch (e) {
+      if (!mounted) return;
+      showAppToast(context, '测试失败：$e');
+    } finally {
+      if (mounted) setState(() => _testingRatings = false);
+    }
+  }
+
+  String _platformLabel(RatingPlatform p) => switch (p) {
+        RatingPlatform.imdb => 'IMDb',
+        RatingPlatform.rottenTomatoesCritic => '烂番茄',
+        RatingPlatform.metacritic => 'Metacritic',
+        RatingPlatform.douban => '豆瓣',
+        RatingPlatform.letterboxd => 'Letterboxd',
+        _ => p.name,
+      };
+
   Future<void> _openQrConfig() async {
     await context.push<void>('/settings/general/tmdb/qr');
     if (!mounted) return;
@@ -114,6 +171,7 @@ class _TmdbSettingsScreenState extends ConsumerState<TmdbSettingsScreen> {
     if (_key.text != s.tmdbApiKey) _key.text = s.tmdbApiKey;
     if (_apiBase.text != s.tmdbApiBase) _apiBase.text = s.tmdbApiBase;
     if (_imageBase.text != s.tmdbImageBase) _imageBase.text = s.tmdbImageBase;
+    if (_omdbKey.text != s.omdbApiKey) _omdbKey.text = s.omdbApiKey;
   }
 
   Future<void> _clearConfig() async {
@@ -155,9 +213,9 @@ class _TmdbSettingsScreenState extends ConsumerState<TmdbSettingsScreen> {
                 : 'TMDB 聚合模式会跨全部已认证服务器聚合收藏与继续观看，'
                     '并用 TMDB 目录发现服务器中已有的电影/剧集。应用不内置公共 Key，'
                     '请填写自己的 v3 API Key 或 v4 Read Access Token。',
-            style: const TextStyle(
+            style: TextStyle(
               fontSize: 12,
-              color: Colors.white54,
+              color: HimiText.t54(context),
               height: 1.5,
             ),
           ),
@@ -166,34 +224,31 @@ class _TmdbSettingsScreenState extends ConsumerState<TmdbSettingsScreen> {
         if (s.tvMode) ...[
           KeyedSubtree(
             key: const ValueKey('tmdbQrConfigFocus'),
-            child: settingsTvWrapRow(
+            child: settingsNavRow(
+              key: const ValueKey('tmdbQrConfigEntry'),
+              context: context,
               tvMode: s.tvMode,
               focusNode: _qrFocusNode,
+              icon: Icons.qr_code_outlined,
+              title: '扫码配置',
+              subtitle: '手机扫码填写 API Key、代理地址与观看区域',
               onTap: _openQrConfig,
-              child: ListTile(
-                key: const ValueKey('tmdbQrConfigEntry'),
-                leading: const Icon(Icons.qr_code),
-                title: const Text('扫码配置'),
-                subtitle: const Text('手机扫码填写 API Key、代理地址与观看区域'),
-                trailing: const Icon(
-                  Icons.chevron_right,
-                  size: 18,
-                  color: Colors.white54,
-                ),
-                onTap: _openQrConfig,
-              ),
             ),
           ),
-          settingsTvWrapRow(
+          settingsNavRow(
+            key: const ValueKey('tmdbClearConfigEntry'),
+            context: context,
             tvMode: s.tvMode,
-            onTap: _clearConfig,
-            child: ListTile(
-              key: const ValueKey('tmdbClearConfigEntry'),
-              leading: Icon(Icons.delete_outline, color: Colors.red.shade300),
-              title: const Text('清除配置'),
-              subtitle: const Text('清除 API Key、代理地址与观看区域'),
-              onTap: _clearConfig,
+            icon: Icons.delete_outline,
+            iconColor: Colors.red.shade300,
+            title: '清除配置',
+            subtitle: '清除 API Key、代理地址与观看区域',
+            trailing: Icon(
+              Icons.chevron_right,
+              size: 18,
+              color: Colors.red.shade300,
             ),
+            onTap: _clearConfig,
           ),
           const Divider(height: 1),
         ],
@@ -269,6 +324,7 @@ class _TmdbSettingsScreenState extends ConsumerState<TmdbSettingsScreen> {
           child: settingOptionTile(
             context: context,
             tvMode: s.tvMode,
+            icon: Icons.public_outlined,
             title: '流媒体平台区域',
             subtitle: '平台栏与平台网格使用的 TMDB watch region',
             labels: {
@@ -280,14 +336,77 @@ class _TmdbSettingsScreenState extends ConsumerState<TmdbSettingsScreen> {
           ),
         ),
         const Divider(height: 1),
-        const ExcludeFocus(
-          child: ListTile(
-            leading: Icon(Icons.info_outline),
-            title: Text('为什么需要 TMDB Key'),
-            subtitle: Text(
-              'TMDB 目录接口需要凭据。资源匹配仍完全依赖 Emby 的 ProviderIds，'
-              '收藏和继续观看不会上传到 TMDB。',
+        // ── 多平台评分数据源（可选，698）：轮播/详情页评分行的徽章数据 ──
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 6),
+          child: Text(
+            '多平台评分：首页轮播与详情页的评分行展示 IMDb / 烂番茄影评 / '
+            'Metacritic（OMDb，内置 key 免配置）、豆瓣 / Letterboxd（免 key 爬页）、'
+            'TMDB / Trakt 徽章。缺数据的平台自动隐藏，不影响其他功能。'
+            '烂番茄/Metacritic 仅部分条目有数据（欧美片较全，亚洲条目常仅 IMDb）。',
+            style: TextStyle(
+              fontSize: 12,
+              color: HimiText.t54(context),
+              height: 1.5,
             ),
+          ),
+        ),
+        const Divider(height: 1),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+          child: tvExcludeEditable(
+            tvMode: s.tvMode,
+            child: TextField(
+              key: const ValueKey('omdbApiKeyField'),
+              controller: _omdbKey,
+              autocorrect: false,
+              enableSuggestions: false,
+              decoration: const InputDecoration(
+                border: OutlineInputBorder(),
+                labelText: 'OMDb API Key（可选，留空使用内置 key）',
+                hintText: '留空使用内置 key',
+                helperText:
+                    '提供 IMDb / 烂番茄影评 / Metacritic 三枚徽章；内置 key 被'
+                    '限流或失效时可填自己的免费 key（www.omdbapi.com）',
+              ),
+              onChanged: (v) => _update(omdbApiKey: v),
+            ),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.all(16),
+          child: KeyedSubtree(
+            key: const ValueKey('ratingsTestConnectionTile'),
+            child: settingsTvWrapRow(
+              tvMode: s.tvMode,
+              onTap: () {
+                if (!_testingRatings) _testRatings();
+              },
+              child: tvExcludeEditable(
+                tvMode: s.tvMode,
+                child: FilledButton.icon(
+                  key: const ValueKey('ratingsTestConnection'),
+                  onPressed: _testingRatings ? null : _testRatings,
+                  icon: _testingRatings
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.wifi_tethering),
+                  label: const Text('测试评分数据源'),
+                ),
+              ),
+            ),
+          ),
+        ),
+        const Divider(height: 1),
+        const ExcludeFocus(
+          child: SettingsRow(
+            icon: Icons.info_outlined,
+            title: '为什么需要 TMDB Key',
+            subtitle: 'TMDB 目录接口需要凭据。资源匹配仍完全依赖 Emby 的 ProviderIds，'
+                '收藏和继续观看不会上传到 TMDB。',
           ),
         ),
         Padding(

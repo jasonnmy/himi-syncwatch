@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:himi_syncwatch/widgets/skeleton.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -9,14 +11,16 @@ import 'package:himi_syncwatch/providers/favorites_provider.dart';
 import 'package:himi_syncwatch/providers/settings_provider.dart';
 import 'package:himi_syncwatch/screens/category/category_screen.dart'
     show SortOption;
-import 'package:himi_syncwatch/services/poster_palette.dart';
 import 'package:himi_syncwatch/widgets/favorite_episode_card.dart';
 import 'package:himi_syncwatch/widgets/glass/glass_config.dart';
 import 'package:himi_syncwatch/widgets/glass/glass_container.dart';
-import 'package:himi_syncwatch/widgets/glass/media_context_menu.dart';
+import 'package:himi_syncwatch/widgets/glass/scroll_glass_scope.dart';
+import 'package:himi_syncwatch/widgets/stagger_reveal.dart';
 import 'package:himi_syncwatch/widgets/media_filter_panel.dart';
 import 'package:himi_syncwatch/widgets/poster_card.dart';
+import 'package:himi_syncwatch/widgets/poster_hero.dart';
 import 'package:himi_syncwatch/widgets/tv/tv_app_bar_icon_button.dart';
+import 'package:himi_syncwatch/core/himi_text.dart';
 
 /// 「查看所有」页：展示某分类（电影/电视剧/集）的全部收藏，网格铺开。
 /// 顶层路由 `/favorites/all?type=...&title=...`。
@@ -70,7 +74,7 @@ class _FavoritesAllScreenState extends ConsumerState<FavoritesAllScreen> {
 
   void _prefetchFilterOptions() {
     if (_filterOptions != null || _filterOptionsFuture != null) return;
-    final future = ref.read(embyServiceProvider).getFilterOptions(
+    final future = ref.read(mediaServerProvider).getFilterOptions(
           includeItemTypes: _embyType,
         );
     _filterOptionsFuture = future;
@@ -83,7 +87,7 @@ class _FavoritesAllScreenState extends ConsumerState<FavoritesAllScreen> {
   }
 
   Future<MediaFilterOptions> _fetchFilterOptions() async {
-    final options = await ref.read(embyServiceProvider).getFilterOptions(
+    final options = await ref.read(mediaServerProvider).getFilterOptions(
           includeItemTypes: _embyType,
         );
     if (mounted) setState(() => _filterOptions = options);
@@ -108,7 +112,7 @@ class _FavoritesAllScreenState extends ConsumerState<FavoritesAllScreen> {
       _error = null;
     });
     try {
-      final items = await ref.read(embyServiceProvider).getFavoriteItems(
+      final items = await ref.read(mediaServerProvider).getFavoriteItems(
             includeItemTypes: embyType,
             sortBy: _sortOption.sortBy,
             sortOrder: _sortOption.sortOrder,
@@ -276,14 +280,8 @@ class _FavoritesAllScreenState extends ConsumerState<FavoritesAllScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final themeColorValue =
-        ref.watch(settingsProvider.select((s) => s.themeColor));
     final aggregateMode =
         ref.watch(settingsProvider.select((s) => s.isTmdbHome));
-    final accent = themeColorValue == null
-        ? null
-        : PosterPalette.darkenForPage(Color(themeColorValue));
-    final base = Theme.of(context).scaffoldBackgroundColor;
 
     ref.listen(favoritesRevisionProvider, (_, __) {
       if (!ref.read(settingsProvider).isTmdbHome) _load();
@@ -343,7 +341,8 @@ class _FavoritesAllScreenState extends ConsumerState<FavoritesAllScreen> {
         duration: const Duration(milliseconds: 500),
         curve: Curves.easeOut,
         decoration: BoxDecoration(
-          gradient: PosterPalette.pageGradient(accent, base),
+          // 698 N44：非首页同款全屏海报氛围洗（main_shell PosterBackdrop 透出）。
+                  color: Colors.transparent,
         ),
         child: _buildBody(aggregateMode, aggregate),
       ),
@@ -357,7 +356,7 @@ class _FavoritesAllScreenState extends ConsumerState<FavoritesAllScreen> {
     if (aggregateMode) {
       return aggregate!.when(
         // 687：骨架屏
-        loading: () => const SkeletonPosterGrid(columns: 3, rows: 3),
+        loading: () => const SkeletonPosterGrid(rows: 3),
         error: (e, _) => _errorView(e.toString()),
         data: (groups) {
           final all = _entriesOf(groups);
@@ -384,46 +383,69 @@ class _FavoritesAllScreenState extends ConsumerState<FavoritesAllScreen> {
   Widget _grid(List<FavoriteEntry> entries, {required bool aggregateMode}) {
     return LayoutBuilder(
       builder: (context, constraints) {
-        final cardWidth = isEpisode ? 210.0 : 120.0;
-        return ListView(
-          padding: EdgeInsets.only(
-            top: GlassConfig.topInsetOf(context),
-            bottom: GlassConfig.bottomReserveOf(context),
-            left: 16,
-            right: 16,
-          ),
-          children: [
-            Wrap(
-              spacing: 12,
-              runSpacing: 16,
-              children: [
-                for (final entry in entries)
-                  SizedBox(
-                    width: cardWidth,
+        // 703e B1：卡片紧凑化 -15%（对标 SenPlayer）。
+        final cardWidth = isEpisode ? 180.0 : 102.0;
+        final cardHeight = isEpisode
+            ? FavoriteEpisodeCard.heightFor(cardWidth)
+            : PosterCard.heightFor(cardWidth);
+        // 703d：GridView 惰性构建（旧 ListView+Wrap 一次性建全部卡 = 首开
+        // 构建尖峰 + 整片 Wrap 无 item 边界整块重绘 = 滚动抖动源）。
+        final crossAxisCount = math.max(
+          1,
+          ((constraints.maxWidth - 32 + 12) / (cardWidth + 12)).floor(),
+        );
+        return ScrollGlassScope(
+          child: GridView.builder(
+            padding: EdgeInsets.only(
+              top: GlassConfig.topInsetOf(context),
+              bottom: GlassConfig.bottomReserveOf(context),
+              left: 16,
+              right: 16,
+            ),
+            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: crossAxisCount,
+              mainAxisSpacing: 16,
+              crossAxisSpacing: 12,
+              childAspectRatio: cardWidth / cardHeight,
+            ),
+            itemCount: entries.length,
+            itemBuilder: (context, i) {
+              final entry = entries[i];
+              return Align(
+                alignment: Alignment.topLeft,
+                child: SizedBox(
+                  width: cardWidth,
+                  // 700（批3-D）：进场 stagger 铺开——收藏页同款逐项渐升。
+                  child: StaggerReveal(
+                    index: i,
+                    itemKey: entry.id,
                     child: isEpisode
                         ? FavoriteEpisodeCard(
                             item: entry.item,
                             width: cardWidth,
+                            // 721：跨服务器图片用来源服务器鉴权。
+                            accessToken: entry.server?.accessToken,
+                            userAgent: entry.server?.userAgent,
                             onTap: () => _openEntry(entry, aggregateMode),
                           )
                         : PosterCard(
                             key: ValueKey('posterCard_${entry.id}'),
                             // 687：Hero 共享元素
-                            heroTag: 'poster_${entry.id}',
+                            heroTag: posterHeroTag(entry.id),
                             item: entry.item,
                             width: cardWidth,
                             serverBadge:
                                 aggregateMode ? entry.server?.label : null,
+                            // 721：跨服务器图片用来源服务器鉴权。
+                            accessToken: entry.server?.accessToken,
+                            userAgent: entry.server?.userAgent,
                             onTap: () => _openEntry(entry, aggregateMode),
-                            onLongPress: aggregateMode
-                                ? null
-                                : (rect) => showPosterCardMenu(
-                                    context, ref, entry.item, rect),
                           ),
                   ),
-              ],
-            ),
-          ],
+                ),
+              );
+            },
+          ),
         );
       },
     );
@@ -434,7 +456,7 @@ class _FavoritesAllScreenState extends ConsumerState<FavoritesAllScreen> {
       child: Text(
         filtered ? '筛选无匹配项' : '暂无收藏',
         key: const Key('favoritesAllEmptyText'),
-        style: const TextStyle(color: Colors.white70),
+        style: TextStyle(color: HimiText.t62(context)),
       ),
     );
   }
@@ -446,7 +468,7 @@ class _FavoritesAllScreenState extends ConsumerState<FavoritesAllScreen> {
         children: [
           Text(
             '加载失败：$error',
-            style: const TextStyle(color: Colors.white70),
+            style: TextStyle(color: HimiText.t62(context)),
           ),
           const SizedBox(height: 16),
           ElevatedButton(

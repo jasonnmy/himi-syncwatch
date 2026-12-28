@@ -5,16 +5,19 @@ import 'package:himi_syncwatch/widgets/stagger_reveal.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:himi_syncwatch/models/category_filter.dart';
+import 'package:himi_syncwatch/models/emby_server_config.dart';
 import 'package:himi_syncwatch/models/media_item.dart';
 import 'package:himi_syncwatch/providers/emby_provider.dart';
 import 'package:himi_syncwatch/providers/settings_provider.dart';
-import 'package:himi_syncwatch/services/poster_palette.dart';
+import 'package:himi_syncwatch/services/server_error_text.dart';
 import 'package:himi_syncwatch/utils/poster_grid.dart';
 import 'package:himi_syncwatch/widgets/glass/glass_config.dart';
 import 'package:himi_syncwatch/widgets/glass/glass_container.dart';
+import 'package:himi_syncwatch/widgets/glass/scroll_glass_scope.dart';
 import 'package:himi_syncwatch/widgets/glass/media_context_menu.dart';
 import 'package:himi_syncwatch/widgets/media_filter_panel.dart';
 import 'package:himi_syncwatch/widgets/poster_card.dart';
+import 'package:himi_syncwatch/widgets/poster_hero.dart';
 import 'package:himi_syncwatch/widgets/tv/tv_app_bar_icon_button.dart';
 import 'package:himi_syncwatch/widgets/tv/tv_refresh_hotkey.dart';
 
@@ -80,8 +83,13 @@ class CategoryScreen extends ConsumerStatefulWidget {
     required double width,
     required bool tvMode,
     int? columns,
+    bool? desktop,
   }) =>
-      posterGridColumns(width: width, tvMode: tvMode, columns: columns);
+      posterGridColumns(
+          width: width,
+          tvMode: tvMode,
+          columns: columns,
+          desktop: desktop ?? isDesktopPlatform);
 
   @override
   ConsumerState<CategoryScreen> createState() => _CategoryScreenState();
@@ -97,6 +105,10 @@ class _CategoryScreenState extends ConsumerState<CategoryScreen> {
   String? _error;
   int _startIndex = 0;
   bool _hasMore = true;
+
+  /// 700（补充 C#6）：请求竞态守卫代号——发起新加载即递增，晚到的旧响应
+  /// 代号不匹配则丢弃，防快速切筛选/排序时闪回旧数据。
+  int _loadGen = 0;
 
   SortOption _sortOption = SortOption.dateDesc;
   late FilterOption _filterOption;
@@ -115,6 +127,11 @@ class _CategoryScreenState extends ConsumerState<CategoryScreen> {
 
   bool get _showFilterChips =>
       widget.collectionType != 'movies' && widget.collectionType != 'tvshows';
+
+  /// 飞牛影视（拍板 700）：去掉「全部/电影/剧集」tab——库是啥显示啥，
+  /// 隐藏 type 约束由适配器按库分类下发；Emby 保持原 tab 行为。
+  bool get _isFnos => ref
+      .watch(embyConfigProvider.select((c) => c?.serverType == ServerTypes.fnos));
 
   @override
   void initState() {
@@ -142,6 +159,9 @@ class _CategoryScreenState extends ConsumerState<CategoryScreen> {
   }
 
   Future<void> _loadFirstPage() async {
+    // 700（补充 C#6）：请求竞态守卫——快速切筛选/排序/服务器时，旧请求的
+    // 响应晚到也不得回写状态（防闪回旧数据）。generation 递增即作废旧代。
+    final gen = ++_loadGen;
     setState(() {
       _isLoading = true;
       _error = null;
@@ -151,7 +171,7 @@ class _CategoryScreenState extends ConsumerState<CategoryScreen> {
     });
 
     try {
-      final embyService = ref.read(embyServiceProvider);
+      final embyService = ref.read(mediaServerProvider);
       final items = await embyService.getItems(
         parentId: widget.libraryId,
         limit: _pageSize,
@@ -165,8 +185,10 @@ class _CategoryScreenState extends ConsumerState<CategoryScreen> {
         genres: _mediaFilter.genresParam,
         years: _mediaFilter.yearsParam,
         officialRatings: _mediaFilter.ratingsParam,
+        filterTags: _mediaFilter.fnosFilterTags,
       );
 
+      if (!mounted || gen != _loadGen) return; // 竞态：已发起更新请求
       setState(() {
         _items = items;
         _startIndex = items.length;
@@ -174,8 +196,9 @@ class _CategoryScreenState extends ConsumerState<CategoryScreen> {
         _isLoading = false;
       });
     } catch (e) {
+      if (!mounted || gen != _loadGen) return;
       setState(() {
-        _error = e.toString();
+        _error = serverErrorText(e);
         _isLoading = false;
       });
     }
@@ -183,10 +206,11 @@ class _CategoryScreenState extends ConsumerState<CategoryScreen> {
 
   Future<void> _loadMore() async {
     if (_isLoadingMore || !_hasMore) return;
+    final gen = _loadGen;
     setState(() => _isLoadingMore = true);
 
     try {
-      final embyService = ref.read(embyServiceProvider);
+      final embyService = ref.read(mediaServerProvider);
       final moreItems = await embyService.getItems(
         parentId: widget.libraryId,
         limit: _pageSize,
@@ -200,8 +224,10 @@ class _CategoryScreenState extends ConsumerState<CategoryScreen> {
         genres: _mediaFilter.genresParam,
         years: _mediaFilter.yearsParam,
         officialRatings: _mediaFilter.ratingsParam,
+        filterTags: _mediaFilter.fnosFilterTags,
       );
 
+      if (!mounted || gen != _loadGen) return; // 竞态：期间已换筛选/重载
       if (moreItems.isNotEmpty) {
         setState(() {
           _items.addAll(moreItems);
@@ -213,6 +239,7 @@ class _CategoryScreenState extends ConsumerState<CategoryScreen> {
       }
     } catch (_) {}
 
+    if (!mounted || gen != _loadGen) return;
     setState(() => _isLoadingMore = false);
   }
 
@@ -228,7 +255,7 @@ class _CategoryScreenState extends ConsumerState<CategoryScreen> {
   /// 失败/未完成不影响主列表，面板侧仍可走 optionsFuture 先弹后填。
   void _prefetchFilterOptions() {
     if (_filterOptions != null || _filterOptionsFuture != null) return;
-    final future = ref.read(embyServiceProvider).getFilterOptions(
+    final future = ref.read(mediaServerProvider).getFilterOptions(
           parentId: widget.libraryId,
           includeItemTypes: _filterOption.embyValue,
         );
@@ -285,7 +312,7 @@ class _CategoryScreenState extends ConsumerState<CategoryScreen> {
 
   /// 拉取可选项并写回缓存（供 _openFilterPanel 在无缓存且无预取时兜底）。
   Future<MediaFilterOptions> _fetchFilterOptions() async {
-    final options = await ref.read(embyServiceProvider).getFilterOptions(
+    final options = await ref.read(mediaServerProvider).getFilterOptions(
           parentId: widget.libraryId,
           includeItemTypes: _filterOption.embyValue,
         );
@@ -296,12 +323,6 @@ class _CategoryScreenState extends ConsumerState<CategoryScreen> {
   @override
   Widget build(BuildContext context) {
     // 主题色三段渐变背景（null 时保持应用底色，与首页/详情页一致）
-    final themeColorValue =
-        ref.watch(settingsProvider.select((s) => s.themeColor));
-    final accent = themeColorValue == null
-        ? null
-        : PosterPalette.darkenForPage(Color(themeColorValue));
-    final base = Theme.of(context).scaffoldBackgroundColor;
 
     return Scaffold(
       backgroundColor: Colors.transparent,
@@ -350,13 +371,14 @@ class _CategoryScreenState extends ConsumerState<CategoryScreen> {
         duration: const Duration(milliseconds: 500),
         curve: Curves.easeOut,
         decoration: BoxDecoration(
-          gradient: PosterPalette.pageGradient(accent, base),
+          // 698 N44：非首页同款全屏海报氛围洗（main_shell PosterBackdrop 透出）。
+                  color: Colors.transparent,
         ),
         child: Column(
           children: [
             // extendBodyBehindAppBar：内容从屏顶开始，先给 AppBar 留位
             SizedBox(height: GlassConfig.topInsetOf(context)),
-            if (_showFilterChips) _buildFilterChips(),
+            if (!_isFnos && _showFilterChips) _buildFilterChips(),
             Expanded(child: _buildBody()),
           ],
         ),
@@ -389,8 +411,20 @@ class _CategoryScreenState extends ConsumerState<CategoryScreen> {
 
   Widget _buildBody() {
     if (_isLoading) {
-      // 687：骨架屏（形状预告内容布局，感知速度比转圈快）
-      return const SkeletonPosterGrid(columns: 3, rows: 3);
+      // 687：骨架屏（形状预告内容布局，感知速度比转圈快）。
+      // 802：列数与真实网格同源（设置项/宽度响应式）。
+      return LayoutBuilder(
+        builder: (context, constraints) => SkeletonPosterGrid(
+          columns: CategoryScreen.gridColumns(
+            width: constraints.maxWidth,
+            tvMode: ref.watch(settingsProvider.select((s) => s.tvMode)),
+            columns: ref.watch(settingsProvider.select((s) => s.categoryColumns)),
+          ),
+          rows: 3,
+          spacing: 8,
+          padding: const EdgeInsets.all(8),
+        ),
+      );
     }
 
     if (_error != null) {
@@ -433,10 +467,14 @@ class _CategoryScreenState extends ConsumerState<CategoryScreen> {
             // 按列宽精确匹配 2:3 海报 + 文字区，海报完整不裁切
             final cellWidth =
                 (constraints.maxWidth - 8 * 2 - 8 * (columns - 1)) / columns;
-            final childAspectRatio =
-                cellWidth / PosterCard.heightFor(cellWidth);
+            // 700（流畅度）：主轴定高 [mainAxisExtent] 直接给 sliver 精确
+            // 行高——免 childAspectRatio 除法估算滚动范围，惯性手感更实。
+            final mainAxisExtent = PosterCard.heightFor(cellWidth);
 
-            return CustomScrollView(
+            // 703d：ScrollGlassScope 广播滚动态（StaggerReveal 进场动画
+            // 滚动中直出终态，不与滚动抢帧）；703e S1：边缘渐进模糊融解。
+            return ScrollGlassScope(
+              child: CustomScrollView(
               controller: _scrollController,
               slivers: [
                 SliverPadding(
@@ -444,7 +482,7 @@ class _CategoryScreenState extends ConsumerState<CategoryScreen> {
                   sliver: SliverGrid(
                     gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                       crossAxisCount: columns,
-                      childAspectRatio: childAspectRatio,
+                      mainAxisExtent: mainAxisExtent,
                       crossAxisSpacing: 8,
                       mainAxisSpacing: 8,
                     ),
@@ -458,7 +496,7 @@ class _CategoryScreenState extends ConsumerState<CategoryScreen> {
                           child: PosterCard(
                             key: ValueKey('posterCard_${_items[index].id}'),
                             // 687：Hero 共享元素
-                            heroTag: 'poster_${_items[index].id}',
+                            heroTag: posterHeroTag(_items[index].id),
                             item: _items[index],
                             width: cellWidth,
                             onTap: () =>
@@ -480,6 +518,7 @@ class _CategoryScreenState extends ConsumerState<CategoryScreen> {
                       SizedBox(height: MediaQuery.of(context).padding.bottom),
                 ),
               ],
+            ),
             );
           },
         ),

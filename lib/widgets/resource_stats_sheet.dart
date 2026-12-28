@@ -1,10 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:himi_syncwatch/core/himi_colors.dart';
+import 'package:himi_syncwatch/core/himi_text.dart';
 import 'package:himi_syncwatch/models/emby_server_config.dart';
 import 'package:himi_syncwatch/models/library_counts.dart';
 import 'package:himi_syncwatch/providers/library_counts_provider.dart';
 import 'package:himi_syncwatch/widgets/glass/glass_container.dart';
 import 'package:himi_syncwatch/widgets/sheet_bottom_safe_area.dart';
+import '../core/ui_tokens.dart';
 
 /// 资源统计底部面板：服务器名 + 主线路标签，电影/剧集/集 × 不含多版本/包含多版本。
 /// 打开即懒加载，无手动刷新按钮。
@@ -15,7 +18,6 @@ Future<void> showResourceStatsSheet(
   return showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
-    backgroundColor: const Color(0xFF1E1E2E),
     shape: const RoundedRectangleBorder(
       borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
     ),
@@ -63,10 +65,10 @@ class _ResourceStatsSheetState extends ConsumerState<_ResourceStatsSheet> {
                 Expanded(
                   child: Text(
                     widget.server.label,
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 18,
                       fontWeight: FontWeight.bold,
-                      color: Colors.white,
+                      color: HimiText.primary(context),
                     ),
                     overflow: TextOverflow.ellipsis,
                   ),
@@ -77,17 +79,17 @@ class _ResourceStatsSheetState extends ConsumerState<_ResourceStatsSheet> {
                     padding: const EdgeInsets.symmetric(
                         horizontal: 8, vertical: 2),
                     decoration: BoxDecoration(
-                      color: Colors.white.withValues(alpha: 0.1),
-                      borderRadius: BorderRadius.circular(8),
+                      color: HimiColors.of(context).inputFill,
+                      borderRadius: BorderRadius.circular(UiTokens.radiusSm),
                     ),
-                    child: const Text(
+                    child: Text(
                       '主线路',
-                      style: TextStyle(fontSize: 11, color: Colors.white70),
+                      style: TextStyle(fontSize: 11, color: HimiText.secondary(context)),
                     ),
                   ),
                 IconButton(
                   key: const ValueKey('resourceStatsClose'),
-                  icon: const Icon(Icons.close, color: Colors.white70),
+                  icon: Icon(Icons.close, color: HimiText.secondary(context)),
                   onPressed: () => Navigator.of(context).pop(),
                 ),
               ],
@@ -101,12 +103,12 @@ class _ResourceStatsSheetState extends ConsumerState<_ResourceStatsSheet> {
                 ),
               )
             else if (counts == null || counts.isEmpty)
-              const Padding(
+              Padding(
                 padding: EdgeInsets.symmetric(vertical: 32),
                 child: Center(
                   child: Text(
                     '未能获取统计信息',
-                    style: TextStyle(color: Colors.white54),
+                    style: TextStyle(color: HimiText.t54(context)),
                   ),
                 ),
               )
@@ -130,7 +132,7 @@ class _CountsTable extends StatelessWidget {
     final without = counts.withoutVersions;
     final withV = counts.withVersions;
     return GlassContainer(
-      borderRadius: BorderRadius.circular(14),
+      borderRadius: BorderRadius.circular(UiTokens.radiusMd),
       padding: const EdgeInsets.all(12),
       child: Column(
         children: [
@@ -148,7 +150,7 @@ class _CountsTable extends StatelessWidget {
               ),
             ],
           ),
-          const Divider(color: Colors.white24, height: 16),
+          Divider(color: HimiText.t24(context), height: 16),
           _Row(label: '电影', a: without?.movies, b: withV?.movies),
           _Row(label: '剧集', a: without?.series, b: withV?.series),
           _Row(label: '集', a: without?.episodes, b: withV?.episodes),
@@ -170,7 +172,7 @@ class _HeaderCell extends StatelessWidget {
       textAlign: TextAlign.center,
       style: TextStyle(
         fontSize: 12,
-        color: Colors.white.withValues(alpha: 0.6),
+        color: HimiText.t62(context),
       ),
     );
   }
@@ -193,7 +195,7 @@ class _Row extends StatelessWidget {
             flex: 2,
             child: Text(
               label,
-              style: const TextStyle(color: Colors.white, fontSize: 14),
+              style: TextStyle(color: HimiText.primary(context), fontSize: 14),
             ),
           ),
           Expanded(
@@ -220,8 +222,8 @@ class _Value extends StatelessWidget {
     return Text(
       value == null ? '—' : '$value',
       textAlign: TextAlign.center,
-      style: const TextStyle(
-        color: Colors.white,
+      style: TextStyle(
+        color: HimiText.primary(context),
         fontSize: 15,
         fontWeight: FontWeight.w600,
       ),

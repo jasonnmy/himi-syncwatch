@@ -1,10 +1,13 @@
 import 'package:flutter/material.dart';
+import 'package:himi_syncwatch/core/himi_text.dart';
 import 'package:himi_syncwatch/models/media_item.dart';
+import 'package:himi_syncwatch/utils/emby_image_url.dart';
 import 'package:himi_syncwatch/widgets/emby_image.dart';
 import 'package:himi_syncwatch/widgets/glass/glass_container.dart';
 import 'package:himi_syncwatch/widgets/hover_scroll_row.dart';
 import 'package:himi_syncwatch/widgets/tv/tv_focusable.dart';
 import 'package:himi_syncwatch/widgets/tv/tv_option_dialog.dart';
+import '../../core/ui_tokens.dart';
 
 /// 剧集详情页分季区块集合：选季下拉 + 该季剧集横卡 + 播出季季卡横排。
 ///
@@ -196,20 +199,20 @@ class _SeasonSelector extends StatelessWidget {
     // 触发按钮：玻璃胶囊（当前季名 + 下拉箭头）。点开玻璃面板选季。
     final trigger = GlassContainer(
       key: const Key('seriesSeasonSelector'),
-      borderRadius: BorderRadius.circular(14),
+      borderRadius: BorderRadius.circular(UiTokens.radiusMd),
       padding: const EdgeInsets.fromLTRB(14, 8, 8, 8),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
           Text(
             currentTitle,
-            style: const TextStyle(
+            style: TextStyle(
               fontSize: 15,
               fontWeight: FontWeight.w600,
-              color: Colors.white,
+              color: HimiText.primary(context),
             ),
           ),
-          const Icon(Icons.arrow_drop_down, color: Colors.white70, size: 22),
+          Icon(Icons.arrow_drop_down, color: HimiText.secondary(context), size: 22),
         ],
       ),
     );
@@ -328,7 +331,7 @@ class _SeasonSelector extends StatelessWidget {
           padding: EdgeInsets.zero,
           child: Builder(
             builder: (menuCtx) => GlassContainer(
-              borderRadius: BorderRadius.circular(16),
+              borderRadius: BorderRadius.circular(UiTokens.radiusMd),
               padding: const EdgeInsets.symmetric(vertical: 6),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -365,7 +368,9 @@ class _SeasonSelector extends StatelessWidget {
           title,
           style: TextStyle(
             fontSize: 15,
-            color: selected ? Colors.white : Colors.white70,
+            color: selected
+                ? HimiText.primary(menuCtx)
+                : HimiText.secondary(menuCtx),
             fontWeight: selected ? FontWeight.bold : FontWeight.normal,
           ),
         ),
@@ -420,9 +425,11 @@ class _SeasonEpisodeRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (episodes.isEmpty) {
-      return const Padding(
-        padding: EdgeInsets.symmetric(vertical: 8),
-        child: Text('暂无剧集', style: TextStyle(color: Colors.white70)),
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        child: Text('暂无剧集',
+            style: TextStyle(
+                color: HimiText.secondary(context))),
       );
     }
 
@@ -455,25 +462,30 @@ class _SeasonEpisodeRow extends StatelessWidget {
               Container(
                 key: Key('episodeCardImage_${ep.id}'),
                 decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(12),
+                  borderRadius: BorderRadius.circular(UiTokens.radiusMd),
                   border: Border.all(
                     color: selected ? primary : Colors.transparent,
                     width: 2,
                   ),
                 ),
                 child: ClipRRect(
-                  borderRadius: BorderRadius.circular(12),
+                  borderRadius: BorderRadius.circular(UiTokens.radiusMd),
                   child: AspectRatio(
                     aspectRatio: 16 / 9,
                     child: Stack(
                       fit: StackFit.expand,
                       children: [
                         EmbyImage(
-                          url: ep.posterUrl,
+                          // 698 N9-F：集缩略图走 card 槽位（w540/q90 同宽解码）。
+                          url: embyImageUrlForSlot(
+                                  ep.posterUrl,
+                                  EmbyImageSlot.card,
+                                  _cardWidth,
+                                  MediaQuery.devicePixelRatioOf(context)) ??
+                              ep.posterUrl,
                           fit: BoxFit.cover,
-                          cacheWidth: (_cardWidth *
-                                  MediaQuery.devicePixelRatioOf(context))
-                              .round(),
+                          cacheWidth: embyImageSlotWidth(EmbyImageSlot.card,
+                              _cardWidth, MediaQuery.devicePixelRatioOf(context)),
                         ),
                         // 每集收藏爱心（图片右上角；触摸操作）
                         if (onToggleFavorite != null)
@@ -495,7 +507,7 @@ class _SeasonEpisodeRow extends StatelessWidget {
                                       ? Icons.favorite
                                       : Icons.favorite_border,
                                   size: 16,
-                                  color: favorited ? primary : Colors.white,
+                                  color: favorited ? primary : HimiText.primary(context),
                                 ),
                               ),
                             ),
@@ -520,7 +532,7 @@ class _SeasonEpisodeRow extends StatelessWidget {
                                       ? Icons.check_circle
                                       : Icons.check_circle_outline,
                                   size: 16,
-                                  color: watched ? primary : Colors.white,
+                                  color: watched ? primary : HimiText.primary(context),
                                 ),
                               ),
                             ),
@@ -545,14 +557,14 @@ class _SeasonEpisodeRow extends StatelessWidget {
                 _metaLine(ep),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 12, color: Colors.white70),
+                style: TextStyle(fontSize: 12, color: HimiText.secondary(context)),
               ),
               const SizedBox(height: 4),
               Text(
                 ep.overview ?? '',
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 12, height: 1.4),
+                style: const TextStyle(fontSize: 12, height: 1.5),
               ),
             ],
           ),
@@ -633,28 +645,33 @@ class _SeasonCardRow extends StatelessWidget {
           final poster = Container(
             key: Key('seasonCardImage_${season.id}'),
             decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(10),
+              borderRadius: BorderRadius.circular(UiTokens.radiusSm),
               border: Border.all(
                 color: selected ? primary : Colors.transparent,
                 width: 2,
               ),
             ),
             child: ClipRRect(
-              borderRadius: BorderRadius.circular(10),
+              borderRadius: BorderRadius.circular(UiTokens.radiusSm),
               child: SizedBox(
                 height: _posterWidth * 1.5,
                 child: season.posterUrl != null
                     ? EmbyImage(
-                        url: season.posterUrl,
+                        // 698 N9-F：季卡走 card 槽位（w540/q90 同宽解码）。
+                        url: embyImageUrlForSlot(
+                                season.posterUrl,
+                                EmbyImageSlot.card,
+                                _posterWidth,
+                                MediaQuery.devicePixelRatioOf(context)) ??
+                            season.posterUrl,
                         fit: BoxFit.cover,
-                        cacheWidth: (_posterWidth *
-                                MediaQuery.devicePixelRatioOf(context))
-                            .round(),
+                        cacheWidth: embyImageSlotWidth(EmbyImageSlot.card,
+                            _posterWidth, MediaQuery.devicePixelRatioOf(context)),
                       )
                     : Container(
                         color: Colors.white10,
-                        child: const Icon(Icons.tv,
-                            color: Colors.white38, size: 32),
+                        child: Icon(Icons.tv,
+                            color: HimiText.t38(context), size: 32),
                       ),
               ),
             ),
@@ -680,12 +697,12 @@ class _SeasonCardRow extends StatelessWidget {
                               horizontal: 6, vertical: 2),
                           decoration: BoxDecoration(
                             color: Colors.black.withValues(alpha: 0.7),
-                            borderRadius: BorderRadius.circular(10),
+                            borderRadius: BorderRadius.circular(UiTokens.radiusSm),
                           ),
                           child: Text(
                             '${season.childCount}集',
-                            style: const TextStyle(
-                                fontSize: 11, color: Colors.white),
+                            style: TextStyle(
+                                fontSize: 11, color: HimiText.primary(context)),
                           ),
                         ),
                       ),
@@ -699,9 +716,9 @@ class _SeasonCardRow extends StatelessWidget {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   textAlign: TextAlign.center,
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 12,
-                    color: Colors.white70,
+                    color: HimiText.secondary(context),
                   ),
                 ),
               ],

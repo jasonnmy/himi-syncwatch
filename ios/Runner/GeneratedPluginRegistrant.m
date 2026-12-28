@@ -48,12 +48,6 @@
 @import flutter_secure_storage;
 #endif
 
-#if __has_include(<fvp/FvpPlugin.h>)
-#import <fvp/FvpPlugin.h>
-#else
-@import fvp;
-#endif
-
 #if __has_include(<image_picker_ios/FLTImagePickerPlugin.h>)
 #import <image_picker_ios/FLTImagePickerPlugin.h>
 #else
@@ -64,6 +58,12 @@
 #import <iris_method_channel/IrisMethodChannelPlugin.h>
 #else
 @import iris_method_channel;
+#endif
+
+#if __has_include(<liquid_glass_widgets/LiquidGlassWidgetsPlugin.h>)
+#import <liquid_glass_widgets/LiquidGlassWidgetsPlugin.h>
+#else
+@import liquid_glass_widgets;
 #endif
 
 #if __has_include(<media_kit_video/MediaKitVideoPlugin.h>)
@@ -148,9 +148,9 @@
   [FilePickerPlugin registerWithRegistrar:[registry registrarForPlugin:@"FilePickerPlugin"]];
   [FlutterDynamicIconPlusPlugin registerWithRegistrar:[registry registrarForPlugin:@"FlutterDynamicIconPlusPlugin"]];
   [FlutterSecureStoragePlugin registerWithRegistrar:[registry registrarForPlugin:@"FlutterSecureStoragePlugin"]];
-  [FvpPlugin registerWithRegistrar:[registry registrarForPlugin:@"FvpPlugin"]];
   [FLTImagePickerPlugin registerWithRegistrar:[registry registrarForPlugin:@"FLTImagePickerPlugin"]];
   [IrisMethodChannelPlugin registerWithRegistrar:[registry registrarForPlugin:@"IrisMethodChannelPlugin"]];
+  [LiquidGlassWidgetsPlugin registerWithRegistrar:[registry registrarForPlugin:@"LiquidGlassWidgetsPlugin"]];
   [MediaKitVideoPlugin registerWithRegistrar:[registry registrarForPlugin:@"MediaKitVideoPlugin"]];
   [MobileScannerPlugin registerWithRegistrar:[registry registrarForPlugin:@"MobileScannerPlugin"]];
   [FPPPackageInfoPlusPlugin registerWithRegistrar:[registry registrarForPlugin:@"FPPPackageInfoPlusPlugin"]];

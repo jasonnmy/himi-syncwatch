@@ -64,12 +64,24 @@ public:
     ///（真机回归「删了但还在播」）。
     void stopPlayback();
 
+    /// 699：`eof-reached` 当前值（Dart 防抖后复核「eof 仍成立」用——
+    /// seek 瞬态假 eof 会翻回 false，真中断/播完保持 true）。
+    bool eofReached() const { return eofReached_; }
+
     // 664：以下控件操作暴露给 QML 直驱（控件本地化）——Flutter 侧
     // 无人应答（播放页已回详情页）时控件依然可用；QML 同时把命令
     // 发给 Flutter 做记账（弹幕同步等），两边都写幂等无副作用。
     Q_INVOKABLE void setPaused(bool paused);
     Q_INVOKABLE void togglePause();
+
+    /// 695：KeyRouter（窗口事件过滤器）收到 Esc 后调用——只发信号，
+    /// 语义在 QML 阶梯实现（Overlay.qml 单点连接防双重处理）。
+    void notifyEscapePressed() { emit escapePressed(); }
     Q_INVOKABLE void setVolume(double volume);   ///< 0.0 ~ 1.0
+
+    /// 803：视频亮度（滑杆语义 0.0 ~ 1.0，0.5 = 原始亮度）。
+    /// 落到 mpv `brightness` 属性（-100~+100，0=原始）；不写系统亮度。
+    Q_INVOKABLE void setBrightness(double brightness);
     Q_INVOKABLE void setSpeed(double speed);
     Q_INVOKABLE void seekTo(qint64 positionMs);
 
@@ -162,6 +174,12 @@ public:
     /// 改为「同层但不置顶」，此接口不再改变窗口层级。
     Q_INVOKABLE void setTopmost(bool topmost);
 
+    /// 698：当前是否处于房间「并排联动」模式（`setTopmost(true)` 置位）。
+    ///
+    /// 单人模式恒 false；房间并排开启后为 true。main.cpp 的 50ms 前台
+    /// 压底（HWND_BOTTOM）据此跳过房间模式，保留「两窗同层」。
+    bool isRoomLinkageMode() const { return topmost_; }
+
     /// 678：临时显示/隐藏宿主窗（房间弹窗期间让位给 Flutter 主窗）。
     ///
     /// 【为什么不用最小化】最小化后 mpv 会停渲染，恢复时要重新起播
@@ -243,6 +261,10 @@ public:
 signals:
     /// 播放位置变化（供 QML 进度条绑定，约 20Hz）。
     void positionChanged(qint64 positionMs, qint64 durationMs);
+
+    /// 695：Esc 按键（KeyRouter 窗口级转发）→ Overlay.qml 单点连接的
+    /// 三层阶梯：收面板 → 退全屏 → requestExit。
+    void escapePressed();
 
     /// 暂停状态变化（用户按空格 / 点了按钮）。
     void pausedChanged(bool paused);
@@ -377,6 +399,10 @@ private:
 
     QString outPrimaries_;
     QString outGamma_;
+    /// 698 N80：HDR 实际输出去重（video-out-params 每帧重发时避免日志刷屏）。
+    QString lastHdrLog_;
+    /// 698 N80：首帧信号只发一次（避免每帧往 Flutter 推 playerReady patch）。
+    bool firstFrameEmitted_ = false;
     QString lastError_;
 
     QTimer* timer_ = nullptr;

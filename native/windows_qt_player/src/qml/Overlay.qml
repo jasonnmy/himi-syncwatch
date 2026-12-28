@@ -47,6 +47,8 @@ ApplicationWindow {
     property bool adjustOpen: false
     // 694 M3b：弹幕弹窗（点击弹幕按钮弹出；开关/绑定/搜索都在其中）
     property bool danmakuPanelOpen: false
+    // 695：视频详细信息面板（仅非房间；底栏最右按钮打开）
+    property bool mediaInfoOpen: false
     // 675 D：开面板即取消滑杆选中（点别处语义）
     onPanelOpenChanged: if (panelOpen) selectedSlider = ""
     onAdjustOpenChanged: if (adjustOpen) selectedSlider = ""
@@ -81,8 +83,10 @@ ApplicationWindow {
             mpvWindow.setVolume(v)
             pipeServer.sendCommand({"type": "setVolume", "volume": v})
         } else if (which === "brightness") {
+            // 803：mpv 视频亮度直写（0~1 滑杆语义，50% = 原始亮度）。
             var b = Math.max(0, Math.min(1, playerState.brightness + dir * 0.05))
             root.patchState("brightness", b)
+            mpvWindow.setBrightness(b)
             pipeServer.sendCommand({"type": "setBrightness", "brightness": b})
         }
     }
@@ -144,8 +148,9 @@ ApplicationWindow {
         panelOpen = false
         adjustOpen = false
         danmakuPanelOpen = false
+        mediaInfoOpen = false
         segmentMenu.visible = false
-        // 675 D：点别处（含开面板）取消音量/亮度选中态
+        // 675 D：点别处（含开面板）取消音量选中态
         selectedSlider = ""
     }
 
@@ -196,13 +201,26 @@ ApplicationWindow {
     // ── 播放快捷键（与宿主共用组件）──
     PlayerShortcuts { }
 
-    // 686：Esc **完全禁用**（用户明确要求「Esc 不做任何动作」）。
-    //
-    // 677 时这里有 `Connections { target: mpvWindow; onEscapePressed }`
-    // 三层语义（收面板 → 退全屏 → requestExit + Qt.quit()）。C++ 的
-    // EscapeFilter 已移除，信号不再发射，这段连接一并删除。
-    //
-    // 退出方式：单人点窗口关闭按钮，房间点面板窗 X（有确认框）。
+    // 695：Esc 三层阶梯（KeyRouter 窗口级转发 `escapePressed`，此处**单点**
+    // 连接——mpvWindow 是两窗共用上下文属性，两处连接会双重触发）：
+    //   收面板 → 退全屏 → requestExit（单人=关 Qt 回详情页；房间=解散/离开确认）。
+    // 686 曾「Esc 完全禁用」（真凶：旧宿主窗 Esc 直接 requestExit+Qt.quit()，
+    // 全屏时会关掉播放器）——现全屏先退全屏，阶梯语义根治该问题。
+    Connections {
+        target: mpvWindow
+        function onEscapePressed() {
+            if (root.panelOpen || root.adjustOpen || root.danmakuPanelOpen
+                    || segmentMenu.visible) {
+                root.closePanels()
+                return
+            }
+            if (mpvWindow.hostFullscreen) {
+                mpvWindow.toggleHostFullscreen()
+                return
+            }
+            pipeServer.sendCommand({"type": "requestExit"})
+        }
+    }
 
     // ── 681：未播放占位（三端统一）──
     //
@@ -221,7 +239,9 @@ ApplicationWindow {
         anchors.fill: parent
         // 681：无内容时显示。`playerReady` 由 Dart 侧 `_prepared && !_disposed`
         // 决定（删空资源 / 尚未起播时为 false）。
-        visible: !playerState.playerReady
+        // 695：双保险——playerReady（首帧信号置位）或 durationMs>0（有片源）
+        // 任一即隐，根治「播放中一直显示占位文字」
+        visible: !(playerState.playerReady || playerState.durationMs > 0)
         color: "#000000"
         z: -1
 
@@ -256,6 +276,12 @@ ApplicationWindow {
         adjustOpen: adjustPanel.visible
         videoFitMode: root.fitModes[root.fitIndex]
         onDecodeClicked: root.openDecodePanel()
+        onCycleDecode: {
+            var modes = ["sw", "hw", "hwplus"]
+            var idx = modes.indexOf(playerState.decodeMode)
+            var next = modes[(idx < 0 ? 0 : idx + 1) % modes.length]
+            pipeServer.sendCommand({"type": "setDecodeMode", "mode": next})
+        }
         onSubtitleStyleClicked: root.openAdjustPanel()
         onVideoFitClicked: root.cycleVideoFitLocal()
     }
@@ -321,6 +347,7 @@ ApplicationWindow {
         onAudioClicked: root.openAudioPanel()
         onEpisodeClicked: root.openEpisodePanel()
         onSpeedClicked: root.openSpeedPanel()
+        onMediaInfoClicked: root.mediaInfoOpen = true
         onFullscreenClicked: mpvWindow.toggleHostFullscreen()
         onSkipSegmentClicked: {
             // 677：房间观众不得跳片头/片尾（切集/seek 均属播放控制）
@@ -338,9 +365,9 @@ ApplicationWindow {
             root.patchState("volume", v)
         }
         onBrightnessChanged: (v) => {
-            pipeServer.sendCommand({
-                "type": "setBrightness", "brightness": v
-            })
+            // 803：亮度只作用于 Qt 进程内的 mpv 画面（不写系统亮度）。
+            mpvWindow.setBrightness(v)
+            pipeServer.sendCommand({"type": "setBrightness", "brightness": v})
             root.patchState("brightness", v)
         }
         onSeekFinished: (ratio) => {
@@ -353,10 +380,10 @@ ApplicationWindow {
 
     // ── 692：跳过片头/片尾胶囊（独立层，贴在底栏上方）──
     //
-    // 【位置】697 起：
-    //   · 片头 → **剧集 Logo 右侧 16px**（Logo 不存在时回退进度条左端）
-    //   · 片尾 → 进度条右端上方
-    // 垂直方向都在底栏上方 8px，不遮挡任何控件。
+    // 【位置】698 N78 起（用户要求改到左右纵轴中心）：
+    //   · 片头 → **左侧纵轴中心**（Theme.barPadH 起）
+    //   · 片尾 → **右侧纵轴中心**
+    // 垂直方向均在屏幕纵向居中，不遮挡顶/底栏。
     //
     // 【为什么用 Overlay 而不是 BottomBar】
     // 1. BottomBar 整体 `opacity: showControls ? 1 : 0`——放里面会跟着
@@ -390,24 +417,9 @@ ApplicationWindow {
         Rectangle {
             id: skipIntroCapsule
             visible: playerState.skipPrompt === "intro"
-            // 697：**贴剧集 Logo 右侧 16px**，不遮挡 Logo。
-            //
-            // Logo 不存在（logoUrl 为空 / 房间模式）时回退到进度条左端，
-            // 避免胶囊跑到屏幕最左（那里没有参照物，观感突兀）。
-            //
-            // 【为什么这次绑定可靠】`episodeLogo.x/.width/.visible` 是
-            // 基础属性，QML 对其通知是可靠的——不同于之前失败的
-            // `readonly property rect` 三层链（首帧求值后不再重算）。
-            //
-            // 【坐标系为什么能直接用】`episodeLogo` 直接挂在 root 下
-            // （`anchors.left/bottom`），本层 `skipCapsuleLayer` 是
-            // `anchors.fill: parent`——两者原点都是 root 的 (0,0)，
-            // 所以 `episodeLogo.x` 无需 mapToItem 换算。
-            x: episodeLogo.visible
-               ? episodeLogo.x + episodeLogo.width + 16
-               : Theme.barPadH + Theme.timeCellWidth
-            // 底栏上方 8px（保持原位置）
-            y: parent.height - Theme.bottomBarHeight - height - 8
+            // 698 N78：左侧纵轴中心（不再贴 Logo/进度条，独立于底栏）。
+            x: Theme.barPadH
+            y: (parent.height - height) / 2
             width: introLabel.implicitWidth + 28
             height: 30
             radius: 8
@@ -438,9 +450,9 @@ ApplicationWindow {
         Rectangle {
             id: skipOutroCapsule
             visible: playerState.skipPrompt === "outro"
-            // 进度条右端：屏幕宽 - 右内边距 - 时间列宽 - 胶囊宽
-            x: parent.width - Theme.barPadH - Theme.timeCellWidth - width
-            y: parent.height - Theme.bottomBarHeight - height - 8
+            // 698 N78：右侧纵轴中心。
+            x: parent.width - Theme.barPadH - width
+            y: (parent.height - height) / 2
             width: outroLabel.implicitWidth + 28
             height: 30
             radius: 8
@@ -860,6 +872,27 @@ ApplicationWindow {
     }
 
     // ── 694 M3b：弹幕弹窗 ──
+    // 695：详情面板点外关闭遮罩（声明在面板前 → 面板在上层）
+    MouseArea {
+        anchors.fill: parent
+        visible: root.mediaInfoOpen
+        onClicked: root.mediaInfoOpen = false
+    }
+
+    // 695：视频详细信息面板（矩形玻璃分组卡片 + 每条一行，MediaInfoPanel）
+    MediaInfoPanel {
+        id: mediaInfoPanel
+        visible: root.mediaInfoOpen
+        // 695：靠右显示（与弹幕弹窗等播放器弹出面板同定位、同玻璃风格）
+        anchors.right: parent.right
+        anchors.top: parent.top
+        anchors.rightMargin: Theme.panelRight
+        anchors.topMargin: Theme.panelTopOffset
+        width: Math.min(460, parent.width - 80)
+        height: Math.min(640, parent.height - 160)
+        onCloseRequested: root.mediaInfoOpen = false
+    }
+
     DanmakuPanel {
         id: danmakuPanel
         anchors.right: parent.right

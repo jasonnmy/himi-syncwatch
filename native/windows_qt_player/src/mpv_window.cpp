@@ -85,6 +85,38 @@ QString nodeString(const mpv_node& node, const char* key) {
     return QString();
 }
 
+// 766：HIMI 标题栏配色（COLORREF = 0x00BBGGRR）——与 Flutter runner
+// `win32_window.cpp` 同值：近黑底 #121216 / 白字 / 深灰边框 #2A2A32，
+// 系统栏与玻璃 UI 融为一体。Win11 22H2+ 生效；旧系统 DwmSetWindowAttribute
+// 返回 E_INVALIDARG，静默忽略（观感仅降级）。
+constexpr DWORD kHimiCaptionColor = 0x00161212;
+constexpr DWORD kHimiCaptionTextColor = 0x00FFFFFF;
+constexpr DWORD kHimiCaptionBorderColor = 0x00322A2A;
+
+#ifndef DWMWA_BORDER_COLOR
+#define DWMWA_BORDER_COLOR 34
+#endif
+#ifndef DWMWA_CAPTION_COLOR
+#define DWMWA_CAPTION_COLOR 35
+#endif
+#ifndef DWMWA_TEXT_COLOR
+#define DWMWA_TEXT_COLOR 36
+#endif
+
+void applyHimiTitleBar(HWND hwnd) {
+    if (hwnd == nullptr) return;
+    BOOL dark = TRUE;
+    ::DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark,
+                            sizeof(dark));
+    DWORD caption = kHimiCaptionColor;
+    DWORD text = kHimiCaptionTextColor;
+    DWORD border = kHimiCaptionBorderColor;
+    ::DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, &caption,
+                            sizeof(caption));
+    ::DwmSetWindowAttribute(hwnd, DWMWA_TEXT_COLOR, &text, sizeof(text));
+    ::DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &border, sizeof(border));
+}
+
 }  // namespace
 
 MpvWindow::MpvWindow(QObject* parent) : QObject(parent) {}
@@ -174,6 +206,9 @@ bool MpvWindow::attach(QWindow* host, bool hdr, bool hlg) {
     });
     if (host_hwnd_ == nullptr) return false;
 
+    // 766：标题栏 HIMI 化（恒深色 + Win11 配色）——与 Flutter 主窗同款。
+    applyHimiTitleBar(host_hwnd_);
+
     hdrRequested_ = hdr;
     createVideoWindow();
     if (video_hwnd_ == nullptr) {
@@ -204,8 +239,21 @@ bool MpvWindow::attach(QWindow* host, bool hdr, bool hlg) {
     mpv_set_option_string(mpv_, "gpu-hwdec-interop", "auto");
     mpv_set_option_string(mpv_, "hwdec", "auto-copy");
     mpv_set_option_string(mpv_, "hwdec-software-fallback", "yes");
+    // 699：默认 User-Agent（媒体中转网关 UA 白名单拦截 ffmpeg 默认
+    // Lavf/...；与主工程 kEmbyUserAgent 同值）。
+    mpv_set_option_string(mpv_, "user-agent", "HIMI/1.0 (mpv)");
+    // 699：EL dependent 轨默认隐藏（track_is_visible 过滤）——DV P7 FEL
+    // 判定/开关下发要扫它，显形。
+    mpv_set_option_string(mpv_, "show-dependent-tracks", "yes");
     mpv_set_option_string(mpv_, "cache", "yes");
     mpv_set_option_string(mpv_, "cache-on-disk", "no");
+    // 699：HTTP(S) 流掉线自动重连（服务器掐线/转码停止/网络抖动不再直接
+    // 暴露成 EOF → 画面定格「卡住不动」）。reconnect_streamed 覆盖
+    // chunked/转码流（无 Range 也可重连）。**不开 `reconnect_at_eof`**：
+    // 真播完的 EOF 会被无限重连。服务器侧彻底断流时 ffmpeg 仍报 EOF，
+    // 由 Dart 侧 EofRecoveryPolicy 兜底整流重载。
+    mpv_set_option_string(mpv_, "stream-lavf-o",
+                          "reconnect=1,reconnect_streamed=1,reconnect_delay_max=5");
     mpv_set_option_string(mpv_, "sub-ass", "yes");
     mpv_set_option_string(mpv_, "sub-visibility", "yes");
     // 【676】字幕调节全类型生效（对齐安卓）：mpv 默认 `scale`，但显式
@@ -481,10 +529,21 @@ void MpvWindow::load(const QString& url,
     if (!headers.isEmpty()) {
         QStringList fields;
         for (auto it = headers.constBegin(); it != headers.constEnd(); ++it) {
+            // 699：User-Agent 单独走 `user-agent` 选项（http-header-fields
+            // 覆盖 UA 不可靠；媒体中转网关按 UA 白名单拦截）。
+            if (it.key().compare(QLatin1String("User-Agent"),
+                                 Qt::CaseInsensitive) == 0) {
+                mpv_set_option_string(
+                    mpv_, "user-agent",
+                    it.value().toUtf8().constData());
+                continue;
+            }
             fields << QStringLiteral("%1: %2").arg(it.key(), it.value());
         }
-        mpv_set_option_string(mpv_, "http-header-fields",
-                              fields.join(QLatin1String(",")).toUtf8().constData());
+        if (!fields.isEmpty()) {
+            mpv_set_option_string(mpv_, "http-header-fields",
+                                  fields.join(QLatin1String(",")).toUtf8().constData());
+        }
     }
 
     const QByteArray u = url.toUtf8();
@@ -1115,6 +1174,15 @@ void MpvWindow::setVolume(double volume) {
         QByteArray::number(static_cast<int>(clamped * 100.0)).constData());
 }
 
+void MpvWindow::setBrightness(double brightness) {
+    if (mpv_ == nullptr) return;
+    // 滑杆 0~1 → mpv -100~+100（0.5 = 0 = 原始亮度）。
+    const double clamped = qBound(0.0, brightness, 1.0);
+    const int value = qRound((clamped * 2.0 - 1.0) * 100.0);
+    mpv_set_property_string(mpv_, "brightness",
+                            QByteArray::number(value).constData());
+}
+
 void MpvWindow::setSpeed(double speed) {
     if (mpv_ == nullptr) return;
     mpv_set_property_string(mpv_, "speed",
@@ -1287,10 +1355,18 @@ void MpvWindow::pumpEvents() {
                     auto* node = static_cast<mpv_node*>(prop->data);
                     outPrimaries_ = nodeString(*node, "primaries");
                     outGamma_ = nodeString(*node, "gamma");
-                    qInfo().noquote()
-                        << QStringLiteral("[hdr] 实际输出 %1").arg(
-                               videoOutputActual());
-                    emit firstFrameRendered();
+                    // 698 N80：DV/HDR 下 video-out-params 每帧重发，去重避免
+                    // 日志刷屏；firstFrameRendered 也只发一次。
+                    const QString actual = videoOutputActual();
+                    if (actual != lastHdrLog_) {
+                        lastHdrLog_ = actual;
+                        qInfo().noquote()
+                            << QStringLiteral("[hdr] 实际输出 %1").arg(actual);
+                    }
+                    if (!firstFrameEmitted_) {
+                        firstFrameEmitted_ = true;
+                        emit firstFrameRendered();
+                    }
                 } else if (name == QLatin1String("pause") &&
                            prop->format == MPV_FORMAT_FLAG &&
                            prop->data != nullptr) {

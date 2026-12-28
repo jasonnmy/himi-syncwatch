@@ -3,7 +3,9 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:himi_syncwatch/widgets/tintable_icon.dart';
 import 'package:qr_flutter/qr_flutter.dart';
+import '../../core/ui_tokens.dart';
 
 class RoomShareDialog extends StatefulWidget {
   const RoomShareDialog({
@@ -72,7 +74,7 @@ class _RoomShareDialogState extends State<RoomShareDialog> {
         foregroundColor: Colors.white,
         side: const BorderSide(color: Colors.white24),
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: BorderRadius.circular(UiTokens.radiusSm),
         ),
       );
 
@@ -84,7 +86,7 @@ class _RoomShareDialogState extends State<RoomShareDialog> {
         backgroundColor: const Color(0xFF1E1E2E),
         surfaceTintColor: Colors.transparent,
         insetPadding: const EdgeInsets.all(24),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(UiTokens.radiusLg)),
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 560),
           child: SingleChildScrollView(
@@ -129,7 +131,7 @@ class _RoomShareDialogState extends State<RoomShareDialog> {
                         padding: const EdgeInsets.all(12),
                         decoration: BoxDecoration(
                           color: Colors.white,
-                          borderRadius: BorderRadius.circular(12),
+                          borderRadius: BorderRadius.circular(UiTokens.radiusMd),
                         ),
                         child: QrImageView(
                           data: widget.roomCode,
@@ -189,7 +191,7 @@ class _RoomShareDialogState extends State<RoomShareDialog> {
               backgroundColor: const Color(0xFF6366F1),
               foregroundColor: Colors.white,
               shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(10),
+                borderRadius: BorderRadius.circular(UiTokens.radiusSm),
               ),
             ),
           ),
@@ -215,7 +217,12 @@ class _RoomShareDialogState extends State<RoomShareDialog> {
           child: OutlinedButton.icon(
             key: const ValueKey('roomShareCopy'),
             onPressed: _busy ? null : () => _run(widget.onCopyCode),
-            icon: const Icon(Icons.copy, size: 18),
+            // 705：换自绘 room_code（Material 复制图标兜底）。
+            icon: const TintableIcon(
+              ComponentIcons.roomCode,
+              size: 18,
+              fallback: Icons.copy,
+            ),
             label: const Text('复制房间码'),
             style: _secondaryStyle,
           ),

@@ -5,6 +5,7 @@ import 'dart:ui';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/physics.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 
@@ -12,14 +13,26 @@ import '../../src/renderer/liquid_glass_renderer.dart';
 import '../../theme/glass_theme_helpers.dart';
 import '../../theme/glass_theme.dart';
 import '../../types/glass_quality.dart';
+import '../../types/glass_style.dart';
+import '../../types/glass_surface_style.dart';
 import '../../utils/glass_morph_controller.dart';
 import '../../utils/liquid_morph_physics.dart';
 import '../shared/adaptive_glass.dart';
 import '../shared/adaptive_liquid_glass_layer.dart';
+import '../shared/inherited_liquid_glass.dart';
 import '../../types/interaction_notification.dart';
+import '../../src/widgets/overlays/glass_morph_anchor.dart';
 import '../../src/widgets/overlays/glass_sheet_defaults.dart';
+import '../../src/widgets/overlays/modal_theme_capture.dart';
+import '../../src/widgets/surfaces/vertical_bar_title_row.dart';
 import '../../constants/glass_defaults.dart';
 import '../shared/glass_accessibility_scope.dart';
+import '../shared/glass_isolation_scope.dart';
+import '../shared/glass_solid_surface.dart';
+import '../surfaces/glass_vertical_bar.dart';
+
+export '../../src/widgets/overlays/glass_morph_anchor.dart'
+    show GlassMorphTrigger, GlassMorphAnchor;
 
 part 'shared/glass_modal_sheet_mechanics.dart';
 part 'shared/glass_modal_sheet_internal.dart';
@@ -42,7 +55,11 @@ class GlassModalSheet extends StatefulWidget {
   // Geometry Properties
   // ===========================================================================
 
-  /// Height in the 'half' state (0.0 - 1.0 fraction or absolute pixels). Default: 0.45.
+  /// Height in the 'half' state (0.0 - 1.0 fraction or absolute pixels). Default: 0.525.
+  ///
+  /// Matches native iOS 26 / iOS 27 floating `.medium` sheet height (~52.5% of
+  /// full screen height, measured at 458.7 pt on 874 pt Face ID iPhones). Has
+  /// no effect on a [GlassSheetDetent.fitted] sheet.
   final double halfSize;
 
   /// Maximum sheet height in 'full' state.
@@ -50,6 +67,8 @@ class GlassModalSheet extends StatefulWidget {
   /// - If 0.0 < value <= 1.0: Treated as fraction of screen height.
   /// - If value > 1.0: Treated as absolute pixels.
   /// - If null: Defaults to screen height minus 90px (iOS Page Sheet style).
+  ///
+  /// A [GlassSheetDetent.fitted] sheet is never taller than this.
   final double? fullSize;
 
   /// Minimum visible height in the 'peek' state.
@@ -64,6 +83,9 @@ class GlassModalSheet extends StatefulWidget {
   final EdgeInsetsGeometry? padding;
 
   /// Initial state when the sheet is first shown.
+  ///
+  /// A [GlassSheetDetent.fitted] sheet opens at its fitted height for any
+  /// value except [GlassSheetState.hidden].
   final GlassSheetState initialState;
 
   // ===========================================================================
@@ -91,7 +113,17 @@ class GlassModalSheet extends StatefulWidget {
   final double? peekBottomRadius;
 
   /// Horizontal padding between the sheet and the screen edges.
+  ///
+  /// The sheet runs edge to edge at its large detent, except in iPhone Duo's
+  /// vertical bar strip layout, where natively it keeps its margins there too.
   final double horizontalMargin;
+
+  /// Where the sheet sits across a screen with room beside it, mirroring
+  /// SwiftUI's `presentationPlacement(_:)`.
+  ///
+  /// Only read in iPhone Duo's vertical bar strip layout; see
+  /// [GlassSheetPlacement].
+  final GlassSheetPlacement placement;
 
   /// Horizontal padding specifically for the 'peek' state.
   /// If null, [horizontalMargin] is used.
@@ -117,8 +149,40 @@ class GlassModalSheet extends StatefulWidget {
   /// Glass morphism effect settings (blur, thickness, lighting).
   final LiquidGlassSettings? settings;
 
-  /// Background color used when the sheet is fully expanded and opaque.
+  /// Background color used when the sheet is fully expanded and opaque, and
+  /// at every detent when [surfaceStyle] is [GlassSurfaceStyle.solid].
   final Color? expandedColor;
+
+  /// [expandedColor] while [GlassTheme.brightnessOf] is dark.
+  ///
+  /// Picked on every build, so an open sheet follows a light/dark switch.
+  /// Falls back to [expandedColor].
+  final Color? expandedDarkColor;
+
+  /// Whether the sheet's surface is glass or opaque.
+  ///
+  /// [GlassSurfaceStyle.glass], the default, is glass that becomes opaque
+  /// toward the large detent, as [fillThreshold], [fillTransition] and the
+  /// per-state settings describe.
+  ///
+  /// [GlassSurfaceStyle.solid] is opaque at every detent and at every moment,
+  /// including while it is dragged, slides in or out, or resizes to fit its
+  /// content. It is filled with [expandedColor], or [expandedDarkColor] in
+  /// dark mode. [fillThreshold], [fillTransition], [peekSettings],
+  /// [halfSettings] and [fullSettings] do not change the surface, and the
+  /// surface shows no touch glow or saturation pulse. Glass controls inside
+  /// the sheet still receive [settings]. A solid sheet also publishes
+  /// [InheritedGlassSurfaceStyle] with [GlassSurfaceStyle.solid] to its
+  /// content. Widgets that read it then behave as they do inside a solid
+  /// card: buttons, chips and inputs that leave their own `surfaceStyle`
+  /// unset render solid, and list tiles, reorderable lists and disclosure
+  /// groups take their solid-card styling.
+  ///
+  /// A sheet presented with `morphFrom` morphs as a large sheet does: the
+  /// droplet starts as glass, and the opaque fill fades in as it grows.
+  ///
+  /// The sheet's shape, margins and detents do not change.
+  final GlassSurfaceStyle surfaceStyle;
 
   /// Rendering quality (BackdropFilter vs Shader). Defaults to standard.
   final GlassQuality? quality;
@@ -157,6 +221,20 @@ class GlassModalSheet extends StatefulWidget {
   /// Resistance factor when dragging beyond bounds. Default: 0.08.
   final double resistance;
 
+  /// Resistance factor when dragging **below the smallest detent**.
+  ///
+  /// Defaults to `null`, which uses [resistance]: the sheet rubber-bands below
+  /// its lowest stop exactly as before.
+  ///
+  /// Set it to `0` to stop the drag at the smallest detent. This is meant for
+  /// a [GlassSheetMode.persistent] sheet that is always-visible chrome (for
+  /// example bottom navigation): with a rubber band the whole sheet can be
+  /// pulled under the screen edge.
+  ///
+  /// Has no effect on a dismissible sheet being swiped away, where the lowest
+  /// stop is the hidden state.
+  final double? minDetentResistance;
+
   /// Snap progress threshold (0.0 - 1.0). Default: 0.4.
   final double snapThreshold;
 
@@ -181,14 +259,23 @@ class GlassModalSheet extends StatefulWidget {
   /// Interaction mode (dismissible vs persistent).
   final GlassSheetMode mode;
 
-  /// The resting detents this sheet offers. Appearance follows the detent:
-  /// [GlassSheetDetent.small] is the peek floor, [GlassSheetDetent.medium] is
-  /// content-height glass, [GlassSheetDetent.large] is screen-height opaque.
+  /// The resting detents this sheet offers. With the default
+  /// [surfaceStyle], appearance follows the detent: [GlassSheetDetent.small]
+  /// is the peek floor, [GlassSheetDetent.medium] is content-height glass,
+  /// [GlassSheetDetent.large] is screen-height opaque. A
+  /// [GlassSurfaceStyle.solid] sheet is opaque at every detent.
   ///
   ///   • `{medium}`             → half-only glass (Apple Pay / Sign in with Apple)
   ///   • `{large}`              → full-only opaque, opens straight to full (Maps / Music)
   ///   • `{medium, large}`      → the default two-stop sheet
   ///   • `{small, medium, large}` → adds the maps-style peek floor underneath
+  ///   • `{fitted}`             → one stop at the height of [child]
+  ///
+  /// [GlassSheetDetent.fitted] must be the only detent, in
+  /// [GlassSheetMode.dismissible]. The sheet follows later changes in the
+  /// child's height, up to [fullSize]. The drag handle overlays the top of
+  /// the child and sets a minimum height of 44 logical pixels while it shows.
+  /// Wrap the child in a [ConstrainedBox] for a larger minimum.
   ///
   /// Must be non-empty. [GlassSheetMode.persistent] keeps its peek floor even
   /// when [GlassSheetDetent.small] is absent — a persistent sheet is defined by
@@ -202,6 +289,14 @@ class GlassModalSheet extends StatefulWidget {
   /// it programmatically via the controller. Default: true.
   final bool dismissible;
 
+  /// Asked before the sheet hides: on a swipe down, a barrier tap, the drag
+  /// handle's screen-reader tap, or a controller's
+  /// `snapToState(GlassSheetState.hidden)`. Returning false keeps the sheet
+  /// at the detent it rests at. [GlassModalSheet.show] answers it from the
+  /// route, so a [PopScope] that cannot pop holds the sheet open (and hears
+  /// of the attempt) as it holds a page; `Navigator.pop` still closes it.
+  final bool Function()? canDismiss;
+
   // ===========================================================================
   // Drag Indicator Properties
   // ===========================================================================
@@ -211,6 +306,14 @@ class GlassModalSheet extends StatefulWidget {
 
   /// Custom color for the drag handle.
   final Color? dragIndicatorColor;
+
+  /// What screen readers announce for the drag handle, in place of the
+  /// English "Drag handle". Pass a localized string.
+  final String? dragIndicatorSemanticLabel;
+
+  /// The hint screen readers give for the drag handle, in place of the
+  /// English "Swipe down to dismiss". Pass a localized string.
+  final String? dragIndicatorSemanticHint;
 
   /// Width of the drag handle pill in logical pixels. Defaults to 36
   /// (iOS native). Bump higher (e.g. 64) for sheets where the handle
@@ -243,15 +346,15 @@ class GlassModalSheet extends StatefulWidget {
   const GlassModalSheet({
     super.key,
     required this.child,
-    this.halfSize = 0.45,
+    this.halfSize = 0.525,
     this.fullSize,
     this.initialState = GlassSheetState.half,
-    this.topBorderRadius = 56,
+    this.topBorderRadius = 38,
     this.bottomBorderRadius,
-    this.fullTopBorderRadius = 46,
+    this.fullTopBorderRadius = 38,
     this.fullBottomBorderRadius,
-    this.horizontalMargin = 5.0,
-    this.bottomMargin = 6.0,
+    this.horizontalMargin = 8.0,
+    this.bottomMargin = 8.0,
     this.fillThreshold = 0.60,
     this.interactionScale = 1.01,
     this.enableInteractionGlow = true,
@@ -261,12 +364,15 @@ class GlassModalSheet extends StatefulWidget {
     this.fullSettings,
     this.stretch = 0.5,
     this.resistance = 0.08,
+    this.minDetentResistance,
     this.snapThreshold = 0.4,
     this.velocityThreshold = 700.0,
     this.settings,
     this.quality,
     this.platformViewBackdrop = false,
     this.expandedColor,
+    this.expandedDarkColor,
+    this.surfaceStyle = GlassSurfaceStyle.glass,
     this.controller,
     this.onStateChanged,
     this.mode = GlassSheetMode.dismissible,
@@ -274,9 +380,11 @@ class GlassModalSheet extends StatefulWidget {
     this.fillTransition = GlassFillTransition.instant,
     this.showDragIndicator = true,
     this.dragIndicatorColor,
+    this.dragIndicatorSemanticLabel,
+    this.dragIndicatorSemanticHint,
     this.dragIndicatorWidth = 36,
-    this.dragIndicatorHeight = 4,
-    this.dragIndicatorTopPadding = 8,
+    this.dragIndicatorHeight = 5,
+    this.dragIndicatorTopPadding = 5,
     this.glowColor,
     this.glowRadius = 1.5,
     this.suppressInteractionOnChildren = false,
@@ -287,17 +395,59 @@ class GlassModalSheet extends StatefulWidget {
     this.fullStateContentSettings,
     this.detents = const {GlassSheetDetent.medium, GlassSheetDetent.large},
     this.dismissible = true,
+    this.canDismiss,
     this.peekHorizontalMargin,
     this.peekBottomMargin,
     this.peekWidth,
     this.peekTopBorderRadius,
     this.peekBottomRadius,
+    this.placement = GlassSheetPlacement.automatic,
   }) : assert(
             detents.length > 0,
-            'GlassModalSheet needs at least one detent — add medium and/or large '
-            '(small alone is a floor, not a resting height).');
+            'GlassModalSheet needs at least one detent — add medium and/or large, '
+            'or fitted (small alone is a floor, not a resting height).');
+
+  /// The width a sheet presented from [context] rests at, at [state].
+  ///
+  /// For a sheet that sizes itself to content measured before it is presented:
+  /// measure at this width, or wrapping content gains a row the sheet's height
+  /// does not allow for. Pass the [placement] and [horizontalMargin] the sheet
+  /// is presented with; at [GlassSheetState.peek], pass its
+  /// `peekHorizontalMargin` as [horizontalMargin] where it has one; one with
+  /// a `peekWidth` rests at that instead.
+  ///
+  /// The screen's width less [horizontalMargin] on each side, and at
+  /// [GlassSheetState.full] the whole width. In iPhone Duo's vertical bar strip
+  /// layout the sheet keeps its margins at every detent, and in a window
+  /// 800pt wide or more it is a card no wider than the display's shorter side.
+  /// On a half-folded display it is measured in the side it is presented into.
+  static double restingWidthOf(
+    BuildContext context, {
+    GlassSheetState state = GlassSheetState.half,
+    GlassSheetPlacement placement = GlassSheetPlacement.automatic,
+    double horizontalMargin = 8.0,
+  }) {
+    final size = _subScreenFor(context)?.size ?? MediaQuery.sizeOf(context);
+    if (GlassVerticalBar.maybeOf(context) == null) {
+      return state == GlassSheetState.full
+          ? size.width
+          : size.width - 2 * horizontalMargin;
+    }
+    return size.width -
+        _stripSheetInsets(
+          screenSize: size,
+          regularWidth: VerticalBarTitleRow.regularWidth(context),
+          margin: horizontalMargin,
+          placement: placement,
+          textDirection: Directionality.of(context),
+        ).horizontal;
+  }
 
   /// Shows a high-fidelity glass modal sheet.
+  ///
+  /// The optional [routeSettings] are passed to the underlying dialog route,
+  /// allowing [NavigatorObserver]s to identify the sheet by name and arguments.
+  /// They are also available through [ModalRoute.of] in [builder].
   ///
   /// ## Morphing from a trigger
   ///
@@ -335,6 +485,15 @@ class GlassModalSheet extends StatefulWidget {
   /// slide transition is untouched. [morphSpeed] tunes the spring profile; the
   /// default [MorphSpeed.normal] is the 375 ms native-parity profile.
   ///
+  /// [morphFollowsFingerSideways] lets a morphed sheet being swiped away
+  /// follow the finger left and right, as iOS 26 does. Pass false to keep the
+  /// swipe-away on the vertical axis: the card only falls and shrinks.
+  ///
+  /// [sheetAnimationStyle] sets the slide's durations and curves; the slide
+  /// otherwise takes 500 ms each way on [Curves.easeOutQuart]. A null
+  /// `reverseDuration` takes `duration`, and a null `reverseCurve` takes
+  /// `curve`. The morph runs on its own spring and ignores it.
+  ///
   /// The morph needs the metaball blend that draws the teardrop neck, so it
   /// falls back to the slide transition when that is unavailable: on Skia/web
   /// (`ImageFilter.isShaderFilterSupported == false`), in
@@ -357,20 +516,23 @@ class GlassModalSheet extends StatefulWidget {
   static Future<T?> show<T>({
     required BuildContext context,
     required WidgetBuilder builder,
-    double halfSize = 0.45,
+    double halfSize = 0.525,
     double? fullSize,
     GlassSheetState initialState = GlassSheetState.half,
     double fillThreshold = 0.60,
     LiquidGlassSettings? settings,
     Color? expandedColor,
+    Color? expandedDarkColor,
+    GlassSurfaceStyle surfaceStyle = GlassSurfaceStyle.glass,
     ValueChanged<GlassSheetState>? onStateChanged,
     GlassSheetMode mode = GlassSheetMode.dismissible,
     double peekSize = 90.0,
     GlassQuality? quality,
     bool platformViewBackdrop = false,
-    Color barrierColor = GlassDefaults.barrierColor,
+    Color? barrierColor,
     bool isDismissible = true,
     bool useRootNavigator = false,
+    RouteSettings? routeSettings,
     double interactionScale = 1.01,
     bool enableInteractionGlow = true,
     bool enableSaturationGlow = true,
@@ -382,16 +544,20 @@ class GlassModalSheet extends StatefulWidget {
     GlassFillTransition fillTransition = GlassFillTransition.instant,
     bool showDragIndicator = true,
     Color? dragIndicatorColor,
+    String? dragIndicatorSemanticLabel,
+    String? dragIndicatorSemanticHint,
+    String? barrierLabel,
     double dragIndicatorWidth = 36,
-    double dragIndicatorHeight = 4,
-    double dragIndicatorTopPadding = 8,
-    double? topBorderRadius = 56,
+    double dragIndicatorHeight = 5,
+    double dragIndicatorTopPadding = 5,
+    double? topBorderRadius = 38,
     double? bottomBorderRadius,
-    double? fullTopBorderRadius = 46,
+    double? fullTopBorderRadius = 38,
     double? fullBottomBorderRadius,
     double horizontalMargin = 8.0,
     double bottomMargin = 8.0,
     double resistance = 0.08,
+    double? minDetentResistance,
     double snapThreshold = 0.4,
     double velocityThreshold = 700.0,
     Color? glowColor,
@@ -412,10 +578,17 @@ class GlassModalSheet extends StatefulWidget {
     double? peekWidth,
     double? peekTopBorderRadius,
     double? peekBottomRadius,
+    GlassSheetPlacement placement = GlassSheetPlacement.automatic,
     GlassMorphAnchor? morphFrom,
     Rect? morphFromRect,
     MorphSpeed morphSpeed = MorphSpeed.normal,
+    bool morphFollowsFingerSideways = true,
+    AnimationStyle? sheetAnimationStyle,
   }) {
+    assert(
+        !detents.contains(GlassSheetDetent.fitted) ||
+            SheetGeometry.resolveFitsContent(detents: detents, mode: mode),
+        _fittedDetentMessage);
     assert(
         morphFrom == null || morphFromRect == null,
         'Pass either morphFrom (the GlassMorphAnchor from a GlassMorphTrigger) '
@@ -423,7 +596,8 @@ class GlassModalSheet extends StatefulWidget {
     assert(
         detents.isNotEmpty,
         'GlassModalSheet.show() needs at least one detent — add medium '
-        'and/or large (small alone is a floor, not a resting height).');
+        'and/or large, or fitted (small alone is a floor, not a resting '
+        'height).');
     assert(() {
       if (mode == GlassSheetMode.persistent &&
           barrierColor == const Color(0x00000000)) {
@@ -438,14 +612,11 @@ class GlassModalSheet extends StatefulWidget {
 
     // Fall back to an offered detent if the caller asked to open on one
     // that isn't in the set (the assert guarantees the set is non-empty).
-    GlassSheetState resolvedInitialState = initialState;
-    if (initialState == GlassSheetState.half &&
-        !detents.contains(GlassSheetDetent.medium)) {
-      resolvedInitialState = GlassSheetState.full;
-    } else if (initialState == GlassSheetState.full &&
-        !detents.contains(GlassSheetDetent.large)) {
-      resolvedInitialState = GlassSheetState.half;
-    }
+    final resolvedInitialState = SheetGeometry.resolveInitialState(
+      initialState,
+      detents: detents,
+      mode: mode,
+    );
 
     final effectiveController = controller ?? GlassModalSheetController();
     bool isClosing = false;
@@ -465,25 +636,58 @@ class GlassModalSheet extends StatefulWidget {
     // long enough to keep the page mounted (and the barrier fading) for as long
     // as the morph runs — most visibly on the way out, where the route reverse
     // is the window the closing morph plays in.
+    const slideDuration = Duration(milliseconds: 500);
     final transitionDuration = morphing
         ? _morphRouteDuration(morphSpeed)
-        : const Duration(milliseconds: 500);
+        : sheetAnimationStyle?.duration ?? slideDuration;
+    final reverseTransitionDuration = morphing
+        ? transitionDuration
+        : sheetAnimationStyle?.reverseDuration ??
+            sheetAnimationStyle?.duration ??
+            slideDuration;
 
-    return showGeneralDialog<T>(
-      context: context,
+    // On a half-folded display the route presents into one side of the fold,
+    // as [DisplayFeatureSubScreen] does for any dialog. The sheet is laid out
+    // in that side rather than across the screen.
+    final subScreen = _subScreenFor(context);
+
+    // Capture only subtree-local GlassTheme/CupertinoTheme overrides below the
+    // target Navigator so app-level themes stay live on brightness changes.
+    final navigator = Navigator.of(context, rootNavigator: useRootNavigator);
+    final capturedThemes = CapturedModalThemes.capture(
+      from: context,
+      to: navigator.context,
+    );
+    final capturedStyle = GlassThemeHelpers.resolveStyle(context);
+    final capturedDark = GlassTheme.brightnessOf(context) == Brightness.dark;
+    final effectiveBarrierColor = barrierColor ??
+        (capturedStyle == GlassStyle.classic
+            ? GlassDefaults.barrierColor
+            : (capturedDark
+                ? const Color(0x6D000000)
+                : const Color(0x2B000000)));
+
+    return navigator.push<T>(_GlassModalSheetRoute<T>(
+      anchorPoint: subScreen?.center,
       barrierDismissible: isDismissible,
-      barrierLabel: 'Dismiss',
+      barrierLabel: barrierLabel ??
+          Localizations.of<CupertinoLocalizations>(
+            context,
+            CupertinoLocalizations,
+          )?.modalBarrierDismissLabel ??
+          'Dismiss',
       barrierColor: morphing
           // When morphing, the presenter drives the scrim itself via the liquid
           // spring so it stays in lockstep with the blob. A route-level barrier
           // would fade linearly on an independent clock, creating the "two
           // separate things" visual that GlassMenu avoids by having no route
-          // barrier at all. Pass transparent here so showGeneralDialog's built-in
+          // barrier at all. Pass transparent here so the route's built-in
           // linear fade does not run alongside the spring-driven scrim.
           ? const Color(0x00000000)
-          : barrierColor,
-      useRootNavigator: useRootNavigator,
+          : effectiveBarrierColor,
+      settings: routeSettings,
       transitionDuration: transitionDuration,
+      reverseTransitionDuration: reverseTransitionDuration,
       transitionBuilder: (context, animation, secondaryAnimation, child) {
         // Morphing: the droplet IS the transition. Mapping the engine onto this
         // linear route animation would flatten the J-curve and the underdamped
@@ -492,12 +696,17 @@ class GlassModalSheet extends StatefulWidget {
         return SlideTransition(
           position: Tween<Offset>(begin: const Offset(0, 1), end: Offset.zero)
               .animate(
-            CurvedAnimation(parent: animation, curve: Curves.easeOutQuart),
+            CurvedAnimation(
+              parent: animation,
+              curve: sheetAnimationStyle?.curve ?? Curves.easeOutQuart,
+              reverseCurve: sheetAnimationStyle?.reverseCurve,
+            ),
           ),
           child: child,
         );
       },
-      pageBuilder: (context, animation, secondaryAnimation) {
+      pageBuilder: (context, animation, secondaryAnimation) =>
+          _inSubScreen(context, subScreen, () {
         final scaffold = GlassModalSheetScaffold(
           controller: effectiveController,
           halfSize: halfSize,
@@ -506,6 +715,8 @@ class GlassModalSheet extends StatefulWidget {
           fillThreshold: fillThreshold,
           settings: settings,
           expandedColor: expandedColor,
+          expandedDarkColor: expandedDarkColor,
+          surfaceStyle: surfaceStyle,
           mode: mode,
           peekSize: peekSize,
           quality: quality,
@@ -520,6 +731,8 @@ class GlassModalSheet extends StatefulWidget {
           fillTransition: fillTransition,
           showDragIndicator: showDragIndicator,
           dragIndicatorColor: dragIndicatorColor,
+          dragIndicatorSemanticLabel: dragIndicatorSemanticLabel,
+          dragIndicatorSemanticHint: dragIndicatorSemanticHint,
           dragIndicatorWidth: dragIndicatorWidth,
           dragIndicatorHeight: dragIndicatorHeight,
           dragIndicatorTopPadding: dragIndicatorTopPadding,
@@ -530,6 +743,7 @@ class GlassModalSheet extends StatefulWidget {
           horizontalMargin: horizontalMargin,
           bottomMargin: bottomMargin,
           resistance: resistance,
+          minDetentResistance: minDetentResistance,
           snapThreshold: snapThreshold,
           velocityThreshold: velocityThreshold,
           glowColor: glowColor,
@@ -542,11 +756,25 @@ class GlassModalSheet extends StatefulWidget {
           fullStateContentSettings: fullStateContentSettings,
           detents: detents,
           dismissible: dismissible,
+          // A sheet is the route's page, so it asks the route before it
+          // goes, as Navigator.maybePop does: a PopScope that cannot pop
+          // keeps it, and its onPopInvokedWithResult hears of the attempt.
+          canDismiss: () {
+            final route = ModalRoute.of(context);
+            if (route == null ||
+                route.popDisposition != RoutePopDisposition.doNotPop) {
+              return true;
+            }
+            route.onPopInvokedWithResult(false, null);
+            return false;
+          },
+          barrierDismissible: isDismissible,
           peekHorizontalMargin: peekHorizontalMargin,
           peekBottomMargin: peekBottomMargin,
           peekWidth: peekWidth,
           peekTopBorderRadius: peekTopBorderRadius,
           peekBottomRadius: peekBottomRadius,
+          placement: placement,
           onStateChanged: (state) {
             onStateChanged?.call(state);
             if (state == GlassSheetState.hidden && !isClosing) {
@@ -555,57 +783,64 @@ class GlassModalSheet extends StatefulWidget {
             }
           },
           body: const SizedBox.shrink(),
-          sheet: builder(context),
+          sheet: Builder(builder: builder),
         );
 
-        if (!morphing) return scaffold;
+        if (!morphing) return capturedThemes.wrap(scaffold);
 
-        return GlassSheetMorphPresenter(
-          routeAnimation: animation,
-          triggerRect: morphTriggerRect,
-          anchor: morphFrom,
-          speed: morphSpeed,
-          restingState: resolvedInitialState,
-          controller: effectiveController,
-          // Built from the same inputs as the sheet's own _buildGeometry, so
-          // the droplet aims at the detent the sheet will actually rest at.
-          geometry: SheetGeometry(
-            mode: mode,
-            halfSize: halfSize,
-            fullSize: fullSize,
-            peekSize: peekSize,
-            enablePeek: SheetGeometry.resolvePeek(
-              detents: detents,
+        return capturedThemes.wrap(
+          GlassSheetMorphPresenter(
+            routeAnimation: animation,
+            triggerRect: morphTriggerRect,
+            anchor: morphFrom,
+            speed: morphSpeed,
+            followsFingerSideways: morphFollowsFingerSideways,
+            restingState: resolvedInitialState,
+            controller: effectiveController,
+            // Built from the same inputs as the sheet's own _buildGeometry, so
+            // the droplet aims at the detent the sheet will actually rest at.
+            geometry: SheetGeometry(
               mode: mode,
+              halfSize: halfSize,
+              fullSize: fullSize ?? _stripFullSize(context),
+              peekSize: peekSize,
+              enablePeek: SheetGeometry.resolvePeek(
+                detents: detents,
+                mode: mode,
+              ),
+              enableHalf: SheetGeometry.resolveHalf(detents: detents),
+              enableFull: SheetGeometry.resolveFull(detents: detents),
+              dismissible: dismissible,
             ),
-            enableHalf: detents.contains(GlassSheetDetent.medium),
-            enableFull: detents.contains(GlassSheetDetent.large),
-            dismissible: dismissible,
+            horizontalMargin: horizontalMargin,
+            bottomMargin: bottomMargin,
+            topBorderRadius: topBorderRadius,
+            fullTopBorderRadius: fullTopBorderRadius,
+            bottomBorderRadius: bottomBorderRadius,
+            fullBottomBorderRadius: fullBottomBorderRadius,
+            settings: settings,
+            peekSettings: peekSettings,
+            halfSettings: halfSettings,
+            fullSettings: fullSettings,
+            expandedColor: expandedColor,
+            expandedDarkColor: expandedDarkColor,
+            surfaceStyle: surfaceStyle,
+            quality: quality,
+            peekHorizontalMargin: peekHorizontalMargin,
+            peekBottomMargin: peekBottomMargin,
+            peekWidth: peekWidth,
+            peekTopBorderRadius: peekTopBorderRadius,
+            peekBottomRadius: peekBottomRadius,
+            platformViewBackdrop: platformViewBackdrop,
+            // The route-level barrier is transparent above; the presenter drives
+            // the scrim itself via the liquid spring for single-unified-motion.
+            barrierColor: effectiveBarrierColor,
+            placement: placement,
+            child: scaffold,
           ),
-          horizontalMargin: horizontalMargin,
-          bottomMargin: bottomMargin,
-          topBorderRadius: topBorderRadius,
-          fullTopBorderRadius: fullTopBorderRadius,
-          bottomBorderRadius: bottomBorderRadius,
-          fullBottomBorderRadius: fullBottomBorderRadius,
-          settings: settings,
-          peekSettings: peekSettings,
-          halfSettings: halfSettings,
-          fullSettings: fullSettings,
-          expandedColor: expandedColor,
-          quality: quality,
-          peekHorizontalMargin: peekHorizontalMargin,
-          peekBottomMargin: peekBottomMargin,
-          peekWidth: peekWidth,
-          peekTopBorderRadius: peekTopBorderRadius,
-          platformViewBackdrop: platformViewBackdrop,
-          // The route-level barrier is transparent above; the presenter drives
-          // the scrim itself via the liquid spring for single-unified-motion.
-          barrierColor: barrierColor,
-          child: scaffold,
         );
-      },
-    );
+      }),
+    ));
   }
 
   /// Resolves the trigger's global rect from whichever of [morphFrom] /
@@ -617,19 +852,12 @@ class GlassModalSheet extends StatefulWidget {
   static Rect? _resolveMorphTriggerRect(
     GlassMorphAnchor? morphFrom,
     Rect? morphFromRect,
-  ) {
-    if (morphFromRect != null) return morphFromRect;
-    if (morphFrom == null) return null;
-
-    final rect = morphFrom._rect;
-    assert(
-        rect != null,
-        'GlassModalSheet.show(morphFrom:) needs a GlassMorphAnchor whose '
-        'GlassMorphTrigger is mounted and laid out. It was not on screen when '
-        'show() was called — pass morphFromRect if the trigger has no render '
-        'box of its own.');
-    return rect;
-  }
+  ) =>
+      resolveMorphTriggerRect(
+        morphFrom,
+        morphFromRect,
+        callerName: 'GlassModalSheet.show',
+      );
 
   /// Whether the current render path can draw the morph.
   ///
@@ -667,6 +895,16 @@ class GlassModalSheet extends StatefulWidget {
   @visibleForTesting
   static bool? debugMorphSupportsBlending;
 
+  /// The large detent's height in iPhone Duo's vertical bar strip layout, or
+  /// null elsewhere, where [fullSize]'s default applies.
+  ///
+  /// The status bar is in the strip there, so natively a sheet rises to 8pt
+  /// from the top of the screen instead of stopping short of the status bar.
+  static double? _stripFullSize(BuildContext context) =>
+      GlassVerticalBar.maybeOf(context) == null
+          ? null
+          : MediaQuery.sizeOf(context).height - _kStripSheetTop;
+
   /// Route transition duration that covers a morph at [speed].
   ///
   /// Sized to the droplet's journey — the moment it is caught by the trigger —
@@ -679,14 +917,15 @@ class GlassModalSheet extends StatefulWidget {
   /// spring on its own ticker once the droplet is handed back, so it keeps
   /// easing home after this route is gone.
   ///
-  /// Measured against the profiles in [GlassMorphController], with headroom:
+  /// Measured against the calibrated iOS 27 profiles in [GlassMorphController],
+  /// with headroom:
   ///
   /// | speed   | droplet caught | route |
   /// |---------|----------------|-------|
-  /// | slow    | 408 ms         | 480   |
-  /// | normal  | 304 ms         | 380   |
-  /// | fast    | 240 ms         | 300   |
-  /// | instant | 160 ms         | 210   |
+  /// | slow    | ~437 ms        | 480   |
+  /// | normal  | ~284 ms        | 380   |
+  /// | fast    | ~210 ms        | 300   |
+  /// | instant | ~145 ms        | 210   |
   static Duration _morphRouteDuration(MorphSpeed speed) {
     switch (speed) {
       case MorphSpeed.slow:
@@ -700,6 +939,116 @@ class GlassModalSheet extends StatefulWidget {
     }
   }
 
+  /// The side of a half-folded display a sheet presented from [context]
+  /// goes to, or null where nothing divides the screen.
+  ///
+  /// Picked as [DisplayFeatureSubScreen] picks it for a dialog: the side
+  /// nearest the top-leading corner.
+  static Rect? _subScreenFor(BuildContext context) {
+    final mediaQuery = MediaQuery.of(context);
+    final screen = Offset.zero & mediaQuery.size;
+    final sides = DisplayFeatureSubScreen.subScreensInBounds(
+      screen,
+      DisplayFeatureSubScreen.avoidBounds(mediaQuery),
+    ).toList();
+    if (sides.length < 2) return null;
+    final corner = Directionality.of(context) == TextDirection.rtl
+        ? screen.topRight
+        : screen.topLeft;
+    double distance(Rect side) => (Offset(
+                corner.dx.clamp(side.left, side.right),
+                corner.dy.clamp(side.top, side.bottom)) -
+            corner)
+        .distance;
+    return sides.reduce((a, b) => distance(b) < distance(a) ? b : a);
+  }
+
+  /// [build]'s sheet, laid out in [subScreen] where the screen is divided.
+  ///
+  /// The side's [MediaQueryData] keeps only the insets that reach it, and its
+  /// size is the side's, which the sheet sizes its detents and margins from.
+  /// The sheet keeps the strip layout, and moves its bar into the strip only
+  /// where it reaches it, measured from where the side sits on the screen.
+  static Widget _inSubScreen(
+    BuildContext context,
+    Rect? subScreen,
+    Widget Function() build,
+  ) {
+    if (subScreen == null) return build();
+    final mediaQuery = MediaQuery.of(context);
+    return MediaQuery(
+      data: mediaQuery
+          .removeDisplayFeatures(subScreen)
+          .copyWith(size: subScreen.size),
+      child: _SheetSubScreen(
+        rect: subScreen,
+        screenSize: mediaQuery.size,
+        child: Builder(builder: (_) => build()),
+      ),
+    );
+  }
+
   @override
   State<GlassModalSheet> createState() => _GlassModalSheetState();
+}
+
+/// The side of a half-folded display a sheet is presented into, and the
+/// screen it is a side of.
+class _SheetSubScreen extends InheritedWidget {
+  const _SheetSubScreen({
+    required this.rect,
+    required this.screenSize,
+    required super.child,
+  });
+
+  final Rect rect;
+  final Size screenSize;
+
+  static _SheetSubScreen? maybeOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<_SheetSubScreen>();
+
+  @override
+  bool updateShouldNotify(_SheetSubScreen oldWidget) =>
+      rect != oldWidget.rect || screenSize != oldWidget.screenSize;
+}
+
+/// The dialog route [GlassModalSheet.show] pushes: a [RawDialogRoute] whose
+/// reverse duration can differ from its forward one, as a modal bottom
+/// sheet's can.
+class _GlassModalSheetRoute<T> extends RawDialogRoute<T> {
+  _GlassModalSheetRoute({
+    required super.pageBuilder,
+    required this.reverseTransitionDuration,
+    super.barrierDismissible,
+    super.barrierColor,
+    super.barrierLabel,
+    super.transitionDuration,
+    super.transitionBuilder,
+    super.settings,
+    super.anchorPoint,
+  });
+
+  @override
+  final Duration reverseTransitionDuration;
+}
+
+/// The colour of the sheet's opaque fill: [expandedDarkColor] in dark mode,
+/// else [expandedColor], else the default for the brightness and style.
+///
+/// Shared by the sheet and the morph droplet, so both land on one colour.
+Color _sheetFillColor(
+  BuildContext context, {
+  required Color? expandedColor,
+  required Color? expandedDarkColor,
+}) {
+  final isDark = GlassTheme.brightnessOf(context) == Brightness.dark;
+  final style = GlassThemeHelpers.resolveStyle(context);
+  return (isDark ? expandedDarkColor : null) ??
+      expandedColor ??
+      (isDark
+          // 0xFF1C1C1E is systemGray6 in dark mode.
+          ? const Color(0xFF1C1C1E)
+          : (style == GlassStyle.classic
+              ? CupertinoColors.white
+              : const Color(0xFFF2F2F7)));
 }

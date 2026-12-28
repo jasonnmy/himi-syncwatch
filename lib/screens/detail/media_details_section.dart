@@ -1,7 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:himi_syncwatch/core/himi_text.dart';
 import 'package:himi_syncwatch/models/media_item.dart';
+import 'package:himi_syncwatch/widgets/emby_image.dart';
 import 'package:himi_syncwatch/widgets/glass/glass_container.dart';
 import 'package:himi_syncwatch/widgets/poster_card.dart';
+import 'package:himi_syncwatch/widgets/poster_hero.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 /// 详情页底部「相似推荐 / 外部链接 / 工作室 / 媒体信息 / 视频 / 音频」区块
@@ -91,6 +94,9 @@ class MediaDetailsSection extends StatelessWidget {
         item.externalUrls.isNotEmpty ||
         item.providerIds.isNotEmpty ||
         item.studios.isNotEmpty ||
+        item.productionCountries.isNotEmpty ||
+        (item.originalTitle != null && item.originalTitle!.isNotEmpty) ||
+        item.people.isNotEmpty ||
         selectedSource?.path != null ||
         m.path != null ||
         m.mediaSources.any((s) => s.path != null) ||
@@ -187,9 +193,75 @@ class MediaDetailsSection extends StatelessWidget {
                     padding: const EdgeInsets.symmetric(horizontal: 4),
                     child: PosterCard(
                       key: ValueKey('posterCard_${sim.id}'),
+                      // 773（A）：卡片展开全入口——相似卡也参与 Hero 飞行。
+                      // 标签 = 目标详情落点 id；同帧自引用（相似含自身）由
+                      // PosterHero 去重兜底（落点树序在前恒优先）。
+                      heroTag: posterHeroTag(sim.id),
                       item: sim,
                       width: 88,
                       onTap: () => onOpenSimilar?.call(sim),
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+          const SizedBox(height: 20),
+        ],
+        if (item.people.isNotEmpty) ...[
+          const _SectionTitle('演职员'),
+          SizedBox(
+            height: 128,
+            child: ListView.builder(
+              scrollDirection: Axis.horizontal,
+              clipBehavior: Clip.none,
+              itemCount: item.people.length,
+              itemBuilder: (context, i) {
+                final p = item.people[i];
+                return Padding(
+                  padding: const EdgeInsets.only(right: 12),
+                  child: SizedBox(
+                    width: 72,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        ClipOval(
+                          child: SizedBox(
+                            width: 60,
+                            height: 60,
+                            child: p.profileUrl == null
+                                ? const ColoredBox(
+                                    color: Color(0xFF2A2D34),
+                                    child: Icon(Icons.person,
+                                        color: Colors.white38, size: 28),
+                                  )
+                                : EmbyImage(
+                                    url: p.profileUrl,
+                                    fit: BoxFit.cover,
+                                    cacheWidth: 120,
+                                  ),
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          p.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                              fontSize: 11, color: HimiText.primary(context)),
+                        ),
+                        if (p.role != null && p.role!.isNotEmpty)
+                          Text(
+                            p.role!,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                                fontSize: 10,
+                                color: HimiText.secondary(context)),
+                          ),
+                      ],
                     ),
                   ),
                 );
@@ -218,15 +290,37 @@ class MediaDetailsSection extends StatelessWidget {
           ),
           const SizedBox(height: 20),
         ],
+        // 飞牛：原名 / 地区（Emby 无这两项时为空，不渲染）。
+        if (item.originalTitle != null &&
+            item.originalTitle!.isNotEmpty &&
+            item.originalTitle != item.name) ...[
+          const _SectionTitle('原名'),
+          Text(
+            item.originalTitle!,
+            style: TextStyle(fontSize: 13, color: HimiText.primary(context)),
+          ),
+          const SizedBox(height: 20),
+        ],
+        if (item.productionCountries.isNotEmpty) ...[
+          const _SectionTitle('地区'),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final c in item.productionCountries) _GlassChip(label: c),
+            ],
+          ),
+          const SizedBox(height: 20),
+        ],
         if (path != null || size != null || media.dateCreated != null) ...[
           const _SectionTitle('媒体信息'),
           if (path != null) ...[
-            const Text('路径:',
-                style: TextStyle(fontSize: 13, color: Colors.white70)),
+            Text('路径:',
+                style: TextStyle(fontSize: 13, color: HimiText.secondary(context))),
             const SizedBox(height: 4),
             SelectableText(
               path,
-              style: const TextStyle(fontSize: 12, color: Colors.white),
+              style: TextStyle(fontSize: 12, color: HimiText.primary(context)),
             ),
             const SizedBox(height: 8),
           ],
@@ -237,12 +331,12 @@ class MediaDetailsSection extends StatelessWidget {
               if (size != null)
                 Text(
                   formatSize(size),
-                  style: const TextStyle(fontSize: 13, color: Colors.white70),
+                  style: TextStyle(fontSize: 13, color: HimiText.secondary(context)),
                 ),
               if (media.dateCreated != null)
                 Text(
                   '加入时间: ${formatDate(item.dateCreated)}',
-                  style: const TextStyle(fontSize: 13, color: Colors.white70),
+                  style: TextStyle(fontSize: 13, color: HimiText.secondary(context)),
                 ),
             ],
           ),
@@ -366,7 +460,7 @@ class _StreamCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (rows.isEmpty) return const SizedBox.shrink();
-    return GlassContainer(
+    return GlassContainer(solidSurface: true,
       borderRadius: const BorderRadius.all(Radius.circular(12)),
       padding: const EdgeInsets.all(14),
       child: Column(
@@ -374,7 +468,7 @@ class _StreamCard extends StatelessWidget {
         children: [
           Row(
             children: [
-              Icon(icon, size: 18, color: Colors.white),
+              Icon(icon, size: 18, color: HimiText.primary(context)),
               const SizedBox(width: 8),
               Text(title,
                   style: const TextStyle(
@@ -391,13 +485,13 @@ class _StreamCard extends StatelessWidget {
                   SizedBox(
                     width: 88,
                     child: Text(r.$1,
-                        style: const TextStyle(
-                            fontSize: 13, color: Colors.white60)),
+                        style: TextStyle(
+                            fontSize: 13, color: HimiText.t62(context))),
                   ),
                   Expanded(
                     child: Text(
                       r.$2,
-                      style: const TextStyle(fontSize: 13, color: Colors.white),
+                      style: TextStyle(fontSize: 13, color: HimiText.primary(context)),
                     ),
                   ),
                 ],
@@ -433,16 +527,16 @@ class _LinkChip extends StatelessWidget {
       onTap: () {
         launchUrl(Uri.parse(link.url), mode: LaunchMode.externalApplication);
       },
-      child: GlassContainer(
+      child: GlassContainer(solidSurface: true,
         borderRadius: const BorderRadius.all(Radius.circular(20)),
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Icon(Icons.open_in_new, size: 14, color: Colors.white),
+            Icon(Icons.open_in_new, size: 14, color: HimiText.primary(context)),
             const SizedBox(width: 6),
             Text(link.name,
-                style: const TextStyle(fontSize: 13, color: Colors.white)),
+                style: TextStyle(fontSize: 13, color: HimiText.primary(context))),
           ],
         ),
       ),
@@ -457,11 +551,11 @@ class _GlassChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return GlassContainer(
+    return GlassContainer(solidSurface: true,
       borderRadius: const BorderRadius.all(Radius.circular(20)),
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
       child: Text(label,
-          style: const TextStyle(fontSize: 13, color: Colors.white)),
+          style: TextStyle(fontSize: 13, color: HimiText.primary(context))),
     );
   }
 }

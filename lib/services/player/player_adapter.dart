@@ -1,6 +1,10 @@
 import 'package:erika_flutter/erika_flutter.dart' show ErikaPlayer;
 import 'package:flutter/foundation.dart';
+import 'dart:typed_data' show Uint8List;
 import 'dart:ui' show Size;
+
+import 'package:himi_syncwatch/player_core/player_data_models.dart'
+    show PlayerUpscalerMode, PlayerUpscalerStatus;
 
 /// 播放器引擎标识。
 ///
@@ -144,6 +148,13 @@ abstract interface class AsyncDisposablePlayer {
   Future<void> disposeAsync();
 }
 
+/// 694：可静止接口——三段式释放（静止 → 卸视图 → 删除）的第一段。
+/// 释放旧引擎前先静止渲染/解码线程，视图销毁与 native delete 就都不再与
+/// 活跃渲染相撞（UAF 闪退根因）。
+abstract interface class PlayerQuiesceable {
+  Future<void> quiesce();
+}
+
 /// 播放器抽象接口：统一 mdk / erika 的播放控制、属性、轨道、渲染、事件面。
 ///
 /// 设计原则：
@@ -183,6 +194,30 @@ abstract interface class ErikaDanmakuPlayer {
   });
 }
 
+/// 可选能力：Erika 系统媒体集成（锁屏/控制中心 Now Playing + 遥控上/下集）。
+///
+/// 播放/暂停/进度由引擎的 Remote Command Center 直达；上一集/下一集按钮
+/// 事件经 [PlayerAdapter.onEvent] 的 `erika.systemMediaNavigation` 类别回传。
+abstract interface class ErikaSystemMediaPlayer {
+  Future<void> setNowPlaying({
+    required String title,
+    String? artist,
+    String? album,
+    Uint8List? artwork,
+  });
+
+  Future<void> setSystemMediaNavigation({
+    required bool previousEnabled,
+    required bool nextEnabled,
+  });
+}
+
+/// 可选能力：Erika 超分（766 阶段 4，画质增强在 iOS 的落点）。
+abstract interface class ErikaUpscalerPlayer {
+  Future<void> setUpscaler(PlayerUpscalerMode mode);
+  Future<PlayerUpscalerStatus> getUpscalerStatus();
+}
+
 abstract class PlayerAdapter {
   // ── 播放控制 ──────────────────────────────────────────────
 
@@ -206,6 +241,13 @@ abstract class PlayerAdapter {
 
   /// 当前播放位置（ms）。
   int get position;
+
+  /// 699：引擎 eof 活跃位（`eof-reached` 当前是否成立）。
+  ///
+  /// 【用途】播放页 EOF 防抖后复核——seek 瞬态假 eof 会翻回 false，
+  /// 真中断/播完保持 true。**不支持该查询的引擎返回 true**（由位置
+  /// 推进判据兜底），语义保守不漏报。
+  bool get eofActive => true;
 
   /// 媒体时长（ms）；未加载完成时为 0。
   int get duration;

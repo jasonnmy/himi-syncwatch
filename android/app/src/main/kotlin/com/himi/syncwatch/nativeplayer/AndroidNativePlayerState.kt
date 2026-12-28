@@ -287,6 +287,8 @@ data class AndroidNativePlayerState(
     // ── Phase 2.5 控制层布局/样式 ──
     val logoUrl: String? = null,
     val networkSpeedText: String? = null,
+    // 695：媒体徽章 + 视频详细信息（Dart 预格式化 JSON，壳解析渲染，仅非房间）
+    val mediaInfoJson: String? = null,
     val clockFormat: String = "off",
     val glassUi: Boolean = true,
     val engineLabel: String = "MPV",
@@ -307,6 +309,14 @@ data class AndroidNativePlayerState(
 
     /** 搜索关键词预填（cleanTitle 产物；输入框用）。 */
     val danmakuSearchKeyword: String = "",
+    /** 694：Anime4K 状态行与开关态（调试面板隐藏开关用）。 */
+    val anime4kStatus: String = "",
+    val anime4kEnabled: Boolean = false,
+    /** 698/699：SDR→HDR 增强状态行（直出 / 动态亮度增强）。 */
+    val sdrToHdrStatus: String = "",
+    val dynamicBrightnessStatus: String = "",
+    /** 699：DV P7 FEL 增强层合成状态行（调试面板）。 */
+    val dvFelStatus: String = "— 非 P7",
     val danmakuSpeed: Double = 1.0,
     val danmakuFontSize: Double = 0.5,
     val danmakuOpacity: Double = 0.6,
@@ -506,6 +516,7 @@ data class AndroidNativePlayerState(
             currentVersionIndex = json.optInt("currentVersionIndex", 0),
             logoUrl = json.optNullableString("logoUrl"),
             networkSpeedText = json.optNullableString("networkSpeedText"),
+            mediaInfoJson = json.optNullableString("mediaInfoJson"),
             clockFormat = json.optString("clockFormat", "off"),
             glassUi = json.optBoolean("glassUi", true),
             engineLabel = json.optString("engineLabel", "MPV"),
@@ -532,6 +543,11 @@ data class AndroidNativePlayerState(
             danmakuSearching = json.optBoolean("danmakuSearching", false),
             danmakuSearchError = json.optString("danmakuSearchError", ""),
             danmakuSearchKeyword = json.optString("danmakuSearchKeyword", ""),
+            anime4kStatus = json.optString("anime4kStatus", ""),
+            anime4kEnabled = json.optBoolean("anime4kEnabled", false),
+            sdrToHdrStatus = json.optString("sdrToHdrStatus", ""),
+            dynamicBrightnessStatus = json.optString("dynamicBrightnessStatus", ""),
+            dvFelStatus = json.optString("dvFelStatus", "— 非 P7"),
             danmakuSpeed = json.optDouble("danmakuSpeed", 1.0),
             danmakuFontSize = json.optDouble("danmakuFontSize", 0.5),
             danmakuOpacity = json.optDouble("danmakuOpacity", 0.6),

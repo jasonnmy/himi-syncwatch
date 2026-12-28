@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import 'package:himi_syncwatch/core/himi_text.dart';
 import 'package:himi_syncwatch/widgets/tv/tv_focusable.dart';
 
 /// 打开剧集横卡的 TV 操作面板。
@@ -198,8 +199,8 @@ class _EpisodeActionRow extends StatelessWidget {
                     label,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      color: Colors.white,
+                    style: TextStyle(
+                      color: HimiText.primary(context),
                       fontSize: 15,
                       fontWeight: FontWeight.w600,
                     ),
@@ -209,7 +210,7 @@ class _EpisodeActionRow extends StatelessWidget {
                     subtitle,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 12, color: Colors.white54),
+                    style: TextStyle(fontSize: 12, color: HimiText.t54(context)),
                   ),
                 ],
               ),

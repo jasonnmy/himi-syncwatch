@@ -5,9 +5,19 @@ plugins {
     id "dev.flutter.flutter-gradle-plugin"
 }
 
+// 817：按 flavor 裁剪无用原生库（"每个包只留自己那部分"）——在 CI 里做，
+// 见 .github/workflows/release.yml「瘦身（删除该端用不到的原生库并重签）」。
+//
+// 【为什么不在 Gradle 里排除】两条路都被 Flutter Gradle 插件覆盖：
+//   run 50460299029：androidComponents.onVariants{ variant.packaging.jniLibs }
+//   run 50462308483：app 级 android { packaging { jniLibs { excludes } } }
+// 两次 phone 包都仍带 libfvp.so（被 CI 瘦身断言抓到）——插件在 evaluate 末
+// 重写 packaging。APK 内 .so 是独立 zip 条目，`zip -d` 删除 + apksigner 重签
+// 与构建系统无关、结果确定，故在 CI 后处理。
+
 android {
     namespace = "com.himi.syncwatch"
-    compileSdk = flutter.compileSdkVersion
+    compileSdk = 36
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
@@ -32,8 +42,45 @@ android {
         versionName = flutter.versionName
     }
 
+    // 709：TV / 手机彻底分离——两 flavor 共用 applicationId（设备互不
+    // 冲突，签名一致可覆盖升级），差别只在渲染后端与 ABI：
+    // - phone：仅 arm64、Impeller 开（manifestPlaceholders → EnableImpeller=true）
+    // - tv：32+64 双 ABI、Impeller 关（EnableImpeller=false → 回落 Skia，
+    //   703 前的老后端，盒子上有历史验证）
+    // 本地构建：flutter build apk --flavor phone|tv（缺省 run 需带 flavor）。
+    //
+    // 711：abiFilters 必须**条件化**——`--split-per-abi` 会启用 Gradle
+    // splits.abi，与 ndk.abiFilters 互斥（AGP 直接报
+    // "Conflicting configuration ... cannot be present when splits abi
+    // filters are set"）。Flutter 官方也是这么处理的（FlutterPlugin.
+    // configureAbis：split 时不碰 abiFilters）。所以 split 构建（CI）改由
+    // `--target-platform` 控制 ABI，非 split 构建（本地）才用 abiFilters。
+    flavorDimensions = ["edition"]
+    productFlavors {
+        phone {
+            dimension "edition"
+            manifestPlaceholders = [enableImpeller: "true"]
+            if (!project.hasProperty("split-per-abi")) {
+                ndk {
+                    abiFilters "arm64-v8a"
+                }
+            }
+        }
+        tv {
+            dimension "edition"
+            manifestPlaceholders = [enableImpeller: "false"]
+            if (!project.hasProperty("split-per-abi")) {
+                ndk {
+                    abiFilters "armeabi-v7a", "arm64-v8a"
+                }
+            }
+        }
+    }
+
     buildTypes {
         release {
+            minifyEnabled false
+            shrinkResources false
             // TODO: Add your own signing config for the release build.
             // Signing with the debug keys for now, so `flutter run --release` works.
             signingConfig = signingConfigs.debug

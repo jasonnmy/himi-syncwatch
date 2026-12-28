@@ -1,13 +1,17 @@
+import 'emby_user_agent.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'package:dio/dio.dart';
 import 'package:dio/io.dart';
 import 'package:flutter/foundation.dart';
+import 'package:himi_syncwatch/models/media_segment.dart';
 import 'package:himi_syncwatch/models/category_filter.dart';
 import 'package:himi_syncwatch/models/emby_playback_settings.dart';
 import 'package:himi_syncwatch/models/library_counts.dart';
 import 'package:himi_syncwatch/models/media_counts.dart';
 import 'package:himi_syncwatch/models/media_item.dart';
+import 'package:himi_syncwatch/services/media_server_service.dart';
+import 'package:himi_syncwatch/services/log_service.dart';
 
 /// Emby 只读请求的可辨识失败（非 401 的网络/超时/服务端错误）。
 ///
@@ -36,7 +40,7 @@ class _ProviderScanCache {
   bool get expired => DateTime.now().isAfter(expiresAt);
 }
 
-class EmbyService {
+class EmbyService implements MediaServerService {
   late Dio _dio;
   String? _serverUrl;
   String? _mediaUrl;
@@ -59,6 +63,9 @@ class EmbyService {
 
   EmbyService() {
     _dio = Dio();
+    // 699：默认 User-Agent（媒体中转网关 UA 白名单拦截，见 kEmbyUserAgent）。
+    // configure 可按服务器覆盖（每服务器自定义 UA）。
+    _dio.options.headers['User-Agent'] = userAgent;
     (_dio.httpClientAdapter as IOHttpClientAdapter).createHttpClient = () {
       final client = HttpClient()
         ..badCertificateCallback =
@@ -66,6 +73,9 @@ class EmbyService {
       return client;
     };
   }
+
+  /// 699：生效 User-Agent（默认 kEmbyUserAgent；configure 按服务器覆盖）。
+  String userAgent = kEmbyUserAgent;
 
   String? get serverUrl => _serverUrl;
   String? get mediaUrl => _mediaUrl ?? _serverUrl;
@@ -82,7 +92,11 @@ class EmbyService {
     required String serverId,
     String? mediaUrl,
     String deviceId = 'himi-001',
+    String? userAgent,
   }) {
+    // 699：每服务器自定义 UA（空 = 默认）。
+    this.userAgent = resolveEmbyUserAgent(userAgent);
+    _dio.options.headers['User-Agent'] = this.userAgent;
     _serverUrl = serverUrl;
     _mediaUrl = mediaUrl;
     _accessToken = accessToken;
@@ -129,10 +143,13 @@ class EmbyService {
         'ServerId="$_serverId"';
   }
 
-  Future<Map<String, dynamic>> pingServer(String serverUrl) async {
+  Future<Map<String, dynamic>> pingServer(String serverUrl,
+      {String? userAgent}) async {
     final dio = Dio(BaseOptions(
       baseUrl: serverUrl,
       connectTimeout: const Duration(seconds: 5),
+      // 699：中转网关 UA 白名单拦截根因（见 kEmbyUserAgent）。
+      headers: {'User-Agent': resolveEmbyUserAgent(userAgent ?? this.userAgent)},
     ));
     (dio.httpClientAdapter as IOHttpClientAdapter).createHttpClient = () {
       final client = HttpClient()
@@ -160,8 +177,13 @@ class EmbyService {
     required String username,
     required String password,
     required String deviceId,
+    String? userAgent,
   }) async {
-    final dio = Dio(BaseOptions(baseUrl: serverUrl));
+    final dio = Dio(BaseOptions(
+      baseUrl: serverUrl,
+      // 699：中转网关 UA 白名单拦截根因（见 kEmbyUserAgent）。
+      headers: {'User-Agent': resolveEmbyUserAgent(userAgent ?? this.userAgent)},
+    ));
     (dio.httpClientAdapter as IOHttpClientAdapter).createHttpClient = () {
       final client = HttpClient()
         ..badCertificateCallback =
@@ -279,6 +301,7 @@ class EmbyService {
   /// 条目列表查询。筛选四参数全部可选：null/空不注入查询串（向后兼容）。
   /// [genres]/[officialRatings] 为管道符 `|` 分隔、[years] 为逗号分隔
   /// （Emby 约定，多选为「或」语义）。
+  /// [filterTags] 飞牛 tags 筛选——Emby 无此语义，忽略。
   Future<List<MediaItem>> getItems({
     String? parentId,
     String? includeItemTypes,
@@ -293,6 +316,7 @@ class EmbyService {
     String? genres,
     String? years,
     String? officialRatings,
+    Map<String, Object?>? filterTags,
   }) async {
     final providerIds = anyProviderIds
         ?.map((e) => e.trim())
@@ -352,6 +376,23 @@ class EmbyService {
   /// `posterUrl` 来自 `ImageTags.Primary`（季海报）。非 401 失败抛
   /// [EmbyException]（v1.2.19）；401 照旧 rethrow。调用方可从已有集按
   /// `parentIndexNumber` 分组兜底。
+  /// 709：服务器官方片头片尾标记（Emby/Jellyfin `GET /Items/{id}/Segments`）。
+  ///
+  /// 返回 `Type=Intro/Credits` 的段；API 不存在（旧服务器）/失败一律返回
+  /// 空表静默降级，绝不阻塞播放链路。
+  @override
+  Future<List<ServerMediaSegment>> getItemSegments(String itemId) async {
+    try {
+      final response = await _dio.get(
+        '/Items/$itemId/Segments',
+        queryParameters: {'userId': _userId},
+      );
+      return ServerMediaSegment.listFromJson(response.data);
+    } catch (_) {
+      return const [];
+    }
+  }
+
   Future<List<MediaItem>> getSeasons(String seriesId) async {
     try {
       final response = await _dio.get(
@@ -569,7 +610,37 @@ class EmbyService {
     }
   }
 
-  Future<MediaItem?> getItemDetails(String id) async {
+  /// 条目可用版本（700·③：详情页剧集多版本切换 UI 用）。
+  @override
+  Future<List<MediaSource>> getItemSources(String id) async {
+    try {
+      final item = await getItemDetails(id);
+      return item?.mediaSources ?? const [];
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  @override
+  /// 790：条目图片真实信息（类型/索引/分辨率/字节数）——轮播按画质挑图。
+  /// 失败返回 null（调用方回退 ImageTags 逻辑）。
+  @override
+  Future<List<ServerImageInfo>?> getImageInfos(String id) async {
+    try {
+      final response = await _dio.get('/Items/$id/Images');
+      final data = response.data;
+      if (data is! List) return null;
+      return [
+        for (final e in data)
+          if (e is Map)
+            ServerImageInfo.fromJson(e.map((k, v) => MapEntry(k.toString(), v))),
+      ];
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<MediaItem?> getItemDetails(String id, {bool light = false}) async {
     try {
       final response = await _dio.get(
         '/Users/$_userId/Items/$id',
@@ -577,7 +648,7 @@ class EmbyService {
           // ImageTags：详情页标题艺术字（ImageTags.Logo）依赖此字段
           // UserData：收藏状态（UserData.IsFavorite）
           'Fields':
-              'Overview,Genres,MediaStreams,MediaSources,AlternateMediaSources,CommunityRating,OfficialRating,ProductionYear,RunTimeTicks,Chapters,ImageTags,UserData,ProviderIds,ExternalUrls,Studios,Path,DateCreated,SeriesId,IndexNumber,ParentIndexNumber',
+              'Overview,Genres,MediaStreams,MediaSources,AlternateMediaSources,CommunityRating,CriticRating,CustomRating,OfficialRating,ProductionYear,RunTimeTicks,Chapters,ImageTags,UserData,ProviderIds,ExternalUrls,Studios,Path,DateCreated,SeriesId,IndexNumber,ParentIndexNumber',
         },
       );
       return MediaItem.fromJson(response.data, serverUrl: _serverUrl);
@@ -972,8 +1043,10 @@ class EmbyService {
           'MediaTypes': 'Video',
           'Limit': limit,
           'Fields':
-              'UserData,ImageTags,PrimaryImageAspectRatio,ProductionYear,CommunityRating,Overview,PremiereDate,DateLastContentAdded,ProviderIds,SeriesId,IndexNumber,ParentIndexNumber',
-          'ImageTypeLimit': 1,
+              'UserData,ImageTags,BackdropImageTags,PrimaryImageAspectRatio,ProductionYear,CommunityRating,Overview,PremiereDate,DateLastContentAdded,ProviderIds,SeriesId,IndexNumber,ParentIndexNumber,PlayedPercentage,RunTimeTicks',
+          // 2 = Primary + Backdrop 两类图签（698 N9-E：续播卡要 backdrop
+          // 背景图；1 会把 BackdropImageTags 砍掉，续播卡永远回退封面）。
+          'ImageTypeLimit': 2,
         },
       );
       final items = response.data['Items'] as List<dynamic>? ?? [];
@@ -1188,26 +1261,98 @@ class EmbyService {
           mediaSourceId: mediaSourceId,
           positionMs: positionMs);
 
+  /// 拼取流 URL。
+  ///
+  /// 【818】`MediaSourceId` 必须尽量带上：部分第三方/公益服（实测
+  /// 予初 yuchu.tv）把 `/Videos/{id}/stream` 改成**强制校验**该参数——
+  /// 缺失直接返回 `400 {"error":"MediaSourceId is required"}`，mpv 拉流
+  /// 失败 → 一直转圈后退出播放器。标准 Emby 允许省略，但带上无害。
+  /// 调用方传 null 时走 [resolvePlayTarget] 的媒体源解析兜底；这里仅
+  /// 做纯字符串拼接（保持同步语义，供测试与既有调用点使用）。
   String getStreamUrl(String itemId,
       {String? mediaSourceId, int? subtitleStreamIndex}) {
     final base = '${mediaUrl ?? _serverUrl}';
+    final msParam =
+        (mediaSourceId == null || mediaSourceId.isEmpty)
+            ? null
+            : 'MediaSourceId=$mediaSourceId';
     if (subtitleStreamIndex != null) {
-      final streamBase = '$base/Videos/$itemId/stream';
       final params = <String>[
         'SubtitleStreamIndex=$subtitleStreamIndex',
         'SubtitleMethod=HlsEmbed',
+        if (msParam != null) msParam,
       ];
-      if (mediaSourceId != null) {
-        params.add('MediaSourceId=$mediaSourceId');
-      }
-      return '$streamBase?${params.join('&')}';
+      return '$base/Videos/$itemId/stream?${params.join('&')}';
     }
-    final streamBase = '$base/Videos/$itemId/stream?static=true';
-    if (mediaSourceId != null) {
-      return '$streamBase&MediaSourceId=$mediaSourceId';
-    }
-    return streamBase;
+    final query = <String>['static=true', if (msParam != null) msParam];
+    return '$base/Videos/$itemId/stream?${query.join('&')}';
   }
+
+  /// 818：解析该 item 的首个媒体源 id（媒体源强制校验的服务器兜底用）。
+  ///
+  /// 先查详情缓存（详情页/列表已加载过则零请求），否则发
+  /// `GET /Users/{uid}/Items/{id}` 取 `MediaSources`。失败返回 null
+  /// （保持与历史一致：宁可发不带该参数的 URL，也不阻断播放）。
+  Future<String?> resolveFirstMediaSourceId(String itemId) async {
+    final cached = _mediaSourceIdCache[itemId];
+    if (cached != null && cached.isNotEmpty) return cached;
+    final uid = _userId;
+    if (uid == null || uid.isEmpty || _accessToken == null) return null;
+    try {
+      final res = await _dio.get<Map<String, dynamic>>(
+        '/Users/$uid/Items/$itemId',
+        queryParameters: {'Fields': 'MediaSources'},
+      );
+      final sources = (res.data?['MediaSources'] as List?) ?? const [];
+      if (sources.isEmpty) return null;
+      final id = (sources.first as Map)['Id'] as String?;
+      if (id != null && id.isNotEmpty) {
+        _mediaSourceIdCache[itemId] = id;
+        return id;
+      }
+    } catch (e) {
+      LogService().log('Emby', '解析媒体源失败 item=$itemId: $e');
+    }
+    return null;
+  }
+
+  /// 媒体源 id 查询缓存（818：避免每次起播多一次请求）。
+  final Map<String, String> _mediaSourceIdCache = <String, String>{};
+
+  /// 700：适配层取流解析（Emby 同步拼 URL + 令牌头；媒体源 id 原样回填）。
+  ///
+  /// 818：`mediaSourceId` 为空时先解析该 item 的首个媒体源 id 再拼——部分
+  /// 服务器（予初等）缺该参数会 400 拒绝，导致转圈后退出播放器。
+  @override
+  Future<MediaServerPlayTarget> resolvePlayTarget(String itemId,
+      {String? mediaSourceId, int? subtitleStreamIndex,
+      bool forceRefresh = false}) async {
+    var resolvedId = mediaSourceId;
+    if (resolvedId == null || resolvedId.isEmpty) {
+      resolvedId = await resolveFirstMediaSourceId(itemId);
+    }
+    return MediaServerPlayTarget(
+      url: getStreamUrl(itemId,
+          mediaSourceId: resolvedId,
+          subtitleStreamIndex: subtitleStreamIndex),
+      headers: streamHeaders,
+      mediaSourceId: resolvedId,
+    );
+  }
+
+  /// 700：取流请求头（Emby = `X-Emby-Token`；与历史 setHttpHeaders 口径一致）。
+  @override
+  Map<String, String> get streamHeaders => {
+        if (_accessToken != null && _accessToken!.isNotEmpty)
+          'X-Emby-Token': _accessToken!,
+      };
+
+  /// 700：图片请求头（Emby 图片走同源令牌；与 [streamHeaders] 同口径）。
+  @override
+  Map<String, String> imageHeaders(String url) => {
+        if (_accessToken != null && _accessToken!.isNotEmpty)
+          'X-Emby-Token': _accessToken!,
+      };
 
   /// 获取单个字幕轨道的直接下载 URL（用于原生字幕加载）。
   ///
@@ -1312,6 +1457,44 @@ class EmbyService {
     final tag = data?['PrimaryImageTag'] as String?;
     return (tag != null && tag.isNotEmpty) ? tag : null;
   }
+
+  // ── 媒体库封面工作室（752）────────────────────────────────
+
+  /// 当前用户是否管理员（`Policy.IsAdministrator`；失败按 false 收敛）。
+  @override
+  Future<bool> isAdminUser() async {
+    try {
+      final response = await _dio.get('/Users/$_userId');
+      final data = response.data as Map<String, dynamic>?;
+      final policy = data?['Policy'] as Map<String, dynamic>?;
+      return policy?['IsAdministrator'] == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 上传自定义媒体库封面（`POST /Items/{id}/Images/Primary`）。
+  /// body 形态同 [uploadUserImage]（base64 + Content-Type，真机回环实证）。
+  @override
+  Future<void> uploadLibraryCover(
+    String libraryId,
+    List<int> bytes, {
+    String contentType = 'image/png',
+  }) async {
+    await _dio.post(
+      '/Items/$libraryId/Images/Primary',
+      data: base64Encode(bytes),
+      options: Options(
+        headers: {Headers.contentTypeHeader: contentType},
+      ),
+    );
+  }
+
+  /// 恢复媒体库默认封面（`DELETE /Items/{id}/Images/Primary`）。
+  @override
+  Future<void> restoreLibraryCover(String libraryId) async {
+    await _dio.delete('/Items/$libraryId/Images/Primary');
+  }
 }
 
 /// `POST /Items/{id}/PlaybackInfo` 解析结果。
@@ -1359,10 +1542,17 @@ class LibraryFolder {
   final String collectionType;
   final String posterUrl;
 
+  /// 库封面拼贴图列表（飞牛 `mediadb/list` 的 `posters[]` 是库里多部片子
+  /// 的海报，官方（fntv-electron 同源 Web）以「横条拼贴、≤3 张去重」呈现，
+  /// `poster_type=Single` 时为单张自定义封面）。空/单元素时 UI 回退单图
+  /// [posterUrl]。
+  final List<String> posterUrls;
+
   const LibraryFolder({
     required this.id,
     required this.name,
     required this.collectionType,
     required this.posterUrl,
+    this.posterUrls = const [],
   });
 }

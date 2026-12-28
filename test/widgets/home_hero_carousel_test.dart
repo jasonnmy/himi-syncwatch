@@ -31,21 +31,21 @@ Future<void> _pump(
 }
 
 void main() {
-  testWidgets('渲染多页 + 页码点，满 5 秒自动切页', (tester) async {
+  testWidgets('渲染多页 + 页码点，满 8 秒自动切页（792 全平台 8s）', (tester) async {
     final controller = PageController();
     addTearDown(controller.dispose);
     await _pump(tester, controller,
         items: [_item('1'), _item('2'), _item('3')]);
 
     expect(controller.page, 0);
-    await tester.pump(const Duration(seconds: 5));
+    await tester.pump(const Duration(seconds: 8));
     await tester.pump(const Duration(milliseconds: 500));
     expect(controller.page, 1);
 
     await tester.pumpWidget(const SizedBox());
   });
 
-  testWidgets('末页满 5 秒回卷到首页', (tester) async {
+  testWidgets('末页满 8 秒回卷到首页（792 全平台 8s）', (tester) async {
     final controller = PageController();
     addTearDown(controller.dispose);
     await _pump(tester, controller, items: [_item('1'), _item('2')]);
@@ -54,7 +54,7 @@ void main() {
     await tester.pump();
     expect(controller.page, 1);
 
-    await tester.pump(const Duration(seconds: 5));
+    await tester.pump(const Duration(seconds: 8));
     await tester.pump(const Duration(milliseconds: 500));
     expect(controller.page, 0, reason: '末页应回卷首页');
 
@@ -96,7 +96,20 @@ void main() {
       expect(g.stops, isNotNull);
       expect(g.stops!.last, 1.0);
       expect(g.stops![0], 0.0);
-      expect(g.stops, orderedEquals(<double>[0.0, 0.62, 1.0]));
+      // 803：亮暗统一四停靠曲线——62% 前全清晰，80% 后加速淡完。
+      expect(g.stops, orderedEquals(<double>[0.0, 0.62, 0.80, 1.0]),
+          reason: '803 hero 渐隐统一：62% 起、80% 后加速淡出（两页单源）');
+    });
+
+    test('过渡 = 渐隐带 803 统一曲线（0.62）/接缝/压暗罩锁', () {
+      expect(HomeHeroCarousel.imageFadeGradient.stops,
+          orderedEquals(<double>[0.0, 0.62, 0.80, 1.0]));
+      expect(HomeHeroBackground.seamFadeGradient.stops,
+          orderedEquals(<double>[0.0, 0.5, 0.73, 1.0]),
+          reason: '接缝镜像层渐隐（v1.2.16）保持原样');
+      expect(HomeHeroCarousel.scrimGradient.stops,
+          orderedEquals(<double>[0.0, 0.45, 0.70, 0.84, 1.0]),
+          reason: '761 hero 观感统一：压暗罩 ~45% 折中档（两页同源）');
     });
 
     test('压暗罩底边归零：接缝暗度完全由背景蒙罩提供，无叠加台阶', () {
@@ -105,7 +118,7 @@ void main() {
           reason: '底边若保留暗度会与背景蒙罩叠成台阶（分割线根因）');
       expect(g.colors.last.a, 0.0);
       expect(g.stops!.last, 1.0);
-      expect(g.colors[2], const Color(0x99000000), reason: '文字区维持 60% 可读性压暗');
+      expect(g.colors[2], const Color(0x99000000), reason: '762：文字区 60% 压暗（回调）');
       expect(g.colors[3], const Color(0x99000000));
       expect(g.stops![3], 0.84, reason: '0.84 前保持台面，仅末段渐隐');
     });
@@ -135,7 +148,17 @@ void main() {
 
     testWidgets('清晰图包有 ShaderMask（dstIn 底部渐隐）', (tester) async {
       final controller = PageController();
-      await _pump(tester, controller, items: [_item('1'), _item('2')]);
+      // 698 N5-B：有图才有铺底/渐隐层——带图 fixture 验证真实意图。
+      await _pump(tester, controller, items: [
+        HomeHeroItem(
+            title: '影片1',
+            imageUrl: 'https://e/Items/1/Images/Primary?maxHeight=400&tag=a',
+            payload: '1'),
+        HomeHeroItem(
+            title: '影片2',
+            imageUrl: 'https://e/Items/2/Images/Primary?maxHeight=400&tag=b',
+            payload: '2'),
+      ]);
       final masks = tester
           .widgetList<ShaderMask>(find.byType(ShaderMask))
           .where((m) => m.blendMode == BlendMode.dstIn);

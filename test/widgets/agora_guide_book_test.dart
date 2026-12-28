@@ -25,7 +25,7 @@ Future<void> _pumpBook(
             width: 390,
             child: AgoraGuideBook(
               onImageTap: onImageTap,
-              themeColor: themeColor,
+              tone: themeColor,
               extraPageBuilder: extraPageBuilder,
             ),
           ),
@@ -49,7 +49,7 @@ LinearGradient _coverGradient(WidgetTester tester) {
 }
 
 void main() {
-  testWidgets('首屏显示合上的做旧封面', (tester) async {
+  testWidgets('首屏显示合上的塑料磨砂书皮', (tester) async {
     await _pumpBook(tester);
 
     expect(find.byKey(const ValueKey('agoraBookCover')), findsOneWidget);
@@ -88,7 +88,7 @@ void main() {
       find.byKey(const ValueKey('agoraBookOpenPageClip')),
       findsOneWidget,
     );
-    expect(find.byKey(const ValueKey('agoraBookBookmark_0')), findsOneWidget);
+    expect(find.byKey(const ValueKey('agoraBookBookmark_0')), findsNothing); // N65 书签删
     final prev = tester.widget<IconButton>(
       find.byKey(const ValueKey('agoraBookPrev')),
     );
@@ -109,7 +109,7 @@ void main() {
     expect(find.byKey(const ValueKey('agoraBookCover')), findsOneWidget);
   });
 
-  testWidgets('左右滑动翻页，页码同步更新', (tester) async {
+  testWidgets('左右滑动翻页，页码同步更新（N69 书形态）', (tester) async {
     await _pumpBook(tester);
     await _openBook(tester);
 
@@ -121,7 +121,7 @@ void main() {
 
     expect(find.text('步骤 2 / 4'), findsOneWidget);
     expect(find.text('开通体验版套餐包'), findsOneWidget);
-    expect(find.byKey(const ValueKey('agoraBookBookmark_1')), findsOneWidget);
+    expect(find.byKey(const ValueKey('agoraBookBookmark_1')), findsNothing); // N65 书签删
 
     await tester.drag(
       find.byKey(const ValueKey('agoraBookViewport')),
@@ -130,7 +130,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('步骤 1 / 4'), findsOneWidget);
-    expect(find.byKey(const ValueKey('agoraBookBookmark_0')), findsOneWidget);
+    expect(find.byKey(const ValueKey('agoraBookBookmark_0')), findsNothing); // N65 书签删
   });
 
   testWidgets('扩展配置页作为第五页并带书签', (tester) async {
@@ -154,7 +154,7 @@ void main() {
 
     expect(find.text('配置 / 5'), findsOneWidget);
     expect(find.text('配置内容'), findsOneWidget);
-    expect(find.byKey(const ValueKey('agoraBookBookmark_4')), findsOneWidget);
+    expect(find.byKey(const ValueKey('agoraBookBookmark_4')), findsNothing); // N65 书签删
     final next = tester.widget<IconButton>(
       find.byKey(const ValueKey('agoraBookNext')),
     );
@@ -185,7 +185,7 @@ void main() {
 
     expect(find.text('配置 / 5'), findsOneWidget);
     expect(find.text('配置内容'), findsOneWidget);
-    expect(find.byKey(const ValueKey('agoraBookBookmark_4')), findsOneWidget);
+    expect(find.byKey(const ValueKey('agoraBookBookmark_4')), findsNothing); // N65 书签删
     expect(tester.widget<GestureDetector>(quill).onTap, isNull);
   });
 
@@ -212,7 +212,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('配置 / 5'), findsOneWidget);
-    expect(find.byKey(const ValueKey('agoraBookBookmark_4')), findsOneWidget);
+    expect(find.byKey(const ValueKey('agoraBookBookmark_4')), findsNothing); // N65 书签删
   });
 
   testWidgets('点击指示点跳转到对应步骤', (tester) async {
@@ -224,7 +224,7 @@ void main() {
 
     expect(find.text('步骤 4 / 4'), findsOneWidget);
     expect(find.text('获取 APP ID 和证书'), findsOneWidget);
-    expect(find.byKey(const ValueKey('agoraBookBookmark_3')), findsOneWidget);
+    expect(find.byKey(const ValueKey('agoraBookBookmark_3')), findsNothing); // N65 书签删
   });
 
   testWidgets('末页下一页按钮禁用', (tester) async {
@@ -263,19 +263,47 @@ void main() {
     expect(tapped, 'assets/images/agora_step1.png');
   });
 
-  testWidgets('封面颜色跟随自定义主题色', (tester) async {
-    const accent = Color(0xFFEC4899);
-    final expected = AgoraBookPalette.fromAccent(accent);
+  testWidgets('封面 = 磨砂玻璃笔记本（恒定，不跟色源）', (tester) async {
+    // N63：磨砂玻璃封面恒定中性——不随 tone 变。
+    const tone = Color(0xFFEC4899);
+    AgoraBookPalette.debugResetMemo();
+    final p1 = AgoraBookPalette.fromTone(tone);
+    AgoraBookPalette.debugResetMemo();
+    final p2 = AgoraBookPalette.fromTone(const Color(0xFF10B981));
+    expect(p1.leather, p2.leather, reason: '玻璃中性恒定（不跟色源）');
+    // 白纸内页（与步骤图片一致）。
+    expect(p1.paper, const Color(0xFFFFFFFF), reason: '白纸');
+    expect(p1.ink, const Color(0xFF2A2A2E), reason: '白纸深灰字');
+  });
 
-    await _pumpBook(tester, themeColor: accent);
+  test('N63 书皮 = 磨砂玻璃 + 白纸（恒定）', () {
+    for (final tone in const [Color(0xFF10B981), null]) {
+      AgoraBookPalette.debugResetMemo();
+      final p = AgoraBookPalette.fromTone(tone);
+      expect(p.paper, const Color(0xFFFFFFFF), reason: '白纸');
+      expect(p.ink, const Color(0xFF2A2A2E), reason: '白纸深灰字');
+      expect(p.paperEdge, const Color(0xFFD8D8DC), reason: '灰页边');
+      // 玻璃中性（恒定不随 tone）。
+      expect(p.leather, const Color(0xFFE4E4E8));
+    }
+  });
 
-    expect(_coverGradient(tester).colors, contains(expected.leather));
+  test('N63 文字 = 白纸深灰字 + 白装饰线', () {
+    for (final tone in const [Color(0xFF10B981), null]) {
+      AgoraBookPalette.debugResetMemo();
+      final p = AgoraBookPalette.fromTone(tone);
+      expect(p.foil, const Color(0xFFF2F2F4), reason: '白装饰线');
+      expect(p.ink, const Color(0xFF2A2A2E), reason: '白纸深灰字');
+      expect(p.mutedInk, const Color(0xFF6E6E74));
+      expect(p.paperLight, const Color(0xFFFFFFFF), reason: '白纸');
+    }
+  });
 
-    const otherAccent = Color(0xFF10B981);
-    final other = AgoraBookPalette.fromAccent(otherAccent);
-    await _pumpBook(tester, themeColor: otherAccent);
-
-    expect(_coverGradient(tester).colors, contains(other.leather));
+  test('N63 书页白纸（替代泛黄纸）', () {
+    final p = AgoraBookPalette.fromTone(const Color(0xFF10B981));
+    expect(p.paper, const Color(0xFFFFFFFF), reason: '白纸');
+    expect(p.paperDark, const Color(0xFFF2F2F4), reason: '冷白暗部');
+    expect(p.ink, const Color(0xFF2A2A2E), reason: '深灰字');
   });
 
   testWidgets('做旧纸张与书页纹理可渲染', (tester) async {
@@ -287,11 +315,13 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('翻页矩阵方向锁定为外翻', (tester) async {
+  testWidgets('翻页矩阵方向锁定为外翻（N69 rotateY）', (tester) async {
     final transform = agoraPageTurnTransform(0.5);
 
-    expect(transform.entry(2, 0), lessThan(0));
-    expect(transform.entry(0, 0), lessThan(1));
+    // 外翻（rotateY）：绕 X 轴——m21/m12 正弦元非零、主对角余弦收缩。
+    expect(transform.entry(2, 0).abs(), greaterThan(0.1),
+        reason: 'rotateY 正弦元（上翻）');
+    expect(transform.entry(0, 0), lessThan(1), reason: '余弦收缩');
   });
 
   testWidgets('窄屏下合上/翻开均不溢出', (tester) async {

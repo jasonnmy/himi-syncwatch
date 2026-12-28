@@ -1,3 +1,4 @@
+import 'package:himi_syncwatch/services/emby_user_agent.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:ui' show Size;
@@ -14,7 +15,9 @@ import 'native/native_player_gating.dart';
 import 'native/native_player_state.dart';
 import 'package:himi_syncwatch/services/decode_mode_service.dart';
 import 'package:himi_syncwatch/services/debug/debug_metrics.dart';
+import 'package:himi_syncwatch/services/debug/debug_metrics_source.dart';
 import 'package:himi_syncwatch/services/log_service.dart';
+import 'package:himi_syncwatch/services/tls_ca_service.dart';
 import 'package:image/image.dart' as img;
 
 import 'player_adapter.dart';
@@ -50,7 +53,8 @@ String resolveWindowsHwdec(String mode, {required bool windows}) {
 ///   （原生把 mpv_node 序列化后派发），需 `jsonDecode`；
 /// - 播完判定靠 `eof-reached` 属性 + `MPV_EVENT_END_FILE` 双保险
 ///   （mpv 不像 mdk 那样自动把 end 位放进 mediaStatus）。
-class MpvPlayerAdapter implements PlayerAdapter, AsyncDisposablePlayer {
+class MpvPlayerAdapter
+    implements PlayerAdapter, AsyncDisposablePlayer, DebugMetricsSource {
   MpvPlayerAdapter({int startMs = 0, String hwdecMode = 'performance'})
       : _startMs = startMs,
         _hwdecRenderMode = hwdecMode {
@@ -82,6 +86,10 @@ class MpvPlayerAdapter implements PlayerAdapter, AsyncDisposablePlayer {
 
   /// mpv `eof-reached` 状态（播完判定）。
   bool _eofReached = false;
+
+  /// 699：eof 活跃位（播放页防抖后复核「eof 仍成立」）。
+  @override
+  bool get eofActive => _eofReached;
 
   StreamController<
           ({AdapterPlaybackState oldValue, AdapterPlaybackState newValue})>?
@@ -129,9 +137,6 @@ class MpvPlayerAdapter implements PlayerAdapter, AsyncDisposablePlayer {
   @override
   Future<void> seek({required int positionMs}) async {
     if (_disposed) return;
-    // seek 冷却标记：部分 demuxer 在 seek 期间会瞬时报 eof-reached，
-    // 状态机若立即采信会触发自动重播（真机 v1.2.93「快进从头播」）。
-    _lastSeekCommandAt = DateTime.now();
     await _player?.seek(positionMs);
     // seek 后进度权威值以轮询/事件回读为准；此处先推本地乐观值，
     // 避免原生 UI 进度条回弹。
@@ -139,30 +144,21 @@ class MpvPlayerAdapter implements PlayerAdapter, AsyncDisposablePlayer {
     _pushNativeUiState(immediate: true);
   }
 
-  /// 最近一次 seek 命令时间（eof 采信冷却依据）。
-  DateTime? _lastSeekCommandAt;
-
   /// 播完判定：`eof-reached=true` → 置 end 位；回到 false（换集/重播）→ 清位。
   ///
-  /// 双守卫（v1.2.94，免疫式修复「快进从头播」）：
-  /// 1. 时长未知（duration<=0）忽略——直播/转码流 seek 后瞬时报 eof；
-  /// 2. **seek 后 5 秒冷却期内忽略**——文件流 seek 期间 demuxer 也可能
-  ///    瞬时翻 eof 位，两路（事件/轮询）都过这道闸。
+  /// 699：适配器层**不再按「时长未知/seek 冷却」吞 eof**——那会让假 EOF
+  /// （流中断）永远到不了上层 → 画面永久定格（真机日志 16:37:44 现场，
+  /// 「视频卡住不动，重新播放才可以」）。真播完/假 EOF 分流、seek/转码流
+  /// 瞬时假 eof 防抖、恢复预算（快败链）统一在播放页 `_handleEngineEof`
+  /// + [EofRecoveryPolicy]（含 2s 防抖 + seek 冷却延后采信）。
   void _handleEofReached(bool reached) {
-    if (reached) {
-      if (_durationMs <= 0) {
-        LogService().log('mpv', 'eof-reached 但时长未知，忽略（防 seek 误判播完）');
-        return;
-      }
-      final lastSeek = _lastSeekCommandAt;
-      if (lastSeek != null &&
-          DateTime.now().difference(lastSeek).inSeconds < 5) {
-        LogService().log('mpv', 'eof-reached 在 seek 冷却期内，忽略');
-        return;
-      }
-    }
+    if (reached == _eofReached) return;
     _eofReached = reached;
     if (reached) {
+      // 699：不再在适配器层按「时长未知/seek 冷却」吞掉 eof——那会让
+      // 假 EOF（流中断）**永远到不了上层** → 画面定格（真机日志
+      // 16:37:44 现场）。真播完/假 EOF 的分流与恢复统一在播放页
+      // `EofRecoveryPolicy`（含 2s 防抖 + seek 冷却 + 快败链）。
       _setStatus(_mediaStatus | AdapterMediaStatus.end);
     } else {
       _setStatus(AdapterMediaStatus(
@@ -192,6 +188,24 @@ class MpvPlayerAdapter implements PlayerAdapter, AsyncDisposablePlayer {
     _hlgContentForMedia = value;
     unawaited(_refreshHdrOutputForCurrentSession());
   }
+
+  // ── 698：SDR→HDR 直出（① 开关 + 目标峰值）──
+  bool _sdrToHdr = false;
+  int _sdrToHdrTargetNits = 1000;
+
+  /// 设置 SDR→HDR 直出（①）：SDR 内容在 HDR 屏上以 PQ 直出。
+  void setSdrToHdr({required bool enabled, int targetNits = 1000}) {
+    if (_sdrToHdr == enabled && _sdrToHdrTargetNits == targetNits) return;
+    _sdrToHdr = enabled;
+    _sdrToHdrTargetNits = targetNits;
+    unawaited(_refreshHdrOutputForCurrentSession());
+  }
+
+  /// SDR→HDR 直出是否开启（①）。
+  bool get sdrToHdrEnabled => _sdrToHdr;
+
+  /// SDR→HDR 目标峰值（nits）。
+  int get sdrToHdrTargetNits => _sdrToHdrTargetNits;
 
   /// 656：当前媒体是否 HDR（只读，供 Qt 播放器启动时传参）。
   bool get isHdrContent => _hdrContentForMedia;
@@ -565,7 +579,10 @@ class MpvPlayerAdapter implements PlayerAdapter, AsyncDisposablePlayer {
     return (session as MpvHostWindowSession).hostEvents;
   }
 
-  Future<void> _applyHdrOutputProperties(bool enabled) async {
+  Future<void> _applyHdrOutputProperties(
+    bool enabled, {
+    String? targetPeak,
+  }) async {
     final player = _player;
     if (player == null) return;
     _targetTrc = enabled ? (_hlgContentForMedia ? 'hlg' : 'pq') : 'auto';
@@ -581,7 +598,9 @@ class MpvPlayerAdapter implements PlayerAdapter, AsyncDisposablePlayer {
             'target-colorspace-hint': 'yes',
             'target-prim': 'bt.2020',
             'target-trc': _hlgContentForMedia ? 'hlg' : 'pq',
-            'hdr-compute-peak': 'auto',
+            // 698：SDR→HDR 直出显式下发 target-peak（libplacebo 反向
+            // tone-map 把 SDR 抬到该峰值）；HDR 内容走 hdr-compute-peak。
+            if (targetPeak != null) 'target-peak': targetPeak else 'hdr-compute-peak': 'auto',
             'tone-mapping': toneMapping,
             if (_dvContentForMedia) 'tone-mapping-mode': 'hybrid',
             if (defaultTargetPlatform == TargetPlatform.windows)
@@ -620,24 +639,31 @@ class MpvPlayerAdapter implements PlayerAdapter, AsyncDisposablePlayer {
     if (player == null || !player.usesNativeSurface) return;
     final effective = _resolveMpvVideoOutput();
     if (effective != MpvOutputPolicy.surface) return;
+    final displayHdr = await _queryDisplayHdr();
     final decision = MpvOutputPolicy.resolve(
       videoOutput: effective,
       contentHdr: _hdrContentForMedia,
-      displayHdr: await _queryDisplayHdr(),
+      displayHdr: displayHdr,
       forceNativeSurface: _forceNativeSurface,
     );
-    if (!decision.nativeSurface || decision.hdrOutput == _hdrOutputActive) {
-      return;
-    }
-    await _applyHdrOutputProperties(decision.hdrOutput);
-    _hdrOutputActive = decision.hdrOutput && player.usesNativeSurface;
+    if (!decision.nativeSurface) return;
+    // 698：SDR→HDR 直出——SDR 内容 + 开关开 + 显示 HDR → 也走 HDR 输出。
+    final sdrToHdrActive = _sdrToHdr && displayHdr && !_hdrContentForMedia;
+    final effectiveHdr = decision.hdrOutput || sdrToHdrActive;
+    if (effectiveHdr == _hdrOutputActive) return;
+    await _applyHdrOutputProperties(
+      effectiveHdr,
+      targetPeak: sdrToHdrActive ? '$_sdrToHdrTargetNits' : null,
+    );
+    _hdrOutputActive = effectiveHdr && player.usesNativeSurface;
     _targetTrc =
         _hdrOutputActive ? (_hlgContentForMedia ? 'hlg' : 'pq') : 'auto';
     LogService().log(
       'mpv',
-      'HDR 输出更新: ${decision.hdrOutput ? "HDR 直出" : "SDR tone map"} '
+      'HDR 输出更新: ${effectiveHdr ? "HDR 直出" : "SDR tone map"} '
           '(content=${_hdrContentForMedia ? "HDR" : "SDR"}, '
-          'display=${decision.hdrOutput || !_hdrContentForMedia ? "-" : "SDR"})',
+          'sdrToHdr=${sdrToHdrActive ? "on" : "off"}, '
+          'display=${displayHdr ? "HDR" : "SDR"})',
     );
   }
 
@@ -655,6 +681,11 @@ class MpvPlayerAdapter implements PlayerAdapter, AsyncDisposablePlayer {
   /// `hwdec-software-fallback=yes` 兜底。
   String _sessionHwdec(String requested) {
     if (requested == 'no') return 'no';
+    // 694：DV 内容 + 直写档（HW+/mediacodec）→ 强制 copy-back（RPU 重塑
+    // 需帧在内存；直写锁 Surface 跑不了 libplacebo，NeoPlayer 同款回退）。
+    if (_dvContentForMedia && requested == 'mediacodec') {
+      return 'mediacodec-copy';
+    }
     if (defaultTargetPlatform != TargetPlatform.android) return requested;
     if (!HimiMpvAndroidSession.vulkanRenderingPreferred) return requested;
     return 'mediacodec,mediacodec-copy,no';
@@ -665,11 +696,24 @@ class MpvPlayerAdapter implements PlayerAdapter, AsyncDisposablePlayer {
   /// 真机（v1.2.77）证实 header 两条传递路径均不可靠，而 app 内同域名
   /// 其他请求全部正常——鉴权必须与 header 传递解耦。URL 已带 api_key
   /// 或无 token 时原样返回。
+  ///
+  /// 【700·U-闪退】**仅对 Emby 流端点**追加：fnOS 云盘预签名直链（AWS V4
+  /// 签名覆盖全部 query）追加未签名参数直接破坏签名 → CDN 403 XML 被 mpv
+  /// 当 playlist 解析（`Reading plaintext playlist`）→ 观众「开始播放即
+  /// 闪退」根因；外部 STRM CDN 同理不改 URL。观众链路 `mediaAuthHeaders`
+  /// 对 CDN 直链误回 X-Emby-Token 是触发面——门控后即使误带也不再改 URL。
   String _authorizeUrl(String url) {
     if (url.isEmpty) return url;
     if (url.contains('api_key=')) return url;
     final token = _headers['X-Emby-Token'];
     if (token == null || token.isEmpty) return url;
+    final u = url.toLowerCase();
+    final isEmbyEndpoint = u.contains('/videos/') ||
+        u.contains('/audio/') ||
+        u.contains('/items/') ||
+        u.contains('/livetv/') ||
+        u.contains('/sync/');
+    if (!isEmbyEndpoint) return url;
     final sep = url.contains('?') ? '&' : '?';
     return '${url}${sep}api_key=${Uri.encodeQueryComponent(token)}';
   }
@@ -697,6 +741,10 @@ class MpvPlayerAdapter implements PlayerAdapter, AsyncDisposablePlayer {
       displayHdr: displayHdr,
       forceNativeSurface: _forceNativeSurface,
     );
+    // 698：SDR→HDR 直出——SDR 内容 + 开关开 + 显示 HDR → 也走 HDR 输出。
+    final sdrToHdrActive = _sdrToHdr && displayHdr && !_hdrContentForMedia;
+    final effectiveHdr = decision.hdrOutput || sdrToHdrActive;
+    final targetPeak = sdrToHdrActive ? '$_sdrToHdrTargetNits' : null;
     final nativeSurface = decision.nativeSurface;
     // 原生播放器 UI 门控：请求路径为 surface 时才可能启用；实际是否
     // 启用要等会话创建后按原生回报的 usesNativeSurface 确认。
@@ -728,8 +776,8 @@ class MpvPlayerAdapter implements PlayerAdapter, AsyncDisposablePlayer {
         height: initH,
         nativeSurface: nativeSurface,
         nativeUi: nativeUiRequested,
-        hdr: decision.hdrOutput,
-        hlg: decision.hdrOutput && _hlgContentForMedia,
+        hdr: effectiveHdr,
+        hlg: effectiveHdr && _hlgContentForMedia,
         // 697：DV 内容传给原生层，决定 tone-mapping 策略
         //（bt.2390 + hybrid，而非 clip）。
         dv: _dvContentForMedia,
@@ -763,10 +811,12 @@ class MpvPlayerAdapter implements PlayerAdapter, AsyncDisposablePlayer {
               'actual=${player.usesNativeSurface ? MpvOutputPolicy.surface : MpvOutputPolicy.texture} '
               'hdrRequested=${decision.hdrOutput} '
               'hdrReported=${player.hdrOutputActive} displayHdr=$displayHdr '
-              'nativeUi=$_nativeUiEnabled');
+              'nativeUi=$_nativeUiEnabled',
+          sync: true);
       if (nativeSurface && !player.usesNativeSurface) {
         LogService().log('mpv',
-            '输出路径不一致: 请求 Surface，原生实际 Texture(textureId=${player.textureId})');
+            '输出路径不一致: 请求 Surface，原生实际 Texture(textureId=${player.textureId})',
+            sync: true);
       }
       // 原生 UI 启用：立即打开宿主窗口（幂等），Flutter 视频/控件层
       // 随 nativeUiActive 翻转隐藏（计划书 §7.3）。
@@ -774,17 +824,22 @@ class MpvPlayerAdapter implements PlayerAdapter, AsyncDisposablePlayer {
         unawaited(_openNativeUiIfNeeded());
       }
       _ensureEventSubscription();
-      _appliedHdrOutput = decision.hdrOutput;
-    } else if (_appliedHdrOutput != decision.hdrOutput) {
-      await _applyHdrOutputProperties(decision.hdrOutput);
-      _appliedHdrOutput = decision.hdrOutput;
+      _appliedHdrOutput = effectiveHdr;
+      // 698：SDR→HDR 需显式 target-peak（新会话 create 只带 hdr 标志，
+      // 不设 target-peak）——补写一次属性，确保存活。
+      if (sdrToHdrActive) {
+        await _applyHdrOutputProperties(true, targetPeak: targetPeak);
+      }
+    } else if (_appliedHdrOutput != effectiveHdr) {
+      await _applyHdrOutputProperties(effectiveHdr, targetPeak: targetPeak);
+      _appliedHdrOutput = effectiveHdr;
     }
     final reportedHdr = player.hdrOutputActive;
     _hdrOutputActive =
-        player.usesNativeSurface && (reportedHdr ?? decision.hdrOutput);
-    if (reportedHdr != null && reportedHdr != decision.hdrOutput) {
+        player.usesNativeSurface && (reportedHdr ?? effectiveHdr);
+    if (reportedHdr != null && reportedHdr != effectiveHdr) {
       LogService()
-          .log('mpv', 'HDR 状态不一致: 请求 ${decision.hdrOutput}，原生回报 $reportedHdr');
+          .log('mpv', 'HDR 状态不一致: 请求 $effectiveHdr，原生回报 $reportedHdr');
     }
     _targetTrc =
         _hdrOutputActive ? (_hlgContentForMedia ? 'hlg' : 'pq') : 'auto';
@@ -810,6 +865,16 @@ class MpvPlayerAdapter implements PlayerAdapter, AsyncDisposablePlayer {
     );
     try {
       await player.setProperty('hwdec', effectiveHwdec);
+      // 699：默认 User-Agent（媒体中转网关 UA 白名单拦截 ffmpeg 默认
+      // Lavf/...，见 kEmbyUserAgent）。user-agent 是流选项，load 前设即可。
+      await player.setProperty('user-agent', kEmbyUserAgent);
+      // 700：TLS CA bundle（mpv 0.42 起 tls-verify 默认 true，内核不带
+      // CA 包 → 合法证书也验证失败 → https 流全打不开，见 TlsCaService）。
+      // load 前设即可；解包失败跳过（退回 mpv 默认）。
+      final caPath = await TlsCaService.ensure();
+      if (caPath != null) {
+        await player.setProperty('tls-ca-file', caPath);
+      }
       if (effectiveHwdec != 'no') {
         // 硬解模式下允许 mpv 在硬件不支持时回退软解（auto 语义）；
         // 纯硬解（auto-safe）档同样保留回退，否则不支持的编码会直接黑屏。
@@ -821,7 +886,8 @@ class MpvPlayerAdapter implements PlayerAdapter, AsyncDisposablePlayer {
     LogService().log(
         'mpv',
         'prepare: hwdec=$effectiveHwdec (requested=$_hwdec) '
-            'url=${(_uri ?? '').length}字符');
+            'url=${(_uri ?? '').length}字符',
+        sync: true);
 
     // 起播恒以暂停态打开：由上层 state setter 决定何时出声，
     // 避免页面未挂载/未就绪时先出声音（与 mdk 的 prepare 语义一致）。
@@ -926,6 +992,8 @@ class MpvPlayerAdapter implements PlayerAdapter, AsyncDisposablePlayer {
               'hwdec=${_hwdecActual ?? "-"} '
               'surface=${_surfaceAttached ? "att" : "no"} '
               'pos=${_positionMs}ms',
+          // 黑屏定性快照必须落盘：闪退/强杀时这是最后的呈现状态证据。
+          sync: true,
         );
       }
     }
@@ -1209,6 +1277,15 @@ class MpvPlayerAdapter implements PlayerAdapter, AsyncDisposablePlayer {
           video.first.height.toDouble(),
         );
       }
+      // 694 鸿蒙卡顿修复：`video-params` 是 NODE 属性，鸿蒙 MpvLib 读不到
+      //（返回空串）→ `_parseVideoParams` 永不触发 → 上面的 mediaInfo 恒空
+      // → 下面的 1.2s 短等**每次重载都吃满**（切解码模式卡顿比安卓/Windows
+      // 久的根因；安卓/Windows 参数一到即早退，实测 150ms）。
+      // `width`/`height` 标量属性鸿蒙可读（626 已验证，pollState 喂
+      // `_lastVideoW/H`）——用它兜底，拿到即早退。
+      if (_lastVideoW > 0 && _lastVideoH > 0) {
+        return Size(_lastVideoW.toDouble(), _lastVideoH.toDouble());
+      }
       return null;
     }
 
@@ -1235,6 +1312,15 @@ class MpvPlayerAdapter implements PlayerAdapter, AsyncDisposablePlayer {
         if (params != null) {
           final size = _sizeFromVideoParams(params);
           if (size != null) return size;
+        }
+      } catch (_) {}
+      // 694 鸿蒙：`video-params` NODE 读不到时改问标量属性（width/height，
+      // getPropertyString 可读），一次往返即可拿到，不必等满 1.2s。
+      try {
+        final w = int.tryParse(await player.getProperty('width') ?? '');
+        final h = int.tryParse(await player.getProperty('height') ?? '');
+        if (w != null && h != null && w > 0 && h > 0) {
+          return Size(w.toDouble(), h.toDouble());
         }
       } catch (_) {}
     }
@@ -1334,9 +1420,20 @@ class MpvPlayerAdapter implements PlayerAdapter, AsyncDisposablePlayer {
   /// 弹幕全量列表（PlayerScreen 解析后注入；原生 UI 的弹幕渲染数据源）。
   List<DanmakuComment> _nativeDanmakuComments = const [];
 
+  /// 696：弹幕数据代——换集/重拉弹幕时递增。Qt 增量推送据此判定
+  /// `danmakuReset`（全量重发 + QML 清缓存），防旧集弹幕串场。
+  int _danmakuGeneration = 0;
+  int get danmakuGeneration => _danmakuGeneration;
+
+  /// 696：屏蔽规则签名（变化 → Qt 增量推送走 reset 全量重建）。
+  String get danmakuFilterSig => '${_nativeUiExtras.danmakuBlockTop}'
+      '|${_nativeUiExtras.danmakuBlockBottom}'
+      '|${_nativeUiExtras.danmakuBlockWords.join('\u0001')}';
+
   /// 注入弹幕全量（原生 UI 打开期间由 [_buildDanmakuWindow] 切窗推送）。
   set nativeDanmakuComments(List<DanmakuComment> comments) {
     _nativeDanmakuComments = comments;
+    _danmakuGeneration++; // 696：新弹幕源 → Qt 增量推送走 reset 全量重建
     _pushNativeUiState();
   }
 
@@ -1360,17 +1457,28 @@ class MpvPlayerAdapter implements PlayerAdapter, AsyncDisposablePlayer {
   int _dmSampled = 0;
   int _dmOnscreen = 0;
 
-  List<NativeDanmakuItem> _buildDanmakuWindow([int? positionMs]) {
-    if (_nativeDanmakuComments.isEmpty) return const [];
-    var comments = _nativeDanmakuComments;
-    // 屏蔽链（588）：与 Flutter `DanmakuTimeline._filter` 逐条同序 ——
-    // 顶/底屏蔽 → 屏蔽词（子串）→ 数量采样 → 时间升序。
-    //
-    // 旧实现只做数量采样 + 时间窗，屏蔽完全没生效：原生 UI 下 Flutter 弹幕层
-    // 随视频区退场，屏蔽词/顶底开关在安卓与鸿蒙原生弹幕上全部失效（真机回归）。
+  // 700（补充 A#3）：屏蔽过滤结果缓存——只在弹幕源/屏蔽规则变化时重算
+  //（O(n×words)），500ms 窗口只做时间窗过滤（O(n)），消除逐帧重复 build。
+  List<DanmakuComment>? _dmFilteredCache;
+  String _dmFilteredSig = '';
+  int _dmFilteredGen = -1;
+
+  /// 计算（并缓存）屏蔽过滤后的弹幕 + 总/未屏蔽统计（写 [_dmTotal]/[_dmBlocked]）。
+  /// 返回过滤后列表；缓存命中时零重算（统计已在上一次算好）。
+  List<DanmakuComment> _filteredComments() {
+    final gen = _danmakuGeneration;
+    final sig = danmakuFilterSig;
+    if (_dmFilteredCache != null &&
+        _dmFilteredGen == gen &&
+        _dmFilteredSig == sig) {
+      return _dmFilteredCache!;
+    }
     final blockTop = _nativeUiExtras.danmakuBlockTop;
     final blockBottom = _nativeUiExtras.danmakuBlockBottom;
     final blockWords = _nativeUiExtras.danmakuBlockWords;
+    // 屏蔽链（588）：与 Flutter `DanmakuTimeline._filter` 逐条同序 ——
+    // 顶/底屏蔽 → 屏蔽词（子串）。只在弹幕源/屏蔽规则变化时重算。
+    var comments = _nativeDanmakuComments;
     if (blockTop || blockBottom || blockWords.isNotEmpty) {
       comments = comments.where((c) {
         if (blockTop && c.mode == DanmakuMode.top) return false;
@@ -1381,12 +1489,7 @@ class MpvPlayerAdapter implements PlayerAdapter, AsyncDisposablePlayer {
         return true;
       }).toList(growable: false);
     }
-    // 698：设置页已删除「限制同屏数量」→ 不再做等间隔采样。
-    final posSec = (positionMs ?? _positionMs) / 1000.0;
-    final speed = _nativeUiExtras.danmakuSpeed.clamp(0.25, 4.0);
-    final travelSec = 8.0 / speed;
-    final keepSec = (travelSec > 4.0 ? travelSec : 4.0) + 2.0;
-    // P4 统计：总条数 / 屏蔽数（按同一套规则再数一遍，只在每次构窗时算）。
+    // P4 统计：总条数 / 屏蔽数（按同一套规则再数一遍，只在重算时算）。
     _dmTotal = _nativeDanmakuComments.length;
     var unblocked = 0;
     for (final c in _nativeDanmakuComments) {
@@ -1406,6 +1509,22 @@ class MpvPlayerAdapter implements PlayerAdapter, AsyncDisposablePlayer {
       if (!hitWord) unblocked++;
     }
     _dmBlocked = _dmTotal - unblocked;
+    _dmFilteredCache = comments;
+    _dmFilteredGen = gen;
+    _dmFilteredSig = sig;
+    return comments;
+  }
+
+  List<NativeDanmakuItem> _buildDanmakuWindow([int? positionMs]) {
+    if (_nativeDanmakuComments.isEmpty) return const [];
+    // 700（补充 A#3）：屏蔽过滤 + 总/未屏蔽统计走缓存（只在弹幕源/屏蔽规则
+    // 变化时重算），本函数每 500ms 只做时间窗过滤（O(n)）。
+    final comments = _filteredComments();
+    // 698：设置页已删除「限制同屏数量」→ 不再做等间隔采样。
+    final posSec = (positionMs ?? _positionMs) / 1000.0;
+    final speed = _nativeUiExtras.danmakuSpeed.clamp(0.25, 4.0);
+    final travelSec = 8.0 / speed;
+    final keepSec = (travelSec > 4.0 ? travelSec : 4.0) + 2.0;
     _dmSampled = 0;
     _dmOnscreen = 0;
 
@@ -2041,8 +2160,8 @@ class MpvPlayerAdapter implements PlayerAdapter, AsyncDisposablePlayer {
       case 7: // MPV_EVENT_END_FILE
         // mpv 在播完后发 END_FILE；以 eof-reached 区分「自然播完」与
         // 「被 stop/换源打断」，只有前者才置 end（否则会误触发自动下一集）。
-        // 时长未知时 _eofReached 已被 _handleEofReached 拦截（v1.2.91）。
-        if (_eofReached && _durationMs > 0) {
+        // 699：时长未知不再拦截——分流/恢复由播放页 EofRecoveryPolicy 负责。
+        if (_eofReached) {
           _setStatus(_mediaStatus | AdapterMediaStatus.end);
         }
         break;
@@ -2060,6 +2179,21 @@ class MpvPlayerAdapter implements PlayerAdapter, AsyncDisposablePlayer {
 
   @override
   String? getProperty(String name) => _propertyCache[name];
+
+  /// live 回读（走 himi_mpv getProperty，非缓存）——Anime4K 回读校验用。
+  Future<String?> readProperty(String name) async {
+    if (_disposed) return null;
+    final p = _player;
+    if (p == null) return null;
+    try {
+      return await p.getProperty(name);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 最近 mpv warn/error（Anime4K 编译失败抓取用）。
+  List<String> recentMpvErrors() => List<String>.from(_mpvErrors);
 
   @override
   void setHttpHeaders(Map<String, String> headers) {
@@ -2233,6 +2367,13 @@ class MpvPlayerAdapter implements PlayerAdapter, AsyncDisposablePlayer {
     // → `prepare()` 不调用 → `_nativeUiEnabled` 从未计算过。此时按设置
     // 预判（`prefersNativeRoomUi` 是纯计算、不建会话）补算一次。
     if (!_nativeUiEnabled) {
+      // 694 诊断：不打开原生 UI 的现场（黑屏排查「TV 原生 UI 为何没接管」）。
+      LogService().log(
+          'mpv',
+          '[native-ui] 补算分支: platform=${MpvSessionPlatform.nativeUiPlatformName} '
+          'settingEnabled=$_nativeUiSettingEnabled '
+          'prefersNativeRoomUi=$prefersNativeRoomUi',
+          sync: true);
       // 【614 真机回归：安卓画面拉伸 / 视频贴左上角】613 在这里补算并
       // **写回** `_nativeUiEnabled`，导致安卓非房间播放也打开原生窗口，
       // 而安卓 surface 尺寸与窗口尺寸不同步（`window.setLayout` 用
@@ -2249,8 +2390,11 @@ class MpvPlayerAdapter implements PlayerAdapter, AsyncDisposablePlayer {
     final controller = NativePlayerController(
       onOpen: (_, __) => MpvSessionPlatform.openNativeUi(),
       onClose: MpvSessionPlatform.closeNativeUi,
-      onPush: (state) =>
-          MpvSessionPlatform.pushNativeState(jsonEncode(state.toJson())),
+      onPush: (state) => MpvSessionPlatform.pushNativeState(jsonEncode({
+            ...state.toJson(),
+            // 700：图片鉴权 token（原生面板图片请求头注入用）。
+            'imageToken': MpvSessionPlatform.imageAuthToken,
+          })),
       onCommand: _handleNativeUiCommand,
       log: (message) => LogService().log('mpv', message),
     );
@@ -2274,14 +2418,22 @@ class MpvPlayerAdapter implements PlayerAdapter, AsyncDisposablePlayer {
         initial: _buildNativePlayerState(),
         commandStream: MpvSessionPlatform.nativeUiCommandStream(),
       );
+      LogService().log('mpv', '[native-ui] 宿主已打开 platform=$platform',
+          sync: true);
       // 事件可能丢（宿主销毁不发回调 / 事件早于监听）：主动按
       // getCurrentSurface 轮询重同步，确保 mpv 绑在原生宿主的 surface 上。
       await _player?.refreshSurface();
     } catch (e) {
-      LogService().log('mpv', '原生 UI 打开失败: $e');
+      LogService().log('mpv', '原生 UI 打开失败: $e', sync: true);
       _nativeUiController = null;
       nativeUiActive.value = false;
       _player?.setNativeUiActive(false);
+      // 694：回退后主动重同步 surface——成功路径有 refreshSurface()，失败
+      // 路径此前漏掉，Flutter 平台视图重挂后的绑定全靠事件碰运气（TV 真机
+      // 黑屏的次生因素）。失败也不要让回退链再抛。
+      try {
+        await _player?.refreshSurface();
+      } catch (_) {}
     }
   }
 
@@ -2547,6 +2699,7 @@ class MpvPlayerAdapter implements PlayerAdapter, AsyncDisposablePlayer {
       videoHeight: _lastVideoH,
       logoUrl: _nativeUiExtras.logoUrl,
       networkSpeedText: _nativeUiExtras.networkSpeedText,
+      mediaInfoJson: _nativeUiExtras.mediaInfoJson,
       clockFormat: _nativeUiExtras.clockFormat,
       glassUi: _nativeUiExtras.glassUi,
       engineLabel: _nativeUiExtras.engineLabel,
@@ -2577,6 +2730,13 @@ class MpvPlayerAdapter implements PlayerAdapter, AsyncDisposablePlayer {
       danmakuSearching: _nativeUiExtras.danmakuSearching,
       danmakuSearchError: _nativeUiExtras.danmakuSearchError,
       danmakuSearchKeyword: _nativeUiExtras.danmakuSearchKeyword,
+      anime4kStatus: _nativeUiExtras.anime4kStatus,
+      anime4kEnabled: _nativeUiExtras.anime4kEnabled,
+      // 699：状态行必须经本 builder 拷贝进 state 顶层（586 坑：值随
+      // extras 下发但序列化读顶层——漏拷贝则面板恒显默认值「— 非 P7」）。
+      sdrToHdrStatus: _nativeUiExtras.sdrToHdrStatus,
+      dynamicBrightnessStatus: _nativeUiExtras.dynamicBrightnessStatus,
+      dvFelStatus: _nativeUiExtras.dvFelStatus,
       // 弹幕时间窗：原生 UI 下 Flutter 弹幕层随视频区一并退场，弹幕改由
       // 原生层渲染（真机回归「弹幕开关点了没反应」）。窗口随每次状态推送
       // 刷新，原生端按 timeMs 与当前播放位置自调度（seek 自愈）。
@@ -2697,6 +2857,9 @@ class MpvPlayerAdapter implements PlayerAdapter, AsyncDisposablePlayer {
         } else {
           unawaited(_closeNativeUi());
         }
+      case LogLine(:final message):
+        // 694：原生 UI 取证日志（焦点/按键/种子）进 himi_logs。
+        LogService().log('mpv/ui', message);
       default:
         // Phase 2 通用出口：其余命令（选集/版本/音轨/字幕/…）转发给
         // PlayerScreen 路由到现成 handler（见 docs/native_player_command_routing.md）。
@@ -2731,6 +2894,8 @@ class MpvPlayerAdapter implements PlayerAdapter, AsyncDisposablePlayer {
   }
 
   Future<void> _disposeImpl() async {
+    // 700 面包屑：teardown 是闪退嫌疑链最后一环，sync 落盘（崩溃后可定案）。
+    LogService().log('mpv', 'dispose begin', sync: true);
     // 先置销毁位：此后所有 setter / 属性回调直接忽略。
     _disposed = true;
     _pollTimer?.cancel();

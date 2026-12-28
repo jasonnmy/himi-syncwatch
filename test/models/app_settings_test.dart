@@ -47,8 +47,8 @@ void main() {
   group('AppSettings', () {
     test('默认值', () {
       const settings = AppSettings();
-      // 640：默认解码模式改为「硬解」（原 'auto'）。
-      expect(settings.decodeMode, equals('hw'));
+      // 694：默认解码模式改为「硬解+」（Direct Surface）。
+      expect(settings.decodeMode, equals('hwplus'));
       expect(settings.decodeModeUserSet, isFalse);
       expect(settings.showSyncDebug, isFalse);
       expect(settings.showNetworkSpeed, isTrue, reason: '网速显示默认开');
@@ -406,8 +406,8 @@ void main() {
     test('fromJson 默认值', () {
       final json = <String, dynamic>{};
       final settings = AppSettings.fromJson(json);
-      // 640：默认解码模式改为「硬解」（原 'auto'）。
-      expect(settings.decodeMode, equals('hw'));
+      // 694：默认解码模式改为「硬解+」（Direct Surface）。
+      expect(settings.decodeMode, equals('hwplus'));
       expect(settings.decodeModeUserSet, isFalse);
       expect(settings.showSyncDebug, isFalse);
       expect(settings.stereoDownmix, isFalse);
@@ -420,12 +420,13 @@ void main() {
       expect(AppSettings.fromJson(const {}).decodeModeUserSet, isFalse);
       expect(
         AppSettings.fromJson(const {'decodeMode': 'hw'}).decodeModeUserSet,
-        isFalse,
+        isTrue,
+        reason: 'hw 偏离新默认 hwplus，视为用户手动设置',
       );
       expect(
         AppSettings.fromJson(const {'decodeMode': 'auto'}).decodeModeUserSet,
         isFalse,
-        reason: 'auto 是历史默认值，不代表用户手动设置',
+        reason: 'auto 迁移到默认 hwplus，不算用户手动设置',
       );
       expect(
         AppSettings.fromJson(const {'decodeMode': 'sw'}).decodeModeUserSet,
@@ -490,10 +491,10 @@ void main() {
       expect(settings.decodeMode, equals('sw'));
     });
 
-    test('fromJson 兼容旧版 hw+ 迁移到 hw（640 默认即硬解）', () {
+    test('fromJson 兼容旧版 hw+ 迁移到 hwplus', () {
       final json = {'decodeMode': 'hw+'};
       final settings = AppSettings.fromJson(json);
-      expect(settings.decodeMode, equals('hw'));
+      expect(settings.decodeMode, equals('hwplus'));
     });
 
     test('toJson/fromJson 往返保持一致', () {
@@ -656,9 +657,9 @@ void main() {
   });
 
   group('videoOutput（视频输出通道）', () {
-    test('默认 texture', () {
-      expect(const AppSettings().videoOutput, 'texture');
-      expect(AppSettings.fromJson(const {}).videoOutput, 'texture');
+    test('默认 surfaceView（694 用户拍板）', () {
+      expect(const AppSettings().videoOutput, 'surfaceView');
+      expect(AppSettings.fromJson(const {}).videoOutput, 'surfaceView');
     });
 
     test('copyWith 透传 videoOutput', () {
@@ -675,7 +676,7 @@ void main() {
             .videoOutput,
         'surfaceView',
       );
-      expect(settings.copyWith(decodeMode: 'hw').videoOutput, 'texture');
+      expect(settings.copyWith(decodeMode: 'hw').videoOutput, 'surfaceView');
     });
 
     test('toJson/fromJson 往返保持 videoOutput', () {
@@ -686,14 +687,14 @@ void main() {
       );
     });
 
-    test('fromJson 非法值回退 texture（不落三档之外的值）', () {
+    test('fromJson 非法值回退 surfaceView（不落三档之外的值）', () {
       expect(
         AppSettings.fromJson({'videoOutput': 'hdmi'}).videoOutput,
-        'texture',
+        'surfaceView',
       );
       expect(
         AppSettings.fromJson({'videoOutput': 42}).videoOutput,
-        'texture',
+        'surfaceView',
       );
     });
 
@@ -987,9 +988,10 @@ void main() {
       expect(tunnel.usesSurfaceView, isFalse);
       expect(tunnel.textureTunnel, isTrue);
 
-      const texture = AppSettings();
-      expect(texture.usesSurfaceView, isFalse);
-      expect(texture.textureTunnel, isFalse);
+      // 694：默认 surfaceView。
+      const defaults = AppSettings();
+      expect(defaults.usesSurfaceView, isTrue);
+      expect(defaults.textureTunnel, isFalse);
     });
 
     test('非 Android 平台存了 surfaceView 也不进 platform view 分支', () {
@@ -1204,7 +1206,7 @@ void main() {
       });
       // 字段已移除：仅验证 fromJson 不抛错且其余字段正常
       // 640：默认解码模式改为 'hw'。
-      expect(s.decodeMode, 'hw');
+      expect(s.decodeMode, 'hwplus');
       expect(s.toJson().containsKey('defaultEngine'), isFalse);
       expect(s.toJson().containsKey('hdrAutoRoute'), isFalse);
     });
@@ -1358,6 +1360,26 @@ void main() {
     });
   });
 
+  group('多平台评分 key（698 OMDb，可选覆盖内置 key）', () {
+    test('旧数据缺字段回退空串（空 = 用内置 key）', () {
+      expect(AppSettings.fromJson(const {}).omdbApiKey, '');
+      expect(const AppSettings().omdbApiKey, '');
+    });
+
+    test('toJson/fromJson 往返保留', () {
+      const settings = AppSettings(omdbApiKey: 'omdb-k');
+      final round = AppSettings.fromJson(settings.toJson());
+      expect(round.omdbApiKey, 'omdb-k');
+    });
+
+    test('copyWith 更新与 null 保持', () {
+      const base = AppSettings(omdbApiKey: 'a');
+      expect(base.copyWith(omdbApiKey: 'x').omdbApiKey, 'x');
+      // null = 不改（与 settings_provider.update 语义一致）。
+      expect(base.copyWith().omdbApiKey, 'a');
+    });
+  });
+
   group('skipIntroOutroEnabled（跳过片头片尾开关）', () {
     test('默认关闭', () {
       expect(const AppSettings().skipIntroOutroEnabled, isFalse);
@@ -1508,6 +1530,49 @@ void main() {
         AppSettings.fromJson(const {'playerKernel': 'bogus'}).playerKernel,
         '',
       );
+    });
+  });
+
+  group('appearanceMode（795 明暗三档：暗色/亮色/跟随系统）', () {
+    test('存档读回：light/dark/system 不丢，未知值/缺省容错 dark', () {
+      for (final mode in ['light', 'dark', 'system']) {
+        final settings = AppSettings.fromJson({'appearanceMode': mode});
+        expect(settings.appearanceMode, mode, reason: '$mode 读回不丢');
+      }
+      expect(AppSettings.fromJson({'appearanceMode': 'x'}).appearanceMode,
+          'dark');
+      expect(AppSettings.fromJson(const {}).appearanceMode, 'dark');
+      expect(const AppSettings().appearanceMode, 'dark',
+          reason: '795 默认暗色系（保持既有暗色观感）');
+    });
+  });
+
+  group('navBarStyle（698 N15-E 导航栏样式）', () {
+    test('存档读回：squircle/fluidGlass/glassCapsule 不丢（N36 回归）', () {
+      for (final style in ['squircle', 'fluidGlass', 'glassCapsule']) {
+        final settings = AppSettings.fromJson({'navBarStyle': style});
+        expect(settings.navBarStyle, style, reason: '$style 读回不丢');
+      }
+      // 未知值/缺省容错回默认款。
+      expect(AppSettings.fromJson({'navBarStyle': 'unknown'}).navBarStyle,
+          'glassCapsule');
+      expect(AppSettings.fromJson(const {}).navBarStyle, 'glassCapsule');
+    });
+    test('默认玻璃水滴款；JSON 往返与未知值容错', () {
+      const d = AppSettings();
+      expect(d.navBarStyle, 'glassCapsule');
+      final round =
+          AppSettings.fromJson(const {'navBarStyle': 'fluidGlass'});
+      expect(round.navBarStyle, 'fluidGlass');
+      expect(AppSettings.fromJson(const {'navBarStyle': 'x'}).navBarStyle,
+          'glassCapsule', reason: '未知值回默认款');
+    });
+
+    test('copyWith 更新与 null 保持', () {
+      const base = AppSettings(navBarStyle: 'fluidGlass');
+      expect(base.copyWith().navBarStyle, 'fluidGlass');
+      expect(base.copyWith(navBarStyle: 'glassCapsule').navBarStyle,
+          'glassCapsule');
     });
   });
 }

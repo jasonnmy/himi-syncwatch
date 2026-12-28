@@ -181,9 +181,14 @@ void main() {
 
     test('状态只在字段真的变化时发信号（20Hz 推送下关键）', () {
       expect(stateCpp, contains('bool assign(T& target, const T& value)'));
-      // P1：dirty 块内先同步弹幕时钟再 emit（语义仍是「只在变化时发」）。
-      expect(stateCpp, contains('if (dirty) {'));
-      expect(stateCpp, contains('emit changed();'));
+      // P1：dirty 时先同步弹幕时钟再 emit（语义仍是「只在变化时发」）。
+      // 696：定向 emit——位置字段走 positionTick（~20Hz 不拖重型绑定）、
+      // mediaInfoJson 走 mediaInfoChanged（JSON.parse 绑定只随内容真变），
+      // 其余走 changed。
+      expect(stateCpp, contains('if (dirty || posDirty) danmakuClockSync();'));
+      expect(stateCpp, contains('if (posDirty) emit positionTick();'));
+      expect(stateCpp, contains('if (mediaDirty) emit mediaInfoChanged();'));
+      expect(stateCpp, contains('if (dirty) emit changed();'));
     });
   });
 
@@ -194,21 +199,15 @@ void main() {
       //   解码图标是 memory（原 highQuality 是「HD」错字形）；
       //   新增 tune（显示调节）；倍速/全屏**不在顶栏**（桌面倍速在底栏、
       //   全屏只在底栏，用户明确）。
-      // 687：**返回按钮恢复**（仅单人模式）——679 曾按用户要求移除，
-      // 但真机反馈单人播放也需要它退出播放。房间模式仍不显示（退出统一
-      // 走右侧 Flutter 面板窗的关闭确认）。
+      // 698 N81：左上角「返回」按钮已移除（用户不需要，退出走详情页返回/原生 X）。
       for (final icon in [
         'Icons.memory',
         'Icons.tune',
-        'Icons.arrowBack',
       ]) {
         expect(topBar, contains(icon), reason: '顶栏缺 $icon');
       }
-      // 返回按钮必须受房间态门控
-      final backIdx = topBar.indexOf('Icons.arrowBack');
-      expect(topBar.substring(backIdx - 200, backIdx),
-          contains('visible: !playerState.isRoom'),
-          reason: '返回按钮仅单人显示');
+      expect(topBar, isNot(contains('Icons.arrowBack')),
+          reason: 'N81 已移除返回按钮');
       expect(topBar, contains('playerState.title'));
       expect(topBar, contains('playerState.networkSpeedText'));
       // 667：内核胶囊已删（Qt 恒 MPV，用户要求去引擎控件）
@@ -645,16 +644,14 @@ void main() {
       expect(bottomBar, contains('PlayerSlider'));
       expect(bottomBar, contains('skipPrevious'));
       expect(bottomBar, contains('skipNext'));
+      // 803：亮度控件**还原**（698 曾移除；机制改为 mpv 视频亮度）
       expect(bottomBar, contains('Icons.brightness'));
+      expect(bottomBar, contains('brightnessChanged'));
     });
 
     test('音量滑杆 96 宽 + 数值 28（Flutter 规格）', () {
       expect(themeQml, contains('fpSliderWidth: 96'));
       expect(themeQml, contains('fpVolumeValueWidth: 28'));
-    });
-
-    test('亮度滑杆用黄色 #FFD54F（Flutter 规格）', () {
-      expect(themeQml, contains('fpBrightnessIcon: "#FFD54F"'));
     });
 
     test('进度条 track 4 / thumb 6（Flutter 规格）', () {
@@ -677,9 +674,11 @@ void main() {
       expect(mainQmlSrc, contains('EpisodeLogo'));
     });
 
-    test('PlayerState 有 brightness 与 logoUrl', () {
-      expect(stateH, contains('Q_PROPERTY(double brightness'));
+    test('PlayerState 有 logoUrl + brightness（803 还原）', () {
       expect(stateH, contains('Q_PROPERTY(QString logoUrl'));
+      // 803：亮度控件还原——PlayerState 重新携带 brightness（滑杆 0~1）。
+      expect(stateH, contains('Q_PROPERTY(double brightness'));
+      expect(stateH, contains('double brightness_ = 0.5;'));
       expect(stateCpp, contains('"brightness"'));
     });
 
@@ -706,6 +705,8 @@ void main() {
     });
 
     test('NativePlayerState 有 brightness 字段', () {
+      // 698：仅移除 **Qt 播放器** 的亮度控件；NativePlayerState 的
+      // brightness 字段仍保留（安卓/鸿蒙原生 UI 继续使用）。
       final ns = File(
         'lib/services/player/native/native_player_state.dart',
       ).readAsStringSync();
@@ -713,14 +714,26 @@ void main() {
       expect(ns, contains("'brightness': brightness"));
     });
 
-    test('Qt 亮度回调链路连通', () {
+    test('Qt 亮度链路还原：mpv 视频亮度（不写系统亮度）', () {
       final adapterSrc =
           File('lib/services/player/qt_player_adapter.dart').readAsStringSync();
       final screenSrc =
           File('lib/screens/player/player_screen.dart').readAsStringSync();
+      final mpvWindowH =
+          File('$dir/src/mpv_window.h').readAsStringSync();
+      final mpvWindowCpp =
+          File('$dir/src/mpv_window.cpp').readAsStringSync();
+      final overlay = read('$dir/src/qml/Overlay.qml');
+      // 命令链：QML → Dart 状态同步
       expect(adapterSrc, contains('onBrightnessChanged'));
       expect(adapterSrc, contains("'setBrightness'"));
-      expect(screenSrc, contains('adapter.onBrightnessChanged'));
+      expect(screenSrc, contains('_wireQtBrightness'));
+      // 机制：Qt 进程内直写 mpv 视频亮度（-100~+100，0.5 = 0）
+      expect(mpvWindowH, contains('Q_INVOKABLE void setBrightness'));
+      expect(mpvWindowCpp, contains('"brightness"'));
+      expect(overlay, contains('mpvWindow.setBrightness'));
+      // 803 拍板：不写系统亮度（旧 setApplicationScreenBrightness 链不还原）
+      expect(screenSrc, isNot(contains("template['brightness']")));
     });
   });
 
@@ -1312,14 +1325,13 @@ void main() {
       expect(adjustQml, contains('playerState.danmakuOpacity - 0.8'));
     });
 
-    test('引擎控件已删（Qt 恒 MPV）', () {
+    test('引擎控件已补上（Qt 显示 MPV 胶囊）', () {
       final code = topBar
           .split('\n')
           .where((l) => !l.trimLeft().startsWith('//'))
           .join('\n');
-      expect(code, isNot(contains('engineLabel')));
-      expect(code, isNot(contains('kernel')));
-      expect(mainQml, isNot(contains('openKernelPanel')));
+      expect(code, contains('engineLabel'));
+      expect(code, contains('kernelLabel'));
     });
 
     test('点击唤出不立马隐藏（按下瞬间快照判定）', () {
@@ -1355,7 +1367,15 @@ void main() {
     });
 
     test('快捷键两窗共用（焦点任一窗都有效）', () {
-      expect(shortcuts, contains('mpvWindow.togglePause'));
+      // 695：Space/Esc 上收到 C++ KeyRouter（两窗各装一份事件过滤器）；
+      // QML PlayerShortcuts 保留 ←/→/↑/↓/F/F11，两窗仍共用。
+      expect(
+          read('$dir/src/key_router.cpp'), contains('mpv_->togglePause()'),
+          reason: '695：Space 在 C++ KeyRouter（QML Shortcut 对 Space 无效）');
+      expect(mainCpp, contains('host->installEventFilter(keyRouter)'));
+      expect(mainCpp, contains('overlay->installEventFilter(keyRouter)'));
+      expect(shortcuts, isNot(contains('sequence: "Space"')),
+          reason: '695：Space 已迁 C++ KeyRouter');
       expect(mainQmlSrc, contains('PlayerShortcuts'));
       expect(overlayQml, contains('PlayerShortcuts'));
     });
@@ -1616,10 +1636,11 @@ void main() {
       expect(overlay4, isNot(contains('root.hideTimer')));
     });
 
-    test('B1 音量/亮度玻璃胶囊 + 数值无 %', () {
+    test('B1 音量 + 亮度玻璃胶囊 + 数值无 %（803 亮度还原）', () {
       expect(bottom4, contains('radius: 16'));
       expect(bottom4, contains('Math.round(playerState.volume * 100)'));
-      expect(bottom4, contains('Math.round(playerState.brightness * 100)'));
+      // 803：亮度胶囊随控件一并还原
+      expect(bottom4, contains('playerState.brightness'));
       expect(bottom4, isNot(contains('valueSuffix: "%"')));
       expect(adjust4, isNot(contains('valueSuffix: "%"')));
     });
@@ -1650,7 +1671,8 @@ void main() {
       expect(state5, contains('Q_INVOKABLE void patchValue'));
       expect(stateCpp5, contains('void PlayerState::patchValue'));
       expect(overlay5, contains('root.patchState("volume"'));
-      expect(overlay5, contains('root.patchState("brightness"'));
+      // 803：亮度还原，滑杆同样即时镜像（不跳位）
+      expect(overlay5, contains('patchState("brightness"'));
       expect(overlay5, contains('root.patchState("positionMs"'));
     });
 

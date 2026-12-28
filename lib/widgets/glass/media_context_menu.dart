@@ -31,10 +31,12 @@ Future<void> showResumeCardMenu(
     anchor: anchor,
     actions: [
       _favoriteAction(context, ref, item, serverId: serverId),
+      // 70X #8：危险操作单独一组（隔断线 + 红色系）。
       GlassMenuAction(
         icon: Icons.delete_outline,
         label: '移除历史',
         destructive: true,
+        dividerBefore: true,
         onTap: () => _removeFromResume(context, ref, item, serverId: serverId),
       ),
     ],
@@ -118,7 +120,7 @@ Future<void> _setWatched(
   String? serverId,
 }) async {
   final ok = await ref
-      .read(embyServiceForProvider(serverId))
+      .read(mediaServerForProvider(serverId))
       .setWatched(item.id, watched);
   if (ok) {
     ref.read(mediaStateOverrideProvider.notifier).setWatched(item.id, watched);
@@ -143,7 +145,7 @@ Future<void> _setFavorite(
   String? serverId,
 }) async {
   final ok = await ref
-      .read(embyServiceForProvider(serverId))
+      .read(mediaServerForProvider(serverId))
       .setFavorite(item.id, favorite);
   if (ok) {
     ref
@@ -188,7 +190,7 @@ Future<void> _removeFromResume(
     sourceSucceeded = result.sourceSucceeded;
   } else {
     sourceSucceeded = await ref
-        .read(embyServiceForProvider(serverId))
+        .read(mediaServerForProvider(serverId))
         .removeFromResume(item.id);
   }
   if (sourceSucceeded) {

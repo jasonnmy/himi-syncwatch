@@ -1,3 +1,5 @@
+import 'package:himi_syncwatch/models/emby_server_config.dart';
+import 'emby_user_agent.dart';
 import 'dart:convert';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:device_info_plus/device_info_plus.dart';
@@ -5,12 +7,15 @@ import 'package:dio/dio.dart';
 import 'package:dio/io.dart';
 import 'dart:io';
 
+import 'package:himi_syncwatch/services/himi_secure_storage.dart';
+
 class EmbyAuthService {
   final FlutterSecureStorage _secureStorage;
   String? _deviceId;
 
   EmbyAuthService({FlutterSecureStorage? secureStorage})
-      : _secureStorage = secureStorage ?? const FlutterSecureStorage();
+      // 713（G2）：token/密码留 secure storage，读写经门面单飞串行化。
+      : _secureStorage = secureStorage ?? HimiSecureStorage();
 
   String get deviceId => _deviceId ?? 'unknown';
 
@@ -65,9 +70,16 @@ class EmbyAuthService {
     String? activeRouteUrl,
     bool autoFailover = true,
     bool strmDirectPlay = false,
+    bool multiConnEnabled = false,
+    int multiConnBlockMb = 256,
+    String? userAgent,
+    String serverType = ServerTypes.emby,
+    String? password,
   }) async {
     final data = {
       'id': id,                // 新增：保存 id 字段，防止重启后全勾选
+      'serverType': serverType,
+      if (password != null && password.isNotEmpty) 'password': password,
       'serverId': serverId,
       'serverUrl': serverUrl,
       'serverName': serverName,
@@ -78,6 +90,9 @@ class EmbyAuthService {
       if (activeRouteUrl != null) 'activeRouteUrl': activeRouteUrl,
       'autoFailover': autoFailover,
       'strmDirectPlay': strmDirectPlay,
+      'multiConnEnabled': multiConnEnabled,
+      'multiConnBlockMb': multiConnBlockMb,
+      if (userAgent != null && userAgent.isNotEmpty) 'userAgent': userAgent,
     };
     await _secureStorage.write(key: 'session_$serverId', value: jsonEncode(data));
   }
@@ -89,10 +104,14 @@ class EmbyAuthService {
     String? activeRouteUrl,
     required bool autoFailover,
     bool? strmDirectPlay,
+    bool? multiConnEnabled,
+    int? multiConnBlockMb,
   }) async {
     final session = await loadSession(serverId);
     if (session == null) return;
     session['routes'] = routes;
+    if (multiConnEnabled != null) session['multiConnEnabled'] = multiConnEnabled;
+    if (multiConnBlockMb != null) session['multiConnBlockMb'] = multiConnBlockMb;
     if (activeRouteUrl != null) {
       session['activeRouteUrl'] = activeRouteUrl;
     } else {
@@ -155,10 +174,13 @@ class EmbyAuthService {
     required String accessToken,
     required String serverId,
     required String userId,
+    String? userAgent,
   }) async {
     final dio = Dio(BaseOptions(
       baseUrl: serverUrl,
       headers: {
+        // 699：中转网关 UA 白名单拦截根因（见 kEmbyUserAgent）。
+        'User-Agent': resolveEmbyUserAgent(userAgent),
         'X-Emby-Token': accessToken,
         'X-Emby-Authorization': _authHeader(serverId, userId, accessToken),
       },
@@ -188,8 +210,13 @@ class EmbyAuthService {
     return dio;
   }
 
-  Future<Dio> pingServer(String serverUrl) async {
-    final dio = Dio(BaseOptions(baseUrl: serverUrl, connectTimeout: const Duration(seconds: 5)));
+  Future<Dio> pingServer(String serverUrl, {String? userAgent}) async {
+    final dio = Dio(BaseOptions(
+      baseUrl: serverUrl,
+      connectTimeout: const Duration(seconds: 5),
+      // 699：中转网关 UA 白名单拦截根因（见 kEmbyUserAgent）。
+      headers: {'User-Agent': resolveEmbyUserAgent(userAgent)},
+    ));
     (dio.httpClientAdapter as IOHttpClientAdapter).createHttpClient = () {
       final client = HttpClient()
         ..badCertificateCallback =

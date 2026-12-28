@@ -4,6 +4,7 @@ import 'package:himi_syncwatch/models/server_route.dart';
 import 'package:himi_syncwatch/providers/emby_provider.dart';
 import 'package:himi_syncwatch/services/emby_auth_service.dart';
 import 'package:himi_syncwatch/services/emby_service.dart';
+import 'package:himi_syncwatch/services/fntv/fntv_media_server_service.dart';
 
 final serverRouteServiceProvider = Provider<ServerRouteService>((ref) {
   return ServerRouteService(
@@ -12,7 +13,25 @@ final serverRouteServiceProvider = Provider<ServerRouteService>((ref) {
     configNotifier: ref.read(embyConfigProvider.notifier),
     readServers: () => ref.read(embyServerListProvider),
     readActiveConfig: () => ref.read(embyConfigProvider),
-    ping: (url) => EmbyService().pingServer(url),
+    // 751 P6：探活按 serverType 分发——Emby 走 `/System/Info/Public`；
+    // 飞牛走 `user/info`（探活需鉴权，FnTvMediaServerService.pingServer
+    // 内部对异源 URL 自建带 token 探针）。
+    ping: (url, {userAgent, server}) async {
+      if (server != null && server.serverType == ServerTypes.fnos) {
+        final svc = FnTvMediaServerService(
+          baseUrl: server.effectiveUrl,
+          username: server.username,
+          token: server.accessToken ?? '',
+          userAgent: server.userAgent,
+        );
+        try {
+          return await svc.pingServer(url, userAgent: userAgent);
+        } finally {
+          svc.dispose();
+        }
+      }
+      return EmbyService().pingServer(url, userAgent: userAgent);
+    },
   );
 });
 
@@ -50,7 +69,11 @@ class ServerRouteService {
   final EmbyServerConfig? Function() readActiveConfig;
 
   /// 注入可测：并发 ping 某 URL，返回耗时 ms；失败抛异常。
-  final Future<Map<String, dynamic>> Function(String url) ping;
+  /// 699：带可选 UA（每服务器自定义 User-Agent，网关 UA 白名单拦截）。
+  /// 751 P6：带可选 [server]（拿类型/token——飞牛探活 `user/info` 需鉴权，
+  /// provider 侧按 [ServerTypes] 分发探活实现）。
+  final Future<Map<String, dynamic>> Function(String url,
+      {String? userAgent, EmbyServerConfig? server}) ping;
 
   /// 更新线路字段并落盘（列表 + 激活 + session 三写）。
   Future<void> persist(EmbyServerConfig config) async {
@@ -68,10 +91,12 @@ class ServerRouteService {
   }
 
   /// 单线测速：ping [url] 返回延迟 ms；失败返回 null。
-  Future<int?> measureUrl(String url) async {
+  /// [server] 传本服务器配置（按类型分发探活端点）。
+  Future<int?> measureUrl(String url,
+      {String? userAgent, EmbyServerConfig? server}) async {
     final sw = Stopwatch()..start();
     try {
-      await ping(url);
+      await ping(url, userAgent: userAgent, server: server);
       sw.stop();
       return sw.elapsedMilliseconds;
     } catch (_) {
@@ -85,7 +110,8 @@ class ServerRouteService {
     EmbyServerConfig config,
   ) async {
     final urls = [config.serverUrl, ...config.routes.map((r) => r.url)];
-    final latencies = await Future.wait(urls.map(measureUrl));
+    final latencies = await Future.wait(urls.map((u) => measureUrl(u,
+        userAgent: config.userAgent, server: config)));
     return (
       main: RouteProbeResult(url: config.serverUrl, latencyMs: latencies.first),
       routes: [
@@ -146,6 +172,25 @@ class ServerRouteService {
   Future<void> setStrmDirectPlay(EmbyServerConfig config, bool enabled) async {
     if (config.strmDirectPlay == enabled) return;
     await persist(config.copyWith(strmDirectPlay: enabled));
+  }
+
+  /// 824：切换该服务器的「多线程加速」（本地多段代理）。
+  ///
+  /// [blockMb] 仅在需要同时改块大小时传（128 / 256）。关闭时播放链路
+  /// 完全回到原直连路径，不产生额外连接。
+  Future<void> setMultiConnection(
+    EmbyServerConfig config, {
+    bool? enabled,
+    int? blockMb,
+  }) async {
+    if ((enabled == null || config.multiConnEnabled == enabled) &&
+        (blockMb == null || config.multiConnBlockMb == blockMb)) {
+      return;
+    }
+    await persist(config.copyWith(
+      multiConnEnabled: enabled,
+      multiConnBlockMb: blockMb,
+    ));
   }
 
   /// 自动故障转移：测速全部线路，当前线路（激活 URL）不可达时切到

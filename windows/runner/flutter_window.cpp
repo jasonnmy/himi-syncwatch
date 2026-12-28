@@ -3,6 +3,12 @@
 #include <optional>
 
 #include "flutter/generated_plugin_registrant.h"
+#include "runtime_log.h"
+
+namespace {
+// 713（R1）：窗口 Show 看门狗定时器（3s 兜底强制 Show）。
+constexpr UINT_PTR kShowWatchdogTimerId = 0x713;
+}  // namespace
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
     : project_(project) {}
@@ -27,7 +33,73 @@ bool FlutterWindow::OnCreate() {
   RegisterPlugins(flutter_controller_->engine());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
+  // 796：窗口控制通道（**仅非房间**自绘标题条用；房间模式 Dart 不会置
+  // frameless，本通道命令也就不影响房间标题栏）。
+  channel_ = std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+      flutter_controller_->engine()->messenger(), "himi/window_controls",
+      &flutter::StandardMethodCodec::GetInstance());
+  channel_->SetMethodCallHandler(
+      [this](const flutter::MethodCall<flutter::EncodableValue>& call,
+             std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
+                 result) {
+        const std::string& method = call.method_name();
+        HWND hwnd = GetHandle();
+        if (method == "startDrag") {
+          // 伪造标题栏拖拽——DefWindowProc 进入原生移动循环。
+          ::ReleaseCapture();
+          ::SendMessage(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0);
+          result->Success();
+        } else if (method == "toggleMaximize") {
+          ::ShowWindow(hwnd, ::IsZoomed(hwnd) ? SW_RESTORE : SW_MAXIMIZE);
+          result->Success();
+        } else if (method == "minimize") {
+          ::ShowWindow(hwnd, SW_MINIMIZE);
+          result->Success();
+        } else if (method == "close") {
+          ::PostMessage(hwnd, WM_CLOSE, 0, 0);
+          result->Success();
+        } else if (method == "systemMenu") {
+          POINT pt;
+          ::GetCursorPos(&pt);
+          HMENU menu = ::GetSystemMenu(hwnd, FALSE);
+          if (menu != nullptr) {
+            UINT cmd = static_cast<UINT>(::TrackPopupMenu(
+                menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd,
+                nullptr));
+            if (cmd != 0) {
+              ::SendMessage(hwnd, WM_SYSCOMMAND, cmd, 0);
+            }
+          }
+          result->Success();
+        } else if (method == "setFrameless") {
+          // 796：自绘无边框开关——Dart 只在「非房间」置 true。
+          if (auto* args =
+                  std::get_if<flutter::EncodableMap>(call.arguments())) {
+            auto it = args->find(flutter::EncodableValue("frameless"));
+            if (it != args->end()) {
+              if (auto* v = std::get_if<bool>(&it->second)) {
+                SetFrameless(*v);
+              }
+            }
+          }
+          {
+            RECT wr;
+            ::GetWindowRect(hwnd, &wr);
+            ::SetWindowPos(hwnd, nullptr, wr.left, wr.top, wr.right - wr.left,
+                           wr.bottom - wr.top,
+                           SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+          }
+          result->Success();
+        } else {
+          result->NotImplemented();
+        }
+      });
+
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
+    // 713（P0）：首帧**光栅化完成**时刻——与 Dart「首帧提交」打点对表，
+    // 两者差值即启动黑箱（真机实测差 ~13s：玻璃着色器编译落在首帧）。
+    AppendRuntimeLog(L"首帧渲染完成（SetNextFrameCallback）→ 窗口已显示");
+    ::KillTimer(GetHandle(), kShowWatchdogTimerId);
     this->Show();
   });
 
@@ -36,12 +108,27 @@ bool FlutterWindow::OnCreate() {
   // window is shown. It is a no-op if the first frame hasn't completed yet.
   flutter_controller_->ForceRedraw();
 
+  // 713（R1）：Show 与首帧渲染**解耦**——OnCreate 结束（≈Dart main 时刻，
+  // 进程内 ~1.3s）即显示窗口。此后首帧着色器编译再慢也挡不住窗口出现；
+  // Dart 侧 BootSkeletonGate 保证首帧是轻骨架（零玻璃），窗口出现后
+  // ~100ms 即有内容。SetNextFrameCallback 的 Show 保留为幂等重申。
+  AppendRuntimeLog(L"窗口 Show（R1 解耦：不等首帧渲染）");
+  this->Show();
+  // 看门狗：病态情形（首帧渲染挂死）3s 后兜底再 Show 一次。
+  ::SetTimer(GetHandle(), kShowWatchdogTimerId, 3000, nullptr);
+
   return true;
 }
 
 void FlutterWindow::OnDestroy() {
+  // 713（H1 硬化）：**故意泄漏** FlutterViewController，不走引擎析构。
+  // 真机 1000 事件 ×3（flutter_windows.dll 0xc0000005 固定偏移 0x1551f）
+  // 全部发生在关闭时的引擎拆除序列/在途通道应答撞已释放引擎。进程随后
+  // 立即退出（PostQuitMessage → wWinMain 返回），OS 全量回收，泄漏不可
+  // 观测；跳过析构 = 跳过崩溃路径。若日后 minidump 证明真因另有其人，
+  // 再恢复 reset()（git 历史一行之差）。
   if (flutter_controller_) {
-    flutter_controller_ = nullptr;
+    (void)flutter_controller_.release();
   }
 
   Win32Window::OnDestroy();
@@ -62,6 +149,39 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   }
 
   switch (message) {
+    case WM_ACTIVATE:
+      // 768（C6）：激活态推给 Flutter（失焦时玻璃/按钮整体减淡）。
+      // 不 return——基类仍要 SetFocus 到子视图。
+      if (channel_) {
+        flutter::EncodableMap args;
+        args[flutter::EncodableValue("focused")] =
+            flutter::EncodableValue(LOWORD(wparam) != WA_INACTIVE);
+        channel_->InvokeMethod("onFocusChanged",
+                               std::make_unique<flutter::EncodableValue>(args));
+      }
+      break;
+    case WM_SIZE:
+      // 767：最大化/还原状态推给 Flutter（自绘三钮图标 ⇄）。
+      // 不 return——继续走引擎、插件与基类的子视图 MoveWindow。
+      if (channel_) {
+        flutter::EncodableMap args;
+        args[flutter::EncodableValue("maximized")] =
+            flutter::EncodableValue(::IsZoomed(hwnd) != 0);
+        channel_->InvokeMethod(
+            "onWindowStateChanged",
+            std::make_unique<flutter::EncodableValue>(args));
+      }
+      break;
+    case WM_TIMER:
+      if (wparam == kShowWatchdogTimerId) {
+        ::KillTimer(hwnd, kShowWatchdogTimerId);
+        if (!::IsWindowVisible(hwnd)) {
+          AppendRuntimeLog(L"看门狗触发：首帧 3s 未 Show → 兜底 Show");
+          this->Show();
+        }
+        return 0;
+      }
+      break;
     case WM_FONTCHANGE:
       flutter_controller_->engine()->ReloadSystemFonts();
       break;

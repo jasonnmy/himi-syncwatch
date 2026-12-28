@@ -89,6 +89,120 @@ export struct DebugPanel {
   @State private offsetX: number = 0;
   @State private offsetY: number = 0;
 
+  /** 自驱重建纪元（DanmakuPanel 同款：绕开 `revision++` 真机不可靠）。 */
+  @State private epoch: number = 0;
+  private lastSig: string = '';
+  private timer: number = -1;
+
+  aboutToAppear(): void {
+    this.lastSig = this.stateSig();
+    // 200ms 签名轮询（DanmakuLayer/DanmakuPanel 自驱 timer 同款已验证机制）：
+    // 宿主 `state().X` 不在 ArkUI 观察链上，靠 epoch++ → ForEach key 变重建。
+    this.timer = setInterval((): void => {
+      const sig = this.stateSig();
+      if (sig !== this.lastSig) {
+        this.lastSig = sig;
+        this.epoch = this.epoch + 1;
+      }
+    }, 200);
+  }
+
+  aboutToDisappear(): void {
+    if (this.timer >= 0) {
+      clearInterval(this.timer);
+      this.timer = -1;
+    }
+  }
+
+  /** A4K 状态签名（epoch 驱动重建；只在变化时触发，避免每帧抖）。 */
+  private stateSig(): string {
+    const s: NativePlayerUiState = this.host.state;
+    return `${s.anime4kEnabled}|${s.anime4kStatus}|${s.sdrToHdrStatus}|${s.dynamicBrightnessStatus}|${s.dvFelStatus}`;
+  }
+
+  /** 694：A4K 状态行 + 隐藏开关（点击乐观切换）。 */
+  @Builder
+  A4KRow() {
+    Row() {
+      Text(this.state().anime4kEnabled ? 'A4K 开' : 'A4K 关')
+        .fontSize(10.5)
+        .fontColor(this.state().anime4kEnabled ? ACCENT_GREEN : LABEL_COLOR)
+        .fontWeight(FontWeight.Bold)
+        .width(66);
+      Text(this.state().anime4kStatus)
+        .fontSize(10.5)
+        .fontColor(NORMAL_COLOR)
+        .layoutWeight(1)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis });
+    }
+    .width('100%')
+    .height(22)
+    .padding({ left: 14, right: 8 })
+    .onClick((): void => {
+      this.host.optimisticToggleAnime4K();
+    });
+  }
+
+  /** 699：DV P7 FEL 增强层合成状态（调试用）。 */
+  @Builder
+  DvFelRow() {
+    Row() {
+      Text('DV P7 FEL')
+        .fontSize(10.5)
+        .fontColor(LABEL_COLOR)
+        .width(66);
+      Text(this.state().dvFelStatus)
+        .fontSize(10.5)
+        .fontColor(NORMAL_COLOR)
+        .layoutWeight(1)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis });
+    }
+    .width('100%')
+    .height(22)
+    .padding({ left: 14, right: 8 });
+  }
+
+  /** 698/699：SDR→HDR 增强判定（直出 / 动态亮度增强，调试用）。 */
+  @Builder
+  SdrToHdrRows() {
+    Column() {
+      Row() {
+        Text('SDR→HDR 直出')
+          .fontSize(10.5)
+          .fontColor(LABEL_COLOR)
+          .width(66);
+        Text(this.state().sdrToHdrStatus)
+          .fontSize(10.5)
+          .fontColor(NORMAL_COLOR)
+          .layoutWeight(1)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis });
+      }
+      .width('100%')
+      .height(22)
+      .padding({ left: 14, right: 8 });
+
+      Row() {
+        Text('动态亮度增强')
+          .fontSize(10.5)
+          .fontColor(LABEL_COLOR)
+          .width(66);
+        Text(this.state().dynamicBrightnessStatus)
+          .fontSize(10.5)
+          .fontColor(NORMAL_COLOR)
+          .layoutWeight(1)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis });
+      }
+      .width('100%')
+      .height(22)
+      .padding({ left: 14, right: 8 });
+    }
+    .width('100%');
+  }
+
   private isCollapsed(key: string): boolean {
     return this.collapsed.indexOf(key) >= 0;
   }
@@ -400,6 +514,23 @@ export struct DebugPanel {
         // ── 内容区 ──
         Scroll() {
           Column() {
+            // ── 694：Anime4K 状态行 + 隐藏开关（真机验证入口；点击切换）──
+            // 状态串是 Dart 管线产物（跨端一致）；点击回发 toggleAnime4K。
+            // 用 epoch 自驱重建（revision++ 真机不可靠），见文件头。
+            ForEach([this.epoch], (e: number) => {
+              this.A4KRow();
+            }, (e: number): string => `a4k-row-${e}`);
+
+            // ── 699：DV P7 FEL 增强层合成 ──
+            ForEach([this.epoch], (e: number) => {
+              this.DvFelRow();
+            }, (e: number): string => `dvfel-row-${e}`);
+
+            // ── 698/699：SDR→HDR 增强判定（直出 / 动态亮度增强）──
+            ForEach([this.epoch], (e: number) => {
+              this.SdrToHdrRows();
+            }, (e: number): string => `sdrhdr-row-${e}`);
+
             ForEach(this.buildGroups(), (group: DebugGroupSpec) => {
               // 【必须单一根节点】ArkTS 的 ForEach builder 只允许一个根组件，
               // 兄弟节点会编译报错或静默丢弃 → 用 Column 包住「标题 + 行」。

@@ -11,11 +11,13 @@
  * 本地进度插值；命令经 host 乐观更新后回传 Dart（见 host 的 optimistic*）。
  */
 
+import { UaImage } from './UaImage';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
 import settings from '@ohos.settings';
 import {
   HimiMpvNativeHost,
+  MediaInfoPayloadG,
   NativePlayerUiState,
   NativePlayerViewListener,
   NativePlayerPanelType,
@@ -338,6 +340,8 @@ export struct HimiNativePlayerView {
   @State engineLabel: string = '';
   @State displayTitle: string = '';
   @State networkSpeedText: string = '';
+  /** 695：媒体徽章 + 视频详细信息 JSON（@Builder 经 epoch 签名随变重建）。 */
+  @State mediaInfoJson: string = '';
   @State durationMs: number = 0;
   @State currentEpisodeIndex: number = -1;
   @State episodeCount: number = 0;
@@ -609,6 +613,7 @@ export struct HimiNativePlayerView {
     this.engineLabel = s.engineLabel;
     this.displayTitle = s.displayTitle();
     this.networkSpeedText = s.networkSpeedText;
+    this.mediaInfoJson = s.mediaInfoJson;
     this.durationMs = s.durationMs;
     this.currentEpisodeIndex = s.currentEpisodeIndex;
     this.episodeCount = s.episodes.length;
@@ -684,7 +689,7 @@ export struct HimiNativePlayerView {
     // 进签名会反复销毁重建控件子树（含滑杆）→ 触摸序列被打断、手指与拇指
     // 脱节（真机回归）。进度行/数值文本由自驱子组件刷新，不靠重建。
     const sig = `${this.paused}|${this.danmakuEnabled}|${this.videoFit}|${this.speed}`
-      + `|${this.canControl}|${this.engineLabel}|${this.displayTitle}|${this.networkSpeedText}`
+      + `|${this.canControl}|${this.engineLabel}|${this.displayTitle}|${this.networkSpeedText}|${this.mediaInfoJson}`
       + `|${this.durationMs}|${this.currentEpisodeIndex}|${this.episodeCount}|${this.versionCount}`
       + `|${this.subtitleStreamCount}|${this.audioStreamCount}|${this.segmentEnabled}|${this.skipPrompt}`
       + `|${this.locked}|${this.activePanel}|${this.bottomScale}|${this.currentTime}`;
@@ -1362,9 +1367,7 @@ export struct HimiNativePlayerView {
     return String.fromCodePoint(0xE5E0);
   }
 
-  private kernelGlyph(): string {
-    return String.fromCodePoint(0xE40D);
-  }
+  // 772：kernelGlyph 随播放内核控件移除（用户拍板「和安卓原生一样」）。
 
   private subtitleStyleGlyph(): string {
     return String.fromCodePoint(0xE683);
@@ -1372,6 +1375,14 @@ export struct HimiNativePlayerView {
 
   private decodeGlyph(): string {
     return String.fromCodePoint(0xE3DB);
+  }
+
+  /** 解码胶囊标签（SW/HW/HW+，不中文）。 */
+  private decodeModeLabel(): string {
+    const m: string = this.state().decodeMode;
+    if (m === 'sw') return 'SW';
+    if (m === 'hwplus') return 'HW+';
+    return 'HW';
   }
 
   private videoFitGlyph(): string {
@@ -1900,11 +1911,10 @@ export struct HimiNativePlayerView {
       // 缩略图 56×36（圆角 4；无图时灰底 + movie 图标）
       Stack({ alignContent: Alignment.Center }) {
         if (ep.poster.length > 0) {
-          Image(ep.poster)
+          // 699：UA 白名单网关拦截 → UaImage（带 User-Agent 下载）。
+          UaImage({ url: ep.poster, desiredWidth: 112, desiredHeight: 72, radius: 4 })
             .width(56)
-            .height(36)
-            .objectFit(ImageFit.Cover)
-            .borderRadius(4);
+            .height(36);
         } else {
           Column()
             .width(56)
@@ -2376,10 +2386,10 @@ export struct HimiNativePlayerView {
             // 在壳内的独立 ForEach 里按 epoch 重建取新值。
             Column() {
               if (this.logoUrl.length > 0) {
-                Image(this.logoUrl)
+                // 699：UA 白名单网关拦截 → UaImage（带 User-Agent 下载）。
+                UaImage({ url: this.logoUrl, desiredWidth: 480, desiredHeight: 88, fit: ImageFit.Contain, imageAlign: Alignment.TopStart, fill: false })
                   .width(240)
                   .height(44)
-                  .objectFit(ImageFit.Contain)
                   .margin({ bottom: 4 });
               }
               ForEach([this.controlsEpoch], (epoch: number): void => {
@@ -2747,22 +2757,24 @@ export struct HimiNativePlayerView {
               this.openPanel(NativePlayerPanelType.speed);
             }, 1);
         }
-        this.Chip('', this.engineLabel, 0, false,
-          this.activePanel === NativePlayerPanelType.kernel, 'kernel', (): void => {
-            this.openPanel(NativePlayerPanelType.kernel);
+        // 解码（SW/HW/HW+）：放引擎（内核）控件左侧，点击循环切换。
+        // 771：去玻璃胶囊（用户拍板，全播放器壳统一）——plain = 无底白字。
+        this.Chip('', this.decodeModeLabel(), 0, true,
+          false, 'decode', (): void => {
+            this.pokeAutoHide();
+            HimiMpvNativeHost.getInstance().cycleDecodeMode();
           }, 1);
+        // 772：播放内核控件**去掉**（用户拍板「和安卓原生播放器一样」）。
+        // 安卓原生 kernelChip.visibility = engineOptions.size > 1（单引擎
+        // 隐藏）——鸿蒙恒单引擎（MPV），按安卓语义恒隐藏，直接移除入口；
+        // kernel 面板类型保留（分发逻辑不动，无入口不再可达）。
         if (!this.state().tvMode) {
-          this.IconChip(this.subtitleStyleGlyph(), 18, 6, true,
+          // 771：显示调节去玻璃胶囊（用户拍板，全播放器壳统一）——
+          // glass=false 裸图标，打开态图标变主色（active 着色）。
+          this.IconChip(this.subtitleStyleGlyph(), 18, 6, false,
             this.activePanel === NativePlayerPanelType.display, 'topDisplay', (): void => {
               this.openPanel(NativePlayerPanelType.display);
             }, 1);
-          // 解码：Erika 无解码档位 → 隐藏（对齐 Flutter）。
-          if (this.engineLabel !== 'Erika') {
-            this.IconChip(this.decodeGlyph(), 18, 6, true,
-              this.activePanel === NativePlayerPanelType.decode, 'decode', (): void => {
-                this.openPanel(NativePlayerPanelType.decode);
-              }, 1);
-          }
           // 画面比例：Erika 缩放不可用、房间不显示（对齐 Flutter）。
           if (!this.state().isRoom && this.engineLabel !== 'Erika') {
             this.IconChip(this.videoFitGlyph(), 22, 6, false,
@@ -2835,6 +2847,24 @@ export struct HimiNativePlayerView {
   }
 
   /** 底栏：Logo / 进度条 / 播放组（手机居中·TV 置左）/ 右侧图标组。 */
+  /** 695：解析媒体信息 JSON（徽章 + 详情分组；坏数据回空）。 */
+  parseMediaPayload(): MediaInfoPayloadG {
+    if (this.mediaInfoJson.length === 0) {
+      return new MediaInfoPayloadG();
+    }
+    try {
+      return JSON.parse(this.mediaInfoJson) as MediaInfoPayloadG;
+    } catch (e) {
+      return new MediaInfoPayloadG();
+    }
+  }
+
+  /** 695：打开「视频详细信息」面板（复用 NativePlayerPanel 分发；分组
+   * 矩形玻璃卡片、每条信息纵向独占一行）。 */
+  showMediaInfoDialog(): void {
+    this.openPanel(NativePlayerPanelType.mediaInfo);
+  }
+
   @Builder
   BottomBar($$: ControlsRef) {
     Column() {
@@ -2843,6 +2873,25 @@ export struct HimiNativePlayerView {
       // 进度行自驱（ProgressRow）：不再进 epoch 签名——旧实现播放中每秒、
       // 拖动中每帧重建整棵控件子树（含滑杆）→ 触摸序列被打断、手指与拇指
       // 脱节（真机回归）。
+      // 695：媒体徽章行（进度条上方右对齐、玻璃矩形圆角胶囊；仅非房间）。
+      Row() {
+        ForEach(this.parseMediaPayload().badges, (b: string): void => {
+          Text(b)
+            .fontSize(11)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(Color.White)
+            // 圆角矩形（radius 6，非药丸/椭圆——695 真机回归）
+            .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+            .backgroundColor('#14FFFFFF')
+            .borderRadius(6)
+            .margin({ left: 6 })
+        }, (b: string): string => b)
+      }
+      .width('100%')
+      .justifyContent(FlexAlign.End)
+      .visibility(this.state().isRoom ? Visibility.None : Visibility.Visible)
+      .margin({ bottom: 4 })
+
       ProgressRow({
         durationMs: this.durationMs,
         // 622：房间观众不可拖进度（ProgressRow 内会回弹）。
@@ -3062,7 +3111,21 @@ export struct HimiNativePlayerView {
             // 留白，这里补一层显式右间距。
             .margin({ left: 20 * this.bottomScale, right: 8 });
           }
-        }
+
+          if (!this.state().isRoom) {
+            // 695：视频详细信息按钮（底栏最右；仅非房间，产品拍板）。
+            Row() {
+              this.IconChip(
+                String.fromCodePoint(NativePlayerIcons.ICON_INFO),
+                24, 4, false, false, 'mediaInfo',
+                (): void => {
+                  this.pokeAutoHide();
+                  this.showMediaInfoDialog();
+                },
+                this.bottomScale);
+            }
+            .margin({ left: 20 * this.bottomScale, right: 8 });
+          }        }
         .alignItems(VerticalAlign.Center);
       }
       .layoutWeight(1)

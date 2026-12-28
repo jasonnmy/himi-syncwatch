@@ -81,6 +81,13 @@ if ! grep -q -- '--host-cflags' "$SCRIPTS/scripts/ffmpeg.sh"; then
   sed -i 's/--cxx=$CXX/--cxx=$CXX --host-cflags=-march=x86-64 --host-ldflags=-march=x86-64/' \
     "$SCRIPTS/scripts/ffmpeg.sh"
 fi
+# 700 音频直通兜底：lavcac3enc（PCM→AC3/E-AC3 转码透传）需要 ac3/eac3
+# **编码器**（默认 --disable-encoders 只留 mjpeg,png）。二进制判据：
+# center_mixlev 是 ac3enc 独有 AVOption（解码器没有）。
+if ! grep -q -- '--enable-encoder=mjpeg,png,ac3,eac3' "$SCRIPTS/scripts/ffmpeg.sh"; then
+  sed -i 's/--enable-encoder=mjpeg,png/--enable-encoder=mjpeg,png,ac3,eac3/' \
+    "$SCRIPTS/scripts/ffmpeg.sh"
+fi
 
 if grep -q -- '-D{lua,libcurl}=enabled' "$SCRIPTS/scripts/mpv.sh"; then
   sed -i 's/-D{lua,libcurl}=enabled/-Dlua=enabled/' "$SCRIPTS/scripts/mpv.sh"
@@ -133,7 +140,11 @@ libdir=${prefix}/lib
 
 Name: Vulkan
 Description: Vulkan Graphics API (NDK sysroot stub)
-Version: 1.3.238
+# 699：mpv 0.42 meson 要求 vulkan >= 1.4.309（version 关卡，编译期实际
+# 只用到 Vulkan 1.3 API——NDK r30 headers 含 VK_VERSION_1_3 宏）。
+# 版本串如实声明会卡死 mpv 侧 vulkan 自动探测 → vo 的 vulkan 上下文
+# 不编 → libmpv 无 Vulkan 后端（构建期断言抓到）。
+Version: 1.4.309
 Cflags: -I${includedir}
 # 【必须链接 -lvulkan】mpv 的 Vulkan context 直接调用
 # vkCreateAndroidSurfaceKHR / vkGetInstanceProcAddr 等符号。
@@ -301,7 +312,9 @@ require_file "$PREFIX/lib/libmpv.so"
 # libmpv.so 发布前会被 strip，HDR 符号只在未 strip 的前缀产物中可见。
 grep_binary "$PREFIX/lib/libmpv.so" 'vo_android_preferred_csp' || die "libmpv 缺少 Android HDR colorspace 支持"
 # libplacebo 是静态库（default_library=static），符号在 libmpv.so 里
-grep_binary "$PREFIX/lib/libmpv.so" 'pl_gpu_create_vk' || die "libmpv 缺少 Vulkan 后端（DV compute shader 不可用）"
+# 699：libplacebo 7.387 起 Vulkan 创建 API 迁移（pl_gpu_create_vk →
+# pl_vulkan_create，旧符号已删）——断言跟新名，防「有后端但断言误报」。
+grep_binary "$PREFIX/lib/libmpv.so" 'pl_vulkan_create' || die "libmpv 缺少 Vulkan 后端（DV compute shader 不可用）"
 # 【必须有】SPIR-V 编译器：`Initialized SPIR-V compiler '%s'` 只在
 # compilers[] 非空时才会生成（数组为空时整段循环是死代码，字符串会被
 # 编译器消除）。这条断言能挡住「有 Vulkan 后端但起不来」的假成功——
@@ -353,6 +366,14 @@ case "$ABI:$machine" in
 esac
 grep_binary "$OUT/libmpv.so" 'mediacodec' || die "libmpv.so 缺少 MediaCodec"
 grep_binary "$OUT/libavcodec.so" 'dovi' || die "libavcodec.so 缺少 DoVi"
+# 699：DV P7 FEL 依赖 dovi_split BSF（dovi_split.c: av_bsf_get_by_name
+# 找不到就静默只播基础层、不建 EL 轨）——精确断言。
+grep_binary "$OUT/libavcodec.so" 'dovi_split' || die "libavcodec.so 缺少 dovi_split BSF（P7 FEL 增强层无法拆出）"
+# 699 真因补钉：libavcodec 有 BSF ≠ mpv 会用它——mpv 侧 demux/dovi_split.c
+# 集成（mp_dovi_split_create）编没编进去才是 EL 轨创建的开关。旧 mpv 内核
+# libmpv.so 零引用 dovi_split、却能过上一条断言 → 真机 EL 轨永不创建
+# （699 安卓「未检测到增强层」根因）。两侧都断言才闭环。
+grep_binary "$OUT/libmpv.so" 'dovi_split' || die "libmpv.so 缺少 dovi_split 集成（mpv 侧未编入，EL 轨永不创建——检查 ANDROID_MPV_COMMIT 是否 0.42 线）"
 
 "$SCRIPT_DIR/package_android_jars.sh" "$OUT" "$ABI" "$MPV_OUT_ROOT/android/jars"
 log "Android 内核完成: $ABI"

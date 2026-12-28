@@ -3,11 +3,13 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:himi_syncwatch/core/himi_text.dart';
 import 'package:himi_syncwatch/providers/trakt_provider.dart';
 import 'package:himi_syncwatch/screens/settings/settings_common.dart';
 import 'package:himi_syncwatch/widgets/app_toast.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
+import '../../core/ui_tokens.dart';
 
 class TraktQrLoginScreen extends ConsumerStatefulWidget {
   const TraktQrLoginScreen({super.key});
@@ -113,7 +115,7 @@ class _TraktQrLoginScreenState extends ConsumerState<TraktQrLoginScreen> {
       pageKey: const ValueKey('traktQrLoginPage'),
       title: '扫码配置 Trakt',
       children: [
-        const Padding(
+        Padding(
           padding: EdgeInsets.fromLTRB(20, 18, 20, 8),
           child: Text(
             '用手机扫描二维码，打开 Trakt 授权页并输入下方设备码。'
@@ -121,7 +123,7 @@ class _TraktQrLoginScreenState extends ConsumerState<TraktQrLoginScreen> {
             textAlign: TextAlign.center,
             style: TextStyle(
               fontSize: 13,
-              color: Colors.white60,
+              color: HimiText.t62(context),
               height: 1.5,
             ),
           ),
@@ -166,8 +168,8 @@ class _TraktQrLoginScreenState extends ConsumerState<TraktQrLoginScreen> {
             child: Container(
               padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(16),
+                color: HimiText.primary(context),
+                borderRadius: BorderRadius.circular(UiTokens.radiusMd),
               ),
               child: QrImageView(
                 data: code.verificationUrl,
@@ -204,7 +206,7 @@ class _TraktQrLoginScreenState extends ConsumerState<TraktQrLoginScreen> {
             ),
           ),
           const SizedBox(height: 18),
-          const Center(
+          Center(
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -216,7 +218,7 @@ class _TraktQrLoginScreenState extends ConsumerState<TraktQrLoginScreen> {
                 SizedBox(width: 10),
                 Text(
                   '等待手机授权…',
-                  style: TextStyle(fontSize: 13, color: Colors.white60),
+                  style: TextStyle(fontSize: 13, color: HimiText.t62(context)),
                 ),
               ],
             ),

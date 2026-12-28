@@ -23,7 +23,8 @@ import 'package:flutter_test/flutter_test.dart';
 /// ## 修复
 ///
 /// - Qt：观察 `eof-reached` 属性（去重），不再依赖 `END_FILE`
-/// - Dart：复用安卓的双守卫（时长>0 + seek 冷却期内忽略）
+/// - Dart（699 起）：防抖 + seek 冷却延后采信 + EofRecoveryPolicy
+///   真假 EOF 分流（假 EOF 自动重载恢复，「卡住不动」根治）
 /// - 胶囊：圆角矩形（`radius: 8`）+ 底栏内底部（`bottomMargin: 8`）
 void main() {
   String read(String p) => File(p).readAsStringSync();
@@ -129,34 +130,80 @@ void main() {
   });
 
   // ═══════════════════════════════════════════════════════════════
-  // B. Dart 侧：双守卫（对齐 MpvPlayerAdapter._handleEofReached）
+  // B. Dart 侧：699 起走 EofRecoveryPolicy（真播完/假 EOF 分流）
+  //
+  // 【契约变更（699）】旧「双守卫」（时长未知忽略 + seek 冷却忽略）防住了
+  // seek 误切集，但把**假 EOF（流中断）也吞了** → 画面永久定格（真机日志
+  // 16:37:44 现场，「视频卡住不动，重新播放才可以」）。现改为：
+  // 防抖 + seek 冷却**延后采信** + 真假 EOF 分流 + 自动重载恢复。
   // ═══════════════════════════════════════════════════════════════
 
-  group('B Dart 双守卫', () {
-    test('B1 守卫 1：时长未知忽略', () {
-      final body = extract(playerScreen, 'void _handleQtPlaybackEnded()');
-      expect(body, contains('_duration.inMilliseconds <= 0'));
-      expect(body, contains('return;'));
+  group('B Dart EOF 分流与恢复', () {
+    test('B1 防抖后采信：位置仍在推进 = 假尖峰忽略', () {
+      final body = extract(playerScreen, 'void _handleEngineEof(');
+      expect(body, contains('_eofEdgePosMs'));
+      // 边沿入口负责置基准并武装防抖
+      final edge = extract(playerScreen, 'void _onEngineEofEdge(');
+      expect(edge, contains('_eofEdgePosMs = _reportPosition'));
+      expect(edge, contains('_eofDebounceTimer = Timer('));
     });
 
-    test('B2 守卫 2：seek 冷却期内忽略', () {
-      final body = extract(playerScreen, 'void _handleQtPlaybackEnded()');
+    test('B2 seek 冷却期不丢事件：延后再采信（防真 eof 被吞）', () {
+      final body = extract(playerScreen, 'void _handleEngineEof(');
       expect(body, contains('autoNextSeekCooldown'));
       expect(body, contains('_lastSeekCompletedAt'));
+      // 冷却期分支必须重排防抖定时器（而不是 return 丢弃）
+      expect(body, contains('_eofDebounceTimer = Timer('));
     });
 
-    test('B3 通过守卫后调 _handleEpisodeFinished', () {
+    test('B3 Qt 入口只做转发（不再按「时长未知」吞 eof）', () {
       final body = extract(playerScreen, 'void _handleQtPlaybackEnded()');
-      expect(body, contains('_handleEpisodeFinished('));
-      expect(body, contains('completedAtMs: _duration.inMilliseconds'));
+      expect(body, contains('_onEngineEofEdge('));
+      final code = codeOnly(body);
+      expect(code, isNot(contains('时长未知')));
     });
 
-    test('B4 与安卓的 MpvPlayerAdapter 守卫一致（时长 + 冷却）', () {
+    test('B4 分流后走 EofRecoveryPolicy（三态全覆盖）', () {
+      final body = extract(playerScreen, 'void _handleEngineEof(');
+      expect(body, contains('_eofPolicy.onEof('));
+      expect(body, contains('EofAction.finish'));
+      expect(body, contains('EofAction.recover'));
+      expect(body, contains('EofAction.interrupt'));
+    });
+
+    test('B5 真播完仍调 _handleEpisodeFinished（自动下一集不变）', () {
+      final body = extract(playerScreen, 'void _handleEngineEof(');
+      expect(body, contains('_handleEpisodeFinished('));
+      expect(body, contains('completedAtMs:'));
+    });
+
+    test('B6 假 EOF 走同线路自动重载（复用退避调度）', () {
+      final body = extract(playerScreen, 'void _handleEngineEof(');
+      expect(body, contains('_maybeStreamReload('));
+    });
+
+    test('B7 与安卓 MpvPlayerAdapter 一致：适配器层不吞 eof', () {
       final adapter = read('lib/services/player/mpv_player_adapter.dart');
       final body = extract(adapter, 'void _handleEofReached(');
-      // 安卓侧同样的两道守卫
-      expect(body, contains('_durationMs <= 0'));
-      expect(body, contains('_lastSeekCommandAt'));
+      final code = codeOnly(body);
+      // 旧守卫（时长未知 / seek 冷却）不得留在适配器层——否则假 EOF
+      // 永远到不了上层的恢复策略（真机回归根因）。
+      expect(code, isNot(contains('_durationMs <= 0')));
+      expect(code, isNot(contains('_lastSeekCommandAt')));
+      expect(code, contains('_setStatus(_mediaStatus | AdapterMediaStatus.end)'));
+    });
+
+    test('B8 防抖后按 eofActive 复核（seek 瞬态假 eof 不误触发重载）', () {
+      final body = extract(playerScreen, 'void _handleEngineEof(');
+      expect(body, contains('eofActive'));
+      // Qt 播放帧必须携带 eof 活跃位（否则 Qt 侧无从复核）
+      final cpp = read('native/windows_qt_player/src/main.cpp');
+      expect(cpp, contains('QStringLiteral("eof"), mpv.eofReached()'));
+      // 两个适配器都实现 eofActive
+      final mpv = read('lib/services/player/mpv_player_adapter.dart');
+      expect(mpv, contains('bool get eofActive => _eofReached'));
+      final qt = read('lib/services/player/qt_player_adapter.dart');
+      expect(qt, contains('bool get eofActive => _eofReached'));
     });
   });
 
@@ -185,22 +232,16 @@ void main() {
       }
     });
 
-    test('C3 贴在底栏上方（不遮挡任何控件）', () {
-      // 695：改为绝对定位——跨 item 的 readonly property 绑定在 QML 里
-      // 刷新时机不可靠，胶囊曾因此永不显示。
+    test('C3 左右纵轴中心（N78，不再贴底栏）', () {
+      expect(overlayQml, contains('y: (parent.height - height) / 2'));
       expect(overlayQml,
-          contains('y: parent.height - Theme.bottomBarHeight - height - 8'));
-      expect(overlayQml, isNot(contains('sliderRect.y - height - 8')));
+          isNot(contains('y: parent.height - Theme.bottomBarHeight - height - 8')));
     });
 
-    test('C4 片头贴剧集 Logo 右侧、片尾右对齐', () {
-      // 697：片头胶囊贴 Logo 右侧 16px，不遮挡 Logo。
-      expect(overlayQml, contains('episodeLogo.x + episodeLogo.width + 16'));
-      // Logo 不存在时回退到进度条左端（底栏左内边距 + 时间列宽）
-      expect(overlayQml, contains('Theme.barPadH + Theme.timeCellWidth'));
-      // 片尾：屏幕宽 - 右内边距 - 时间列宽 - 胶囊宽
-      expect(overlayQml,
-          contains('x: parent.width - Theme.barPadH - Theme.timeCellWidth - width'));
+    test('C4 片头左侧、片尾右侧（N78，不再依赖 Logo/进度条）', () {
+      expect(overlayQml, contains('x: Theme.barPadH'));
+      expect(overlayQml, contains('x: parent.width - Theme.barPadH - width'));
+      expect(overlayQml, isNot(contains('episodeLogo.x + episodeLogo.width + 16')));
     });
 
     test('C5 不受 controlsVisible 控制（独立倒计时）', () {
@@ -267,10 +308,11 @@ void main() {
       final src = read('native/windows_qt_player/src/player_state.cpp');
       final idx = src.indexOf('dirty |= assign(skipPrompt_, sp)');
       expect(idx, greaterThan(0));
-      final after = src.substring(idx, idx + 300);
-      // P1：dirty 时先同步弹幕时钟再发信号（块内仍是 emit changed()）。
-      expect(after, contains('if (dirty) {'));
-      expect(after, contains('emit changed();'));
+      final after = src.substring(idx, idx + 500);
+      // P1：dirty 时先同步弹幕时钟再发信号。
+      // 696：定向 emit（posDirty→positionTick / mediaDirty→mediaInfoChanged /
+      // dirty→changed）；skipPrompt 属 dirty 组，changed 仍照发。
+      expect(after, contains('if (dirty) emit changed();'));
     });
 
     test('D4 QML 绑定依赖 skipPrompt 属性通知', () {

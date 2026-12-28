@@ -3,8 +3,12 @@ import 'package:flutter/services.dart';
 import '../../src/renderer/liquid_glass_renderer.dart';
 import '../../src/types/glass_interaction_behavior.dart';
 import '../../types/glass_quality.dart';
+import '../../types/glass_surface_style.dart';
+import '../overlays/glass_edit_menu.dart';
+import '../overlays/glass_text_magnifier.dart';
 import '../shared/adaptive_glass.dart';
 import '../shared/glass_focus_region.dart';
+import '../shared/glass_solid_surface.dart';
 import '../../theme/glass_theme_helpers.dart';
 import '../../theme/glass_theme.dart';
 
@@ -74,6 +78,7 @@ class GlassTextField extends StatefulWidget {
     this.prefixIcon,
     this.suffixIcon,
     this.onSuffixTap,
+    this.suffixSemanticLabel,
     this.obscureText = false,
     this.keyboardType,
     this.textInputAction,
@@ -87,6 +92,13 @@ class GlassTextField extends StatefulWidget {
     this.onSubmitted,
     this.onLineCountChanged,
     this.inputFormatters,
+    this.textCapitalization = TextCapitalization.none,
+    this.autofillHints = const <String>[],
+    this.autocorrect = true,
+    this.enableSuggestions = true,
+    this.selectionControls,
+    this.contextMenuBuilder = GlassEditMenu.adaptiveBuilder,
+    this.magnifierConfiguration = GlassTextMagnifier.adaptiveConfiguration,
     this.textStyle,
     this.placeholderStyle,
     this.padding = const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
@@ -100,6 +112,8 @@ class GlassTextField extends StatefulWidget {
     this.settings,
     this.useOwnLayer = false,
     this.quality,
+    this.surfaceStyle,
+    this.color,
     // ── iOS 26 interaction ────────────────────────────────────────────────────────────
     this.interactionBehavior = GlassInteractionBehavior.full,
     this.pressScale = 1.03,
@@ -123,12 +137,20 @@ class GlassTextField extends StatefulWidget {
     this.prefixIcon,
     this.suffixIcon,
     this.onSuffixTap,
+    this.suffixSemanticLabel,
     this.enabled = true,
     this.readOnly = false,
     this.autofocus = false,
     this.onChanged,
     this.onSubmitted,
     this.inputFormatters,
+    this.textCapitalization = TextCapitalization.none,
+    this.autofillHints = const <String>[],
+    this.autocorrect = true,
+    this.enableSuggestions = true,
+    this.selectionControls,
+    this.contextMenuBuilder = GlassEditMenu.adaptiveBuilder,
+    this.magnifierConfiguration = GlassTextMagnifier.adaptiveConfiguration,
     this.textStyle,
     this.placeholderStyle,
     this.padding = const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
@@ -138,6 +160,8 @@ class GlassTextField extends StatefulWidget {
     this.settings,
     this.useOwnLayer = false,
     this.quality,
+    this.surfaceStyle,
+    this.color,
     this.interactionBehavior = GlassInteractionBehavior.full,
     this.pressScale = 1.03,
     this.glowColor,
@@ -181,6 +205,14 @@ class GlassTextField extends StatefulWidget {
   /// Callback when suffix icon is tapped.
   final VoidCallback? onSuffixTap;
 
+  /// What tapping the suffix icon does, announced by screen readers (for
+  /// example "Clear text").
+  ///
+  /// Used only when [onSuffixTap] is set: the suffix is then exposed as a
+  /// button of its own. An icon has no text, so without a label the button is
+  /// announced by its role alone.
+  final String? suffixSemanticLabel;
+
   /// Whether to obscure the text (for passwords).
   final bool obscureText;
 
@@ -218,6 +250,59 @@ class GlassTextField extends StatefulWidget {
 
   /// Input formatters for the text field.
   final List<TextInputFormatter>? inputFormatters;
+
+  /// Configures how the platform keyboard capitalizes text.
+  ///
+  /// Forwarded to [CupertinoTextField.textCapitalization]. Defaults to
+  /// [TextCapitalization.none] to preserve existing behavior.
+  final TextCapitalization textCapitalization;
+
+  /// Autofill hints forwarded to [CupertinoTextField.autofillHints] (for example
+  /// `[AutofillHints.username]`, `[AutofillHints.email]`, or
+  /// `[AutofillHints.password]`).
+  ///
+  /// Defaults to an empty list (`const <String>[]`), matching
+  /// [CupertinoTextField]. Pass `null` to explicitly disable autofill.
+  final Iterable<String>? autofillHints;
+
+  /// Whether to enable automatic text correction.
+  ///
+  /// Forwarded to [CupertinoTextField.autocorrect]. Defaults to `true`.
+  final bool autocorrect;
+
+  /// Whether to show input suggestions as the user types.
+  ///
+  /// Forwarded to [CupertinoTextField.enableSuggestions]. Defaults to `true`.
+  final bool enableSuggestions;
+
+  /// Optional custom text selection handle and toolbar controls.
+  ///
+  /// Forwarded to [CupertinoTextField.selectionControls]. When `null` (the
+  /// default), [CupertinoTextField] uses Cupertino selection handles. On
+  /// Android inside a Material app, pass `materialTextSelectionHandleControls`
+  /// (from `package:flutter/material.dart`) for native Material handles.
+  final TextSelectionControls? selectionControls;
+
+  /// Builds the text selection / edit context menu for this field.
+  ///
+  /// Defaults to [GlassEditMenu.adaptiveBuilder], which preserves Apple's
+  /// native [SystemContextMenu] on iOS 16+ (avoiding the paste permission
+  /// prompt and keeping Writing Tools / AutoFill) and renders [GlassEditMenu]
+  /// on Android, Desktop, Web, and older iOS.
+  ///
+  /// Pass [GlassEditMenu.builder] to force the Flutter Liquid Glass edit menu
+  /// on every platform, or `null` to disable the context menu entirely.
+  final EditableTextContextMenuBuilder? contextMenuBuilder;
+
+  /// Configuration for the text selection magnifier loupe shown while dragging
+  /// the caret or selection handles on mobile touch platforms.
+  ///
+  /// Defaults to [GlassTextMagnifier.adaptiveConfiguration], rendering an
+  /// iOS 27 Liquid Glass refraction loupe (`115 × 85 pt`, `1.25×` magnification,
+  /// zero flat blue border) instead of Flutter's legacy iOS 18
+  /// [CupertinoTextMagnifier]. Pass [TextMagnifierConfiguration.disabled] to
+  /// disable magnification.
+  final TextMagnifierConfiguration? magnifierConfiguration;
 
   /// Called when the user taps outside the text field.
   ///
@@ -365,6 +450,29 @@ class GlassTextField extends StatefulWidget {
   /// Use [GlassQuality.premium] for shader-based glass in static layouts only.
   final GlassQuality? quality;
 
+  /// How the field's surface is painted.
+  ///
+  /// If null (the default), inherits from the nearest ancestor
+  /// [InheritedGlassSurfaceStyle] (such as a `solid` `GlassContainer.card` or
+  /// `GlassGroupedSection`), falling back to [GlassSurfaceStyle.glass].
+  ///
+  /// - [GlassSurfaceStyle.glass]: Renders the field with [AdaptiveGlass],
+  ///   directional [GlassGlow], and press-scale feedback.
+  /// - [GlassSurfaceStyle.solid]: Renders a flat recessed well
+  ///   ([resolveGlassSolidWellColor] by default, or [color] when provided)
+  ///   with zero shader or backdrop-filter overhead. [settings],
+  ///   [useOwnLayer], [quality], [interactionBehavior], [pressScale],
+  ///   [glowColor], and [glowRadius] are ignored.
+  final GlassSurfaceStyle? surfaceStyle;
+
+  /// Explicit fill color override for [GlassSurfaceStyle.solid] fields.
+  ///
+  /// If null, a solid field uses [resolveGlassSolidWellColor] (`#1E767680` in
+  /// light mode, `#3D767680` in dark mode — matching iOS `tertiarySystemFill`).
+  /// Ignored when the resolved surface style is [GlassSurfaceStyle.glass]
+  /// (use [LiquidGlassSettings.glassColor] in [settings] to tint glass).
+  final Color? color;
+
   // ── iOS 26 interaction ────────────────────────────────────────────────────
 
   /// Controls which press-interaction effects are active on this field.
@@ -432,6 +540,16 @@ class _GlassTextFieldState extends State<GlassTextField> {
   int get lineCount => _currentLineCount;
 
   final GlobalKey _textFieldKey = GlobalKey();
+
+  /// Updates the press state that drives the scale animation.
+  ///
+  /// Pointer up / cancel are delivered to every target of the pointer-down hit
+  /// test, including one that was disposed in between, so this is a no-op once
+  /// the state is unmounted.
+  void _setPressed(bool pressed) {
+    if (!mounted || _isPressed == pressed) return;
+    setState(() => _isPressed = pressed);
+  }
 
   /// Wraps [child] in a [GlassGlow] sensor only when [interactionBehavior]
   /// includes glow. Skips the widget entirely otherwise — zero allocation cost.
@@ -591,19 +709,31 @@ class _GlassTextFieldState extends State<GlassTextField> {
   @override
   Widget build(BuildContext context) {
     final isDark = GlassTheme.brightnessOf(context) == Brightness.dark;
+    final effectiveSurfaceStyle = widget.surfaceStyle ??
+        InheritedGlassSurfaceStyle.maybeOf(context) ??
+        GlassSurfaceStyle.glass;
+    final isSolid = effectiveSurfaceStyle == GlassSurfaceStyle.solid;
 
     final defaultTextStyle = TextStyle(
-      color: isDark
-          ? const Color.fromRGBO(255, 255, 255, 0.9)
-          : const Color.fromRGBO(0, 0, 0, 0.9),
+      color: isSolid
+          ? (isDark
+              ? CupertinoColors.label.darkColor
+              : CupertinoColors.label.color)
+          : (isDark
+              ? const Color.fromRGBO(255, 255, 255, 0.9)
+              : const Color.fromRGBO(0, 0, 0, 0.9)),
       fontSize: 16,
       height: 1.2,
     );
 
     final defaultPlaceholderStyle = TextStyle(
-      color: isDark
-          ? const Color.fromRGBO(255, 255, 255, 0.5)
-          : const Color.fromRGBO(0, 0, 0, 0.5),
+      color: isSolid
+          ? (isDark
+              ? CupertinoColors.placeholderText.darkColor
+              : CupertinoColors.placeholderText.color)
+          : (isDark
+              ? const Color.fromRGBO(255, 255, 255, 0.5)
+              : const Color.fromRGBO(0, 0, 0, 0.5)),
       fontSize: 16,
     );
 
@@ -650,6 +780,13 @@ class _GlassTextFieldState extends State<GlassTextField> {
             onTapOutside: widget.onTapOutside ??
                 (event) => FocusManager.instance.primaryFocus?.unfocus(),
             inputFormatters: widget.inputFormatters,
+            textCapitalization: widget.textCapitalization,
+            autofillHints: widget.autofillHints,
+            autocorrect: widget.autocorrect,
+            enableSuggestions: widget.enableSuggestions,
+            selectionControls: widget.selectionControls,
+            contextMenuBuilder: widget.contextMenuBuilder,
+            magnifierConfiguration: widget.magnifierConfiguration,
             style: defaultTextStyle.merge(widget.textStyle),
             placeholder: widget.placeholder,
             placeholderStyle:
@@ -662,9 +799,20 @@ class _GlassTextFieldState extends State<GlassTextField> {
         // Suffix icon
         if (widget.suffixIcon != null) ...[
           SizedBox(width: widget.iconSpacing),
-          GestureDetector(
-            onTap: widget.onSuffixTap,
-            child: widget.suffixIcon,
+          // Its own button node while tappable, so the tap is not merged
+          // into the field and a screen reader can reach it. A Semantics
+          // inside the icon (as GlassPasswordField sets) merges into it. The
+          // wrapper stays in the tree when the tap goes away so a suffix that
+          // animates (GlassSearchBar's clear button) is not remounted.
+          Semantics(
+            container: widget.onSuffixTap != null,
+            button: widget.onSuffixTap != null ? true : null,
+            label:
+                widget.onSuffixTap != null ? widget.suffixSemanticLabel : null,
+            child: GestureDetector(
+              onTap: widget.onSuffixTap,
+              child: widget.suffixIcon,
+            ),
           ),
         ],
       ],
@@ -702,46 +850,71 @@ class _GlassTextFieldState extends State<GlassTextField> {
       );
     }
 
-    // Inherit quality from parent layer if not explicitly set
-    final effectiveQuality = GlassThemeHelpers.resolveQuality(
-      context,
-      widgetQuality: widget.quality,
-    );
+    Widget surfaceWidget;
+    if (isSolid) {
+      assert(() {
+        if (widget.settings != null || widget.quality != null) {
+          debugPrint(
+            'GlassTextField: `settings` / `quality` have no effect when '
+            '`surfaceStyle` is GlassSurfaceStyle.solid (a solid field is a '
+            'flat recessed well and does not use the glass shader).',
+          );
+        }
+        return true;
+      }());
 
-    // Apply glass effect
-    // iOS 26: wrap in GlassGlow only when interactionBehavior includes glow.
-    // _wrapWithGlow skips the widget entirely when glow is suppressed,
-    // saving 3 widget/render-object allocations — same pattern as GlassTabBar.bottom.
-    Widget glassWidget = AdaptiveGlass(
-      shape: widget.shape,
-      settings: GlassThemeHelpers.resolveSettings(
+      surfaceWidget = DecoratedBox(
+        decoration: ShapeDecoration(
+          color: widget.color ?? resolveGlassSolidWellColor(context),
+          shape: widget.shape,
+        ),
+        child: textFieldContent,
+      );
+    } else {
+      // Inherit quality from parent layer if not explicitly set
+      final effectiveQuality = GlassThemeHelpers.resolveQuality(
         context,
-        explicit: widget.settings,
-      ),
-      quality: effectiveQuality,
-      useOwnLayer: widget.useOwnLayer,
-      child: _wrapWithGlow(textFieldContent, isDark),
-    );
-
-    // GlassGlowLayer is now automatically provided by GlassGlow internally.
-
-    // iOS 26: animate scale on press — field squishes/inflates on tap, springs back on release.
-    // Only active when interactionBehavior includes scale.
-    if (widget.interactionBehavior.hasScale) {
-      glassWidget = AnimatedScale(
-        scale: _isPressed ? widget.pressScale : 1.0,
-        duration: const Duration(milliseconds: 220),
-        curve: Curves.easeOutCubic,
-        child: glassWidget,
+        widgetQuality: widget.quality,
       );
 
-      // Wrap with Listener to capture pointer down/up state for the bounce animation
-      glassWidget = Listener(
-        onPointerDown: (_) => setState(() => _isPressed = true),
-        onPointerUp: (_) => setState(() => _isPressed = false),
-        onPointerCancel: (_) => setState(() => _isPressed = false),
-        child: glassWidget,
+      // Apply glass effect
+      // iOS 26: wrap in GlassGlow only when interactionBehavior includes glow.
+      // _wrapWithGlow skips the widget entirely when glow is suppressed,
+      // saving 3 widget/render-object allocations — same pattern as GlassTabBar.bottom.
+      surfaceWidget = AdaptiveGlass(
+        shape: widget.shape,
+        settings: GlassThemeHelpers.resolveSettings(
+          context,
+          explicit: widget.settings,
+        ),
+        quality: effectiveQuality,
+        useOwnLayer: widget.useOwnLayer,
+        child: _wrapWithGlow(textFieldContent, isDark),
       );
+
+      // GlassGlowLayer is now automatically provided by GlassGlow internally.
+
+      // iOS 26: animate scale on press — field squishes/inflates on tap, springs back on release.
+      // Only active when interactionBehavior includes scale.
+      if (widget.interactionBehavior.hasScale) {
+        surfaceWidget = AnimatedScale(
+          scale: _isPressed ? widget.pressScale : 1.0,
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOutCubic,
+          child: surfaceWidget,
+        );
+
+        // Wrap with Listener to capture pointer down/up state for the bounce animation.
+        // The Listener stays in the pointer-down hit test path, so the matching
+        // up / cancel can arrive after the field has been disposed (e.g. the
+        // press popped the route) — guard every callback with `mounted`.
+        surfaceWidget = Listener(
+          onPointerDown: (_) => _setPressed(true),
+          onPointerUp: (_) => _setPressed(false),
+          onPointerCancel: (_) => _setPressed(false),
+          child: surfaceWidget,
+        );
+      }
     }
 
     // ── Focus ring (keyboard navigation) ─────────────────────────────────────
@@ -765,7 +938,7 @@ class _GlassTextFieldState extends State<GlassTextField> {
         child: GlassFocusRegion.observe(
           focusNode: _focusNode,
           shape: ringShape,
-          child: _wrapWithConstraints(glassWidget),
+          child: _wrapWithConstraints(surfaceWidget),
         ),
       ),
     );

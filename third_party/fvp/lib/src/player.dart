@@ -172,14 +172,30 @@ class Player {
     Libfvp.registerType(nativeHandle, 0, false);
   }
 
-  /// Release resources
-  void dispose() async {
+  /// Release resources.
+  void dispose() => unawaited(disposeAsync());
+
+  /// Release resources and wait for native teardown to finish.
+  ///
+  /// 【694：上游 fvp 0.40.0 "make player disposal awaitable" 移植】旧
+  /// `void dispose() async` 只能 fire-and-forget——调用方的 Future.sync
+  /// 只同步到第一个 await，「返回」≠删除完成（真机 MDK→MPV 切换闪退根因）。
+  Future<void> disposeAsync() async {
     if (_pp == nullptr) {
       textureId.dispose();
       return;
     }
     // await: ensure no player ref in fvp plugin before mdkPlayerAPI_delete() in dart
     await updateTexture(width: -1);
+    // 694 闪退根治：updateTexture(-1)→ReleaseRT 只覆盖 texture 输出（按 texId
+    // erase）；surfaceView 输出（TV 默认）无 texId，erase 靠 FvpVideoView 异步
+    // dispose()/surfaceDestroyed，可能**晚于** mdkPlayerAPI_delete → ~TexturePlayer
+    // 的 reset 作用在已释放 player → SIGSEGV。这里在 delete 前按 handle 强制
+    // erase（~TexturePlayer 在存活 player 上 reset），让迟到的 surfaceDestroyed
+    // 查无此 player 安全 no-op。await 保证 erase 完成再 delete。
+    try {
+      await FvpPlatform.instance.detachPlayer(nativeHandle);
+    } catch (_) {}
     state = PlaybackState.stopped;
     Libfvp.unregisterPort(nativeHandle);
     _eventCb.close();
@@ -210,6 +226,12 @@ class Player {
     if ((textureId.value ?? -1) >= 0) {
       await FvpPlatform.instance.releaseTexture(nativeHandle, textureId.value!);
       textureId.value = null;
+    }
+    // Releasing a texture must not wait for media/video size. That future may
+    // never complete when an in-flight load is cancelled by disposal.
+    // 【694：上游 fvp 0.40.0 移植——无媒体时 updateTexture(-1) 会永久挂等】
+    if ((width != null && width <= 0) || (height != null && height <= 0)) {
+      return -1;
     }
     final size = await _videoSize.future;
     if (size == null) {

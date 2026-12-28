@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:himi_syncwatch/core/ui_tokens.dart';
 import 'package:himi_syncwatch/models/app_settings.dart';
 import 'package:himi_syncwatch/models/emby_server_config.dart';
 import 'package:himi_syncwatch/providers/emby_provider.dart';
@@ -15,6 +16,8 @@ import 'package:himi_syncwatch/widgets/server_title_dropdown.dart';
 import 'package:himi_syncwatch/widgets/tv/tv_remote_shell.dart';
 
 import '../helpers/test_fakes.dart';
+import 'package:himi_syncwatch/widgets/tintable_icon.dart';
+import '../helpers/tintable_finder.dart';
 
 EmbyServerConfig _server(String id, String name) => EmbyServerConfig(
       id: id,
@@ -27,9 +30,14 @@ EmbyServerConfig _server(String id, String name) => EmbyServerConfig(
     );
 
 /// 顶栏导航项图标 finder：标题胶囊同用 `dns_outlined`（size 18），
-/// 按导航项的 20 号图标尺寸限定，避免撞图标歧义。
+/// 按导航项图标尺寸限定，避免撞图标歧义。
+/// 705：图标换自绘 PNG 后双模定位（Material Icon / TintableIcon）。
+/// 716-718：尺寸按素材墨迹反算（UiTokens.tvIconSizeFor），不再固定常量——
+/// finder 改为「任意 TintableIcon 都算，靠 fallback/icon 区分」。
 Finder _navIcon(IconData icon) => find.byWidgetPredicate(
-      (w) => w is Icon && w.icon == icon && w.size == 20,
+      (w) =>
+          (w is Icon && w.icon == icon) ||
+          (w is TintableIcon && w.fallback == icon),
     );
 
 Widget _host({
@@ -79,12 +87,12 @@ void main() {
       for (var i = 1; i < kShellNavLabels.length; i++) {
         if (i == TvTopNavBar.hiddenAgoraIndex) continue;
         expect(find.text(kShellNavLabels[i]), findsNothing);
-        expect(find.byIcon(kShellNavIcons[i]), findsWidgets);
+        expect(findTintableIcon(kShellNavIcons[i]), findsWidgets);
         expect(find.bySemanticsLabel(kShellNavLabels[i]), findsOneWidget);
       }
       // TV 模式隐藏声网配置入口：图标与语义标签均不渲染
       expect(
-        find.byIcon(kShellNavIcons[TvTopNavBar.hiddenAgoraIndex]),
+        findTintableIcon(kShellNavIcons[TvTopNavBar.hiddenAgoraIndex]),
         findsNothing,
       );
       expect(
@@ -94,7 +102,7 @@ void main() {
       // 搜索常驻顶栏；TV 模式取消房间模式，无房间入口
       expect(find.byIcon(Icons.meeting_room_outlined), findsNothing);
       // 无已认证服务器时不显示搜索入口
-      expect(find.byIcon(Icons.search), findsNothing);
+      expect(findTintableIcon(Icons.search), findsNothing);
     } finally {
       semantics.dispose();
     }
@@ -378,8 +386,8 @@ void main() {
     );
     await tester.pump();
 
-    expect(find.byIcon(Icons.search), findsOneWidget);
-    await tester.tap(find.byIcon(Icons.search));
+    expect(findTintableIcon(Icons.search), findsOneWidget);
+    await tester.tap(findTintableIcon(Icons.search));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 350)); // push 转场
     await tester.pump();

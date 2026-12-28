@@ -5,11 +5,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:himi_syncwatch/models/app_settings.dart';
 import 'package:himi_syncwatch/models/category_filter.dart';
+import 'package:himi_syncwatch/models/emby_server_config.dart';
 import 'package:himi_syncwatch/models/media_item.dart';
 import 'package:himi_syncwatch/providers/emby_provider.dart';
 import 'package:himi_syncwatch/providers/settings_provider.dart';
 import 'package:himi_syncwatch/screens/category/category_screen.dart';
-import 'package:himi_syncwatch/services/poster_palette.dart';
 import 'package:himi_syncwatch/widgets/emby_image.dart';
 import 'package:himi_syncwatch/widgets/glass/glass_container.dart';
 
@@ -20,11 +20,15 @@ Future<void> _pumpScreen(
   FakeEmbyService? emby,
   AppSettings settings = const AppSettings(),
   String collectionType = 'movies',
+  EmbyServerConfig? config,
 }) async {
   final container = ProviderContainer(
     overrides: [
       settingsProvider.overrideWith((ref) => FakeSettingsNotifier(settings)),
       embyServiceProvider.overrideWith((ref) => emby ?? FakeEmbyService()),
+      if (config != null)
+        embyConfigProvider.overrideWith(
+            (ref) => EmbyConfigNotifier()..setConfig(config)),
     ],
   );
   addTearDown(container.dispose);
@@ -142,11 +146,11 @@ void main() {
           reason: '超宽封顶 14 列');
     });
 
-    test('自动：非 TV 分支与旧逻辑一致（宽屏 /180，窄屏 4）', () {
-      expect(CategoryScreen.gridColumns(width: 960, tvMode: false), 5);
-      expect(CategoryScreen.gridColumns(width: 1800, tvMode: false), 10);
+    test('自动：非 TV 分支（703e B1 加密：宽屏 /153，窄屏 /78）', () {
+      expect(CategoryScreen.gridColumns(width: 960, tvMode: false), 6);
+      expect(CategoryScreen.gridColumns(width: 1800, tvMode: false), 11);
       expect(CategoryScreen.gridColumns(width: 601, tvMode: false), 3);
-      expect(CategoryScreen.gridColumns(width: 500, tvMode: false), 4);
+      expect(CategoryScreen.gridColumns(width: 500, tvMode: false), 6);
       expect(CategoryScreen.gridColumns(width: 380, tvMode: false), 4);
       expect(CategoryScreen.gridColumns(width: 9600, tvMode: false), 12,
           reason: '非 TV 宽屏封顶 12 列');
@@ -192,30 +196,26 @@ void main() {
       return container.decoration! as BoxDecoration;
     }
 
-    testWidgets('未设主题色：整页保持应用底色（现状零变化）', (tester) async {
+    testWidgets('未设主题色：背景透明透出 wash（N44）', (tester) async {
       await _pumpScreen(tester);
-      final gradient = _backgroundDecoration(tester).gradient!;
-      final base = Theme.of(tester.element(find.byType(CategoryScreen)))
-          .scaffoldBackgroundColor;
-
-      expect(gradient.colors, everyElement(base),
-          reason: 'accent=null 时 pageGradient 全段 base');
+      final deco = _backgroundDecoration(tester);
+      // N44：页面背景透明——main_shell 海报氛围 wash 透出（非首页同款）。
+      expect(deco.color, Colors.transparent, reason: 'N44 透明透出 wash');
+      expect(deco.gradient, isNull, reason: '页面不再自渲染渐变');
     });
 
-    testWidgets('设主题色：渐变首色 = darkenForPage(主题色)', (tester) async {
+    testWidgets('设主题色：背景透明无强染（N44）', (
+      tester,
+    ) async {
       await _pumpScreen(
         tester,
         settings: const AppSettings(themeColor: 0xFF6366F1),
       );
-      final gradient = _backgroundDecoration(tester).gradient!;
+      final deco = _backgroundDecoration(tester);
 
-      expect(
-        gradient.colors.first,
-        PosterPalette.darkenForPage(const Color(0xFF6366F1)),
-        reason: '三段渐变顶部为主色调暗色',
-      );
-      expect(gradient.colors.first, isNot(gradient.colors.last),
-          reason: '渐变应有主色→底色过渡');
+      // N41/N44：主题色不得染背景——页面透明透出海报 wash。
+      expect(deco.color, Colors.transparent, reason: 'N44 透明透出 wash');
+      expect(deco.gradient, isNull, reason: '主题色退出背景（无自渲染渐变）');
     });
   });
 
@@ -378,6 +378,57 @@ void main() {
 
       expect(find.text('筛选无匹配项'), findsOneWidget);
       expect(find.text('暂无内容'), findsNothing);
+    });
+  });
+
+  group('飞牛影视（拍板 700：去 tab + 官方八维筛选）', () {
+    EmbyServerConfig fnosConfig() => EmbyServerConfig(
+          id: 'cfg1',
+          serverType: ServerTypes.fnos,
+          serverUrl: 'http://nas:8005',
+          serverName: '飞牛',
+          serverId: 's1',
+          username: 'u',
+        );
+
+    testWidgets('库页隐藏「全部/电影/剧集」tab（库是啥显示啥）', (tester) async {
+      final emby = FakeEmbyService(
+        items: [MediaItem(id: 'm1', name: '片', type: 'Movie', posterUrl: '')],
+      );
+      // 'all' 库在 Emby 下显示三 tab（对照见「类型范围变更」用例）
+      await _pumpScreen(tester,
+          emby: emby, collectionType: 'all', config: fnosConfig());
+      expect(find.text('全部'), findsNothing, reason: '飞牛去掉类型 tab');
+      expect(find.text('电影'), findsNothing);
+      expect(find.text('剧集'), findsNothing);
+      expect(find.text('片'), findsOneWidget, reason: '列表正常渲染');
+    });
+
+    testWidgets('八维筛选确认后 filterTags 下传服务端（genres int 标量）',
+        (tester) async {
+      final emby = FakeEmbyService(
+        items: [MediaItem(id: 'm1', name: '片', type: 'Movie', posterUrl: '')],
+        filterOptions: const MediaFilterOptions(
+          groups: [
+            MediaFilterGroup(
+              id: MediaFilterGroup.idGenres,
+              label: '类型',
+              options: [MediaFilterChoice(value: '3', label: '动画')],
+            ),
+          ],
+        ),
+      );
+      await _pumpScreen(tester,
+          emby: emby, collectionType: 'all', config: fnosConfig());
+
+      await tester.tap(find.byKey(const Key('categoryFilterButton')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('filterChoice_genres_3')));
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('filterConfirmButton')));
+      await tester.pumpAndSettle();
+
+      expect(emby.lastGetItemsFilterTags, {'genres': 3});
     });
   });
 }

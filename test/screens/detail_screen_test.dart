@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -10,19 +11,26 @@ import 'package:himi_syncwatch/models/media_item.dart';
 import 'package:himi_syncwatch/models/app_settings.dart';
 import 'package:himi_syncwatch/providers/agora_provider.dart';
 import 'package:himi_syncwatch/providers/emby_provider.dart';
+import 'package:himi_syncwatch/providers/hero_ratings_provider.dart';
 import 'package:himi_syncwatch/providers/media_state_override_provider.dart';
-import 'package:himi_syncwatch/providers/palette_provider.dart';
 import 'package:himi_syncwatch/providers/playback_report_provider.dart';
 import 'package:himi_syncwatch/providers/room_provider.dart';
 import 'package:himi_syncwatch/providers/settings_provider.dart';
 import 'package:himi_syncwatch/providers/track_provider.dart';
 import 'package:himi_syncwatch/screens/detail/detail_screen.dart';
 import 'package:himi_syncwatch/screens/detail/series_sections.dart';
+import 'package:himi_syncwatch/screens/detail/media_details_section.dart';
+import 'package:himi_syncwatch/screens/shell/main_shell.dart';
 import 'package:himi_syncwatch/widgets/emby_image.dart';
 import 'package:himi_syncwatch/widgets/glass/glass_container.dart';
+import 'package:himi_syncwatch/widgets/dots_ellipsis_text.dart';
+import 'package:himi_syncwatch/widgets/home_hero_carousel.dart';
+import 'package:himi_syncwatch/widgets/ratings_badge_row.dart';
 import 'package:himi_syncwatch/widgets/tv/tv_focusable.dart';
 
 import '../helpers/test_fakes.dart';
+import '../helpers/tintable_finder.dart';
+import 'package:flutter/foundation.dart' show debugDefaultTargetPlatformOverride;
 
 const _posterUrl = 'https://emby.test/Items/m1/Images/Primary';
 
@@ -40,6 +48,7 @@ Future<ProviderContainer> _pumpDetail(
   bool tv = false,
   bool roomMode = false,
   MediaItem? item,
+  Brightness brightness = Brightness.dark,
 }) async {
   final targetItem = item ?? _item;
   final container = ProviderContainer(
@@ -48,6 +57,7 @@ Future<ProviderContainer> _pumpDetail(
           tv ? const AppSettings(tvMode: true) : const AppSettings())),
       embyServiceProvider
           .overrideWith((ref) => emby ?? FakeEmbyService(item: targetItem)),
+      heroRatingsServiceProvider.overrideWithValue(fakeHeroRatingsService()),
     ],
   );
   addTearDown(container.dispose);
@@ -56,7 +66,7 @@ Future<ProviderContainer> _pumpDetail(
     UncontrolledProviderScope(
       container: container,
       child: MaterialApp(
-        theme: ThemeData.dark(),
+        theme: ThemeData(brightness: brightness),
         home: DetailScreen(itemId: targetItem.id, roomMode: roomMode),
       ),
     ),
@@ -84,7 +94,6 @@ Future<ProviderContainer> _pumpDetailInRouter(
           .overrideWith((ref) => FakeSettingsNotifier(AppSettings(tvMode: tv))),
       embyServiceProvider
           .overrideWith((ref) => emby ?? FakeEmbyService(item: item)),
-      posterTrioProvider(_posterUrl).overrideWith((ref) async => null),
       ...extraOverrides,
     ],
   );
@@ -161,7 +170,7 @@ class _SeqItemFakeService extends FakeEmbyService {
   int calls = 0;
 
   @override
-  Future<MediaItem?> getItemDetails(String id) async {
+  Future<MediaItem?> getItemDetails(String id, {bool light = false}) async {
     final r = calls < sequence.length ? sequence[calls] : sequence.last;
     calls++;
     return r;
@@ -169,28 +178,26 @@ class _SeqItemFakeService extends FakeEmbyService {
 }
 
 void main() {
-  testWidgets('非 TV：正文铺虚化氛围底图 + 压暗罩，顶部海报保持清晰', (tester) async {
+  testWidgets('非 TV：背景交全局沉浸式氛围层（无页面内背景图层），顶部海报清晰',
+      (tester) async {
     await _pumpDetail(tester);
 
-    // 正文氛围层（低分模糊图 + 压暗罩）存在
-    expect(find.byKey(const Key('detailAmbientImage')), findsOneWidget);
-    expect(find.byKey(const Key('detailAmbientScrim')), findsOneWidget);
-
-    // 页面背景不再使用纯色渐变（改为底色打底）
-    final container = tester
-        .widget<AnimatedContainer>(find.byKey(const Key('detailBackground')));
-    final decoration = container.decoration! as BoxDecoration;
-    expect(decoration.gradient, isNull, reason: '方案 A：正文改用虚化底图，不再叠加纯色渐变');
-
-    // 顶部海报仍是清晰原图（SliverAppBar 内），未被 TV 整页方案替换
-    expect(find.byKey(const Key('detailBackdrop')), findsNothing);
+    // 700（背景方案换代）：详情背景 = 全局氛围渐变（该片背景图色源），
+    // 页面内不再铺背景图层/压暗罩。
+    expect(find.byKey(const Key('detailAmbientImage')), findsNothing);
+    expect(find.byKey(const Key('detailAmbientScrim')), findsNothing);
+    expect(find.byKey(const Key('detailBackdrop')), findsNothing,
+        reason: '整页大图退役（全局氛围层承担背景）');
     expect(find.byKey(const Key('detailBackdropScrim')), findsNothing);
+
+    // 顶部海报仍是清晰原图（SliverAppBar 内）
     expect(
       find.descendant(
-        of: find.byType(FlexibleSpaceBar),
+        of: find.byKey(const Key('detailHeroBlock')),
         matching: find.byType(EmbyImage),
       ),
       findsOneWidget,
+      reason: '698 N11：过渡回退 v1.6.14 原版——单层清晰图（cover 满幅）',
     );
     expect(find.text('测试影片'), findsWidgets);
   });
@@ -199,7 +206,7 @@ void main() {
     await _pumpDetail(tester);
 
     final backCapsule = find.ancestor(
-      of: find.byIcon(Icons.arrow_back),
+      of: findTintableIcon(Icons.arrow_back),
       matching: find.byType(GlassContainer),
     );
     expect(backCapsule, findsOneWidget,
@@ -210,42 +217,40 @@ void main() {
 
   // ---- TV 详情页：海报整页背景 + 操作行合排 ----
 
-  group('TV 海报背景与操作行合排', () {
-    testWidgets('TV：透明渐变，整页海报背景 + 压暗罩', (tester) async {
+  group('TV 详情页背景与操作行合排', () {
+    testWidgets('729：TV 详情页也铺清晰主图（与手机/Windows 一致）', (tester) async {
       await _pumpDetail(tester, tv: true);
 
-      final container = tester
-          .widget<AnimatedContainer>(find.byKey(const Key('detailBackground')));
-      final decoration = container.decoration! as BoxDecoration;
-      expect(decoration.gradient, isNull, reason: 'TV 背景由海报 Stack 承担，不再用页面渐变');
+      // 背景仍交全局氛围层（页面内无整页大图 key）。
+      expect(find.byKey(const Key('detailBackdrop')), findsNothing);
+      expect(find.byKey(const Key('detailBackdropScrim')), findsNothing);
 
-      // 整页海报图层 + 上浅下深压暗罩存在
-      expect(find.byKey(const Key('detailBackdrop')), findsOneWidget);
-      expect(find.byKey(const Key('detailBackdropScrim')), findsOneWidget);
-
-      // SliverAppBar flexibleSpace 不再重复铺海报（与整页背景连成一张图）
+      // 729：SliverAppBar flexibleSpace 内铺清晰主图（backdrop）。
       expect(
         find.descendant(
-          of: find.byType(FlexibleSpaceBar),
+          of: find.byKey(const Key('detailHeroBlock')),
           matching: find.byType(EmbyImage),
         ),
-        findsNothing,
+        findsOneWidget,
+        reason: '729：TV 也渲染 hero 主图，与 Windows 一致',
       );
     });
 
     testWidgets('非 TV 回归：氛围底图在、海报仍在 AppBar 内', (tester) async {
       await _pumpDetail(tester);
 
-      expect(find.byKey(const Key('detailAmbientImage')), findsOneWidget);
-      expect(find.byKey(const Key('detailAmbientScrim')), findsOneWidget);
+      expect(find.byKey(const Key('detailAmbientImage')), findsNothing,
+          reason: 'N70 blur 层删');
+      expect(find.byKey(const Key('detailAmbientScrim')), findsNothing);
       expect(find.byKey(const Key('detailBackdrop')), findsNothing);
       expect(find.byKey(const Key('detailBackdropScrim')), findsNothing);
       expect(
         find.descendant(
-          of: find.byType(FlexibleSpaceBar),
+          of: find.byKey(const Key('detailHeroBlock')),
           matching: find.byType(EmbyImage),
         ),
         findsOneWidget,
+        reason: '698 N11：过渡回退 v1.6.14 原版——单层清晰图（cover 满幅）',
       );
     });
 
@@ -349,7 +354,6 @@ void main() {
           used = cfg;
           return FakeEmbyService(item: _item);
         }),
-        posterTrioProvider(_posterUrl).overrideWith((ref) async => null),
       ],
     );
     addTearDown(container.dispose);
@@ -441,7 +445,7 @@ void main() {
       );
 
       // 简介入口已移至海报（页面顶部），位于开始播放上方
-      final desc = tester.getRect(find.text('简介'));
+      final desc = tester.getRect(find.byIcon(Icons.subject));
       final btn = tester.getRect(find.text('播放'));
       expect(desc.top, lessThan(btn.top), reason: '简介控件在海报上，操作区在正文（其下方）');
 
@@ -503,12 +507,13 @@ void main() {
         findsNothing,
       );
       // 简介控件在海报（顶部），位于开始播放上方
-      final desc = tester.getRect(find.text('简介'));
+      final desc = tester.getRect(find.byIcon(Icons.subject));
       final btn = tester.getRect(find.text('开始播放'));
       expect(desc.top, lessThan(btn.top), reason: '简介入口已移至海报，正文区不再渲染简介块');
     });
 
-    testWidgets('非 TV roomMode：胶囊底栏保留「加入资源」', (tester) async {
+    testWidgets('非 TV roomMode：胶囊底栏保留「加入资源」（783 播放按钮同款玻璃样式）',
+        (tester) async {
       await _pumpDetail(tester, tv: false, roomMode: true);
 
       final scaffold = tester.widget<Scaffold>(find.byType(Scaffold));
@@ -518,6 +523,20 @@ void main() {
             of: find.text('加入资源'), matching: find.byType(GlassContainer)),
         findsOneWidget,
       );
+      // 783：底栏「加入资源」= 播放按钮同款玻璃样式（透明底，不再是紫底实心）。
+      final btn = tester.widget<FilledButton>(
+        find
+            .ancestor(
+                of: find.text('加入资源'), matching: find.byType(FilledButton))
+            .first,
+      );
+      expect(btn.style?.backgroundColor?.resolve(const <WidgetState>{}),
+          Colors.transparent,
+          reason: '透明底玻璃样式（与播放按钮一致）');
+      // 文案保持不变 + 图标 add 24。
+      expect(find.text('加入资源'), findsOneWidget);
+      final icon = tester.widget<Icon>(find.byIcon(Icons.add));
+      expect(icon.size, 24);
       expect(find.text('开始播放'), findsNothing);
     });
   });
@@ -1239,13 +1258,48 @@ void main() {
     );
     await _pumpDetail(tester, item: item, emby: FakeEmbyService(item: item));
 
-    expect(find.text('6.2'), findsOneWidget, reason: '评分');
+    // 评分双显（对齐参考截图）：meta 行 ★6.2 + 评分行 TMDB 徽章 6.2 并存。
+    expect(find.text('6.2'), findsNWidgets(2), reason: '评分（meta 行 + TMDB 徽章）');
     expect(find.text('2026'), findsOneWidget, reason: '年份');
     expect(find.text('1 h 0m'), findsOneWidget, reason: '时长');
     expect(find.text('4K'), findsOneWidget, reason: '分辨率简称');
     expect(find.text('HDR10'), findsWidgets, reason: '视频范围（头部徽章 + 媒体信息卡）');
     expect(find.text('1.00 G'), findsWidgets, reason: '视频大小（头部 + 媒体信息卡）');
     expect(find.text('TV-MA'), findsNothing, reason: '官方分级已从附加信息行移除');
+  });
+
+  testWidgets('详情页评分行（698）：TMDB 种子徽章渲染', (tester) async {
+    // 有 communityRating：评分行出 TMDB 徽章（种子分，本地即得）。
+    // 注：与 meta 行 ★ 双显（对齐参考截图）；详情页含永续动画，独立单 pump。
+    final rated = MediaItem(
+      id: 'm1',
+      name: '测试影片',
+      type: 'Movie',
+      posterUrl: _posterUrl,
+      communityRating: 8.3,
+    );
+    await _pumpDetail(tester, item: rated, emby: FakeEmbyService(item: rated));
+    expect(find.text('8.3'), findsNWidgets(2), reason: 'TMDB 种子徽章 + meta 行');
+  });
+
+  testWidgets('详情页评分行（698）：无任何评分时徽章隐藏', (tester) async {
+    final unrated = MediaItem(
+      id: 'm2',
+      name: '无评分影片',
+      type: 'Movie',
+      posterUrl: _posterUrl,
+    );
+    await _pumpDetail(
+        tester, item: unrated, emby: FakeEmbyService(item: unrated));
+    expect(find.byType(HeroRatingsLoader), findsOneWidget, reason: 'loader 在但渲染为空');
+    expect(
+      find.descendant(
+        of: find.byType(HeroRatingsLoader),
+        matching: find.byType(Text),
+      ),
+      findsNothing,
+      reason: '无评分 → 徽章行零文本',
+    );
   });
 
   testWidgets('顶部附加信息：杜比视界缩写为 DV P5，防过长', (tester) async {
@@ -1688,7 +1742,8 @@ void main() {
 
       final label = tester
           .widget<Text>(find.descendant(of: sea2, matching: find.text('第2季')));
-      expect(label.style?.color, Colors.white70, reason: '文字不随选中变主色');
+      expect(label.style?.color, Colors.white.withValues(alpha: 0.70),
+          reason: 'N46 HimiText 白系：文字不随选中变主色');
       expect(label.style?.fontWeight ?? FontWeight.normal, FontWeight.normal,
           reason: '文字不随选中加粗');
       // 切季联动：第 2 季的集替换第 1 季
@@ -1704,7 +1759,6 @@ void main() {
             .overrideWith((ref) => FakeSettingsNotifier(const AppSettings())),
         embyServiceProvider.overrideWith((ref) => FakeEmbyService(
             item: series, itemsByParent: episodesByParent, seasons: seasons)),
-        posterTrioProvider(_posterUrl).overrideWith((ref) async => null),
       ]);
       addTearDown(container.dispose);
       final router = GoRouter(
@@ -2626,25 +2680,56 @@ void main() {
     });
   });
 
+  group('762 整体滚动（hero = 滚动内容第一块）', () {
+    testWidgets('hero 与正文同速：拖 120px 位移恰 120px（无盖图分层）', (tester) async {
+      await _pumpDetail(tester);
+      // 结构保证：不再有 SliverAppBar/FlexibleSpaceBar（视差折叠 = 盖图真因）。
+      expect(find.byType(SliverAppBar), findsNothing);
+      expect(find.byType(FlexibleSpaceBar), findsNothing);
+
+      final before =
+          tester.getTopLeft(find.byKey(const Key('detailHeroBlock'))).dy;
+      await tester.drag(
+          find.byKey(const Key('detailHeroBlock')), const Offset(0, -60));
+      await tester.pump();
+      final after =
+          tester.getTopLeft(find.byKey(const Key('detailHeroBlock'))).dy;
+      expect(before - after, closeTo(60, 1),
+          reason: '同速 1× 整体滚动（视差折叠时代图只走 ~30px）');
+    });
+  });
+
   group('TV 适配：横幅与字号', () {
     // 详情页含永续动画（settle 会超时），各断言用独立单 pump 用例
-    testWidgets('TV 横幅 expandedHeight=220', (tester) async {
+    testWidgets('TV 横幅 expandedHeight=detailHeightOf(wide)（729：与桌面一致）', (tester) async {
       await _pumpDetail(tester, tv: true);
-      final bar = tester.widget<SliverAppBar>(find.byType(SliverAppBar));
-      expect(bar.expandedHeight, 220, reason: 'TV 540 逻辑高下横幅降高让位正文');
+      final box = tester.widget<SizedBox>(find.byKey(const Key('detailHeroBlock')));
+      expect(
+          box.height,
+          HomeHeroCarousel.detailHeightOf(
+              tester.element(find.byKey(const Key('detailHeroBlock'))),
+              wide: true),
+          reason: '729：TV 详情 hero 也用宽屏 16:9 档，与 Windows 一致');
     });
 
-    testWidgets('非 TV 横幅 expandedHeight=320', (tester) async {
+    testWidgets('非 TV 横幅 expandedHeight=detailHeightOf（698 N7-C 双档）', (tester) async {
       await _pumpDetail(tester, tv: false);
-      final bar = tester.widget<SliverAppBar>(find.byType(SliverAppBar));
-      expect(bar.expandedHeight, 320, reason: '非 TV 保持原横幅高度');
+      final box = tester.widget<SizedBox>(find.byKey(const Key('detailHeroBlock')));
+      // 测试窗默认 800×600：护栏 min(800×0.85, 600×0.65) = 390。
+      expect(box.height, HomeHeroCarousel.detailHeightOf(tester.element(find.byKey(const Key('detailHeroBlock')))),
+          reason: '详情横幅高度走详情档（宽 × 0.85 贴横版背景图 + 视口护栏）');
     });
 
     testWidgets('TV 浮层标题 16、简介正文 14（默认隐藏）', (tester) async {
       await _pumpDetail(tester, tv: true);
-      expect(find.text('这是一段测试简介。'), findsNothing, reason: '简介默认隐藏在海报上');
+      // 698 N13：hero 显示简介预览（DotsEllipsisText 自绘，TV 1 行防溢出）；
+      // 完整正文 Text 只在浮层内。
+      expect(find.text('这是一段测试简介。'), findsNothing,
+          reason: '完整正文只在浮层（hero 预览是自绘文本）');
+      expect(find.byType(DotsEllipsisText), findsOneWidget,
+          reason: 'TV 简介 1 行预览');
 
-      await tester.tap(find.text('简介'));
+      await tester.tap(find.byIcon(Icons.subject));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
       final title = tester.widget<Text>(find.text('简介')).style;
@@ -2656,7 +2741,7 @@ void main() {
 
     testWidgets('非 TV 浮层标题 18、简介正文 14', (tester) async {
       await _pumpDetail(tester, tv: false);
-      await tester.tap(find.text('简介'));
+      await tester.tap(find.byIcon(Icons.subject));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
       final title = tester.widget<Text>(find.text('简介')).style;
@@ -2670,29 +2755,31 @@ void main() {
   group('海报内简介浮层（v1.1.83 默认隐藏）', () {
     testWidgets('默认隐藏：海报有「简介」控件，正文无简介文字', (tester) async {
       await _pumpDetail(tester);
-      expect(find.text('简介'), findsOneWidget, reason: '海报入口控件');
+      expect(find.byIcon(Icons.subject), findsOneWidget, reason: '海报入口控件');
       expect(find.text('这是一段测试简介。'), findsNothing);
     });
 
     testWidgets('点「简介」展开浮层；点「收起」关闭', (tester) async {
       await _pumpDetail(tester);
-      await tester.tap(find.text('简介'));
+      await tester.tap(find.byIcon(Icons.subject));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
       expect(find.text('这是一段测试简介。'), findsOneWidget, reason: '浮层内显示完整简介');
-      // 控件切「收起」+ 浮层收起按钮 = 2 个
-      expect(find.text('收起'), findsNWidgets(2));
+      // 胶囊只留图标（N26）→ 「收起」文字只剩浮层收起按钮 1 个
+      expect(find.text('收起'), findsOneWidget);
+      expect(find.byIcon(Icons.unfold_less), findsOneWidget,
+          reason: '胶囊展开态图标（unfold_less）');
 
-      await tester.tap(find.text('收起').last);
+      await tester.tap(find.text('收起'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
       expect(find.text('这是一段测试简介。'), findsNothing);
-      expect(find.text('简介'), findsOneWidget, reason: '回到海报入口');
+      expect(find.byIcon(Icons.subject), findsOneWidget, reason: '回到海报入口');
     });
 
     testWidgets('点浮层遮罩空白区收起', (tester) async {
       await _pumpDetail(tester);
-      await tester.tap(find.text('简介'));
+      await tester.tap(find.byIcon(Icons.subject));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
 
@@ -2715,11 +2802,13 @@ void main() {
       await _pumpDetail(tester, item: item);
       expect(find.text('简介'), findsNothing);
       expect(find.text('收起'), findsNothing);
+      expect(find.byIcon(Icons.subject), findsNothing,
+          reason: 'overview 为空：简介图标入口不渲染');
     });
 
     testWidgets('TV 打开后焦点移入浮层收起按钮', (tester) async {
       await _pumpDetail(tester, tv: true);
-      await tester.tap(find.text('简介'));
+      await tester.tap(find.byIcon(Icons.subject));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
       final closeFinder = find.byWidgetPredicate((w) =>
@@ -2740,8 +2829,11 @@ void main() {
       logoUrl: logoUrl,
     );
 
-    Finder logoImage() =>
-        find.byWidgetPredicate((w) => w is EmbyImage && w.url == logoUrl);
+    Finder logoImage() => find.byWidgetPredicate(
+        // 698 N4-5：Logo URL 会被按显示宽重写（追加 maxWidth/quality），
+        // 按路径匹配而非精确 URL。
+        (w) => w is EmbyImage &&
+            (w.url ?? '').startsWith('https://emby.test/Items/m1/Images/Logo'));
 
     testWidgets('有 logo：hero 渲染 Logo 图（替换文字片名位置）', (tester) async {
       await _pumpDetail(tester, item: movieWithLogo);
@@ -2778,33 +2870,82 @@ void main() {
     });
   });
 
-  group('hdImageUrlFor（TV 整页背景按需取图）', () {
-    const backdrop =
-        'https://e.test/Items/1/Images/Backdrop?maxHeight=400&tag=abc';
+  group('详情演职员（700 飞牛 person/list）', () {
+    testWidgets('people 非空渲染横滚卡片（头像/姓名/角色）', (tester) async {
+      final item = MediaItem(
+        id: 'm1',
+        name: '测试影片',
+        type: 'Movie',
+        posterUrl: _posterUrl,
+        people: const [
+          MediaPerson(name: '锦织博', job: 'Director', order: 1),
+          MediaPerson(
+              name: '阿部敦', role: 'Kamijou Touma (voice)', order: 2),
+        ],
+      );
+      await _pumpDetail(tester, item: item, emby: FakeEmbyService(item: item));
+      expect(find.text('演职员'), findsOneWidget);
+      expect(find.text('锦织博'), findsOneWidget);
+      expect(find.text('阿部敦'), findsOneWidget);
+      expect(find.text('Kamijou Touma (voice)'), findsOneWidget);
+    });
+  });
 
-    test('大屏目标宽被夹到上限 1280，并追加 quality', () {
-      final url = DetailScreen.hdImageUrlFor(backdrop, 1920)!;
-      expect(url, contains('maxWidth=1280'));
-      expect(url, isNot(contains('maxHeight=400')));
-      expect(url, contains('quality=85'));
+  group('剧集单集多版本（700·③：getItemSources 批量补齐）', () {
+    testWidgets('选中集多版本 → 「可用版本」栏显示版本行并可切换', (tester) async {
+      final series = MediaItem(
+          id: 'tv1', name: '剧', type: 'Series', posterUrl: _posterUrl);
+      final ep = MediaItem(
+        id: 'ep1',
+        name: '第1集',
+        type: 'Episode',
+        posterUrl: _posterUrl,
+        parentId: 'tv1',
+        indexNumber: 1,
+        parentIndexNumber: 1,
+      );
+      final emby = FakeEmbyService(
+        item: series,
+        itemsByParent: {
+          'tv1': [ep],
+        },
+      )..itemSources = [
+          MediaSource(id: 's1', name: '1080p版'),
+          MediaSource(id: 's2', name: '4K版'),
+        ];
+      await _pumpDetail(tester, item: series, emby: emby);
+      await tester.pumpAndSettle();
+
+      expect(find.text('可用版本'), findsOneWidget,
+          reason: '剧集选中集多版本时版本栏应显示（此前只看 ep.mediaSources 恒空）');
+      expect(find.text('1080p版'), findsWidgets);
+      expect(find.text('4K版'), findsWidgets);
+
+      // 批量补齐按集拉取版本（getItemSources('ep1')）。
+      expect(emby.lastItemSourcesId, 'ep1');
     });
 
-    test('小目标宽被抬到下限 720', () {
-      final url = DetailScreen.hdImageUrlFor(backdrop, 200)!;
-      expect(url, contains('maxWidth=720'));
-    });
-
-    test('已带 quality 参数不重复追加', () {
-      final url = DetailScreen.hdImageUrlFor(
-          'https://e.test/Items/1/Images/Backdrop?maxHeight=400&quality=70',
-          1000)!;
-      expect('quality='.allMatches(url).length, 1);
-      expect(url, contains('maxWidth=1000'));
-    });
-
-    test('空 URL 返回 null', () {
-      expect(DetailScreen.hdImageUrlFor(null, 1000), isNull);
-      expect(DetailScreen.hdImageUrlFor('', 1000), isNull);
+    testWidgets('单集单版本 → 版本栏不显示', (tester) async {
+      final series = MediaItem(
+          id: 'tv1', name: '剧', type: 'Series', posterUrl: _posterUrl);
+      final ep = MediaItem(
+        id: 'ep1',
+        name: '第1集',
+        type: 'Episode',
+        posterUrl: _posterUrl,
+        parentId: 'tv1',
+        indexNumber: 1,
+        parentIndexNumber: 1,
+      );
+      final emby = FakeEmbyService(
+        item: series,
+        itemsByParent: {
+          'tv1': [ep],
+        },
+      )..itemSources = [MediaSource(id: 's1', name: '唯一版')];
+      await _pumpDetail(tester, item: series, emby: emby);
+      await tester.pumpAndSettle();
+      expect(find.text('可用版本'), findsNothing);
     });
   });
 
@@ -3569,10 +3710,11 @@ void main() {
   });
 
   group('详情页顶部压暗罩（v1.2.21 底边归零）', () {
-    test('heroScrimGradient 文字区 0x4D、底边透明', () {
+    test('762 heroScrimGradient 单源 60%、底边透明（与首页同值）', () {
       final g = DetailScreen.heroScrimGradient;
-      expect(g.colors[2], const Color(0x4D000000));
-      expect(g.colors[3], const Color(0x4D000000));
+      expect(g, same(HomeHeroCarousel.scrimGradient), reason: '单源常量（防观感分家）');
+      expect(g.colors[2], const Color(0x99000000));
+      expect(g.colors[3], const Color(0x99000000));
       expect(g.colors.last, Colors.transparent);
       expect(g.stops!.last, 1.0);
     });
@@ -3582,6 +3724,254 @@ void main() {
       for (final s in DetailScreen.heroTextShadows) {
         expect(s.blurRadius, lessThanOrEqualTo(6));
       }
+    });
+  });
+
+  group('698 N7-A/B 详情 hero 构图（满幅 cover + 窄带渐隐）', () {
+    testWidgets('封面兜底：满幅 cover 一层图（backdrop 缺席用 posterUrl）', (tester) async {
+      await _pumpDetail(tester, item: _item);
+      final heroImages = find.descendant(
+        of: find.byKey(const Key('detailHeroBlock')),
+        matching: find.byType(EmbyImage),
+      );
+      expect(heroImages, findsOneWidget,
+          reason: '698 N11：过渡回退 v1.6.14 原版——单层清晰图（cover 满幅）');
+      final img = tester.widget<EmbyImage>(heroImages.first);
+      expect(img.fit, BoxFit.cover, reason: 'cover 满幅（居中裁切）');
+    });
+
+    testWidgets('有 backdrop：横版背景图满幅 cover（N7-A 详情=横图）', (tester) async {
+      final item = MediaItem(
+        id: 'm1',
+        name: '测试影片',
+        type: 'Movie',
+        posterUrl: _posterUrl,
+        backdropUrl: 'https://emby.test/Items/m1/Images/Backdrop?maxHeight=400&tag=b',
+      );
+      await _pumpDetail(tester, item: item);
+      final heroImages = find.descendant(
+        of: find.byKey(const Key('detailHeroBlock')),
+        matching: find.byType(EmbyImage),
+      );
+      expect(heroImages, findsOneWidget,
+          reason: '698 N11：过渡回退 v1.6.14 原版——单层清晰图');
+      final img = tester.widget<EmbyImage>(heroImages.first);
+      expect(img.fit, BoxFit.cover);
+      expect(img.url, contains('Backdrop'), reason: '优先横版背景图');
+    });
+
+    testWidgets('详情评分行在简介行下方 + 胶囊贴简介右下（698 N13）', (tester) async {
+      await _pumpDetail(tester, item: _item);
+      final badgeRow = find.descendant(
+        of: find.byType(HeroRatingsLoader),
+        matching: find.byType(RatingsBadgeRow),
+      );
+      final overview = find.byType(DotsEllipsisText);
+      final overviewBtn = find.ancestor(
+          of: find.byIcon(Icons.subject), matching: find.byType(GlassContainer));
+      expect(badgeRow, findsOneWidget);
+      expect(overview, findsOneWidget);
+      expect(overviewBtn, findsOneWidget);
+      final badgeY = tester.getTopLeft(badgeRow).dy;
+      final overviewY = tester.getTopLeft(overview).dy;
+      expect(badgeY, greaterThan(overviewY),
+          reason: '评分行移到简介行下方（698 N13）');
+      // 698 N31：图标胶囊**紧跟末行文字结尾 +6px**（不再贴右缘固定位）。
+      final overviewRect = tester.getRect(overview);
+      final capsuleRect = tester.getRect(overviewBtn);
+      expect(overviewRect.width, greaterThan(300),
+          reason: '首行满宽（首行无内缩）');
+      // 期望末行行尾 = DotsEllipsisText 同源排版计算（fixture 短文本单行）。
+      const style = TextStyle(color: Colors.white70, fontSize: 13, height: 1.5);
+      final painter = DotsEllipsisText.buildPainter(
+        text: _item.overview!,
+        maxWidth: overviewRect.width - 48,
+        style: style,
+        maxLines: 1,
+        textAlign: TextAlign.left,
+        textDirection: TextDirection.ltr,
+      );
+      final offsetX = DotsEllipsisText.firstLineX(
+        maxWidth: overviewRect.width,
+        lineWidth: painter.width,
+        textAlign: TextAlign.center,
+      ).clamp(0.0, (overviewRect.width - 48 - painter.width)
+          .clamp(0.0, double.infinity));
+      final lineEnd = overviewRect.left + offsetX + painter.width;
+      expect(capsuleRect.left, closeTo(lineEnd + 6, 3.0),
+          reason: 'N31：胶囊紧跟末行行尾 +6px（间距不要太大）');
+      expect(capsuleRect.right, lessThan(overviewRect.right - 20),
+          reason: 'N31：短简介胶囊不贴右缘（跟随文字结尾）');
+      expect(capsuleRect.width, lessThanOrEqualTo(44),
+          reason: '只留☰图标整体缩短');
+      expect(capsuleRect.height, lessThanOrEqualTo(22),
+          reason: '胶囊压进行盒（≈20 ≤ 行盒 19.5，N27）');
+      // 本 fixture 简介短（单行）→ 胶囊垂直居中于行盒、不外溢块顶。
+      expect(capsuleRect.top, greaterThanOrEqualTo(overviewRect.top - 2),
+          reason: '单行：胶囊不外溢块顶');
+      expect(capsuleRect.bottom, closeTo(overviewRect.bottom, 3.0),
+          reason: '胶囊垂直居中于末行行盒');
+    });
+
+    testWidgets('两行简介：胶囊压进第二行行盒不侵第一行（698 N27）',
+        (tester) async {
+      final item = MediaItem(
+        id: 'm-long',
+        name: '长简介影片',
+        type: 'Movie',
+        posterUrl: _posterUrl,
+        overview: '八仙在成仙和成功之间选择了成团，在搞钱和搞事业之间选择了'
+            '搞事情，八个身份各异的凡人最终携手并肩拯救苍生，历经重重磨难'
+            '与考验，从散落到凝聚，从彼此猜忌到生死相托，最终各显神通守护'
+            '人间正道，也寻回了属于自己的道心与真情。',
+      );
+      await _pumpDetail(tester, item: item);
+      final overview = find.byType(DotsEllipsisText);
+      final overviewBtn = find.ancestor(
+          of: find.byIcon(Icons.subject), matching: find.byType(GlassContainer));
+      final overviewRect = tester.getRect(overview);
+      final capsuleRect = tester.getRect(overviewBtn);
+      expect(overviewRect.height, greaterThan(30), reason: '两行排版');
+      expect(capsuleRect.height, lessThanOrEqualTo(22),
+          reason: '胶囊高 ≈20 ≤ 行盒 19.5');
+      expect(capsuleRect.top, greaterThanOrEqualTo(overviewRect.top + 17),
+          reason: '胶囊不侵第一行（N27 真机修正：遮挡第一行）');
+      expect(capsuleRect.bottom, closeTo(overviewRect.bottom, 3.0),
+          reason: '胶囊贴第二行行尾');
+    });
+  });
+
+  group('751 P1：桌面行动作行（重播/收藏/标记观看整行回归）', () {
+    testWidgets('桌面宽视口 + 续播片 → 三个圆钮全部在行动作行内', (tester) async {
+      MainShell.debugIsDesktopPlatformOverride = true;
+      addTearDown(() => MainShell.debugIsDesktopPlatformOverride = null);
+      tester.view.physicalSize = const Size(1700, 1000);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final item = MediaItem(
+        id: 'm1',
+        name: '测试影片',
+        type: 'Movie',
+        posterUrl: _posterUrl,
+        overview: '简介。',
+        playbackPositionMs: 169000, // 02:49
+        playedPercentage: 20,
+      );
+      await _pumpDetail(tester, item: item, emby: FakeEmbyService(item: item));
+
+      // 修前 `if (trackRow is Row)` 恒 false → 整行被丢（findsNothing）。
+      expect(find.byKey(const Key('playFromBeginningButton')), findsOneWidget);
+      expect(find.byKey(const Key('favoriteButton')), findsOneWidget);
+      expect(find.byKey(const Key('watchedButton')), findsOneWidget);
+    });
+  });
+
+  group('798 详情页固定返回键与亮色可读性', () {
+    testWidgets('返回键固定：亮色滚动后屏幕位置不变，且全页仅一枚', (tester) async {
+      await _pumpDetail(tester, brightness: Brightness.light);
+      final back = find.byKey(const ValueKey('detailBackButton'));
+      expect(back, findsOneWidget);
+      expect(findTintableIcon(Icons.arrow_back), findsOneWidget,
+          reason: '无重复返回键');
+      final before = tester.getTopLeft(back);
+      await tester.drag(
+          find.byKey(const Key('detailHeroBlock')), const Offset(0, -80));
+      await tester.pump();
+      final after = tester.getTopLeft(back);
+      expect(after.dx, closeTo(before.dx, 0.01));
+      expect(after.dy, closeTo(before.dy, 0.01),
+          reason: '返回键固定常驻，不随 hero 滚动');
+    });
+
+    testWidgets('返回键固定：暗色同样固定', (tester) async {
+      await _pumpDetail(tester);
+      final back = find.byKey(const ValueKey('detailBackButton'));
+      final before = tester.getTopLeft(back);
+      await tester.drag(
+          find.byKey(const Key('detailHeroBlock')), const Offset(0, -80));
+      await tester.pump();
+      expect(tester.getTopLeft(back).dy, closeTo(before.dy, 0.01));
+    });
+
+    testWidgets('亮色手机 hero 叠加行资源大小仍白字+投影（onMedia）', (tester) async {
+      final sized = MediaItem(
+        id: 'm1',
+        name: '测试影片',
+        type: 'Movie',
+        posterUrl: _posterUrl,
+        overview: '这是一段测试简介。',
+        mediaSources: [
+          MediaSource(id: 's1', name: 'v1', size: 2 * 1024 * 1024 * 1024),
+        ],
+      );
+      await _pumpDetail(tester, brightness: Brightness.light, item: sized);
+      final sizeLabel =
+          MediaDetailsSection.formatSize(2 * 1024 * 1024 * 1024);
+      final texts = tester.widgetList<Text>(find.text(sizeLabel));
+      expect(texts, isNotEmpty);
+      final style = texts.first.style!;
+      expect(style.color, Colors.white70, reason: 'hero 图上叠字恒白');
+      expect(style.shadows, isNotEmpty);
+    });
+
+    testWidgets('亮色桌面 lead 徽章行资源大小深字无投影（页面背景）', (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      tester.view.physicalSize = const Size(1280, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      try {
+        final sized = MediaItem(
+          id: 'm1',
+          name: '测试影片',
+          type: 'Movie',
+          posterUrl: _posterUrl,
+          overview: '这是一段测试简介。',
+          mediaSources: [
+            MediaSource(id: 's1', name: 'v1', size: 2 * 1024 * 1024 * 1024),
+          ],
+        );
+        await _pumpDetail(
+            tester, brightness: Brightness.light, item: sized);
+        final sizeLabel =
+            MediaDetailsSection.formatSize(2 * 1024 * 1024 * 1024);
+        final texts = tester.widgetList<Text>(find.text(sizeLabel));
+        expect(texts, isNotEmpty);
+        final style = texts.last.style!;
+        expect(style.color, const Color(0xFF080B10),
+            reason: '页面 lead 资源大小用亮色 secondary 深字（非白）');
+        expect(style.shadows, anyOf(isNull, isEmpty));
+      } finally {
+        debugDefaultTargetPlatformOverride = null;
+      }
+    });
+  });
+  group('818 卸载守卫：加载中页面销毁不抛 FATAL', () {
+    test('_loadDetails 关键 await 之后均有 mounted 守卫（源码契约）', () {
+      final src = File('lib/screens/detail/detail_screen.dart').readAsStringSync();
+      final body = src.substring(
+        src.indexOf('Future<void> _loadDetails('),
+        src.indexOf('/// 详情页操作成功后写入跨页乐观覆盖'),
+      );
+      String windowAfter(String anchor, int len) {
+        final i = body.indexOf(anchor);
+        expect(i, greaterThan(-1), reason: '未找到锚点: $anchor');
+        return body.substring(i, (i + len).clamp(0, body.length));
+      }
+
+      // await 详情请求后
+      expect(windowAfter('getItemDetails(widget.itemId);', 300),
+          contains('if (!mounted) return;'),
+          reason: '详情请求返回后未检查 mounted → 页面已 pop 时 setState 抛 '
+              'Null check operator used on a null value（真机日志 FATAL）');
+      // Future.wait（集/季/相似）之后
+      expect(windowAfter('await Future.wait(futures);', 200),
+          contains('if (!mounted) return;'),
+          reason: 'Future.wait 之后未检查 mounted');
+      // catch 分支内 setState 前也必须有守卫
+      final catchBlock = windowAfter('} catch (e) {', 400);
+      expect(catchBlock, contains('if (!mounted) return;'),
+          reason: 'catch 内 setState 前缺 mounted 守卫 → 二次崩溃');
     });
   });
 }

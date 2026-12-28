@@ -7,6 +7,7 @@ import 'package:himi_syncwatch/providers/settings_provider.dart';
 import 'package:himi_syncwatch/services/danmaku/danmaku_server.dart';
 import 'package:himi_syncwatch/services/emby_error.dart';
 import 'package:himi_syncwatch/services/lan_config/emby_setup_service.dart';
+import 'package:himi_syncwatch/services/lan_config/fntv_setup_service.dart';
 import 'package:himi_syncwatch/services/lan_config/lan_config_server.dart';
 import 'package:himi_syncwatch/services/server_route_service.dart';
 
@@ -57,6 +58,7 @@ class LanConfigState {
 class LanConfigNotifier extends StateNotifier<LanConfigState> {
   LanConfigNotifier({
     required Future<String?> Function(Map<String, dynamic> body) embyHandler,
+    Future<String?> Function(Map<String, dynamic> body)? fntvHandler,
     Future<String?> Function(Map<String, dynamic> body)? danmakuHandler,
     Future<String?> Function(Map<String, dynamic> body)? routeHandler,
     Future<String?> Function(Map<String, dynamic> body)? tmdbHandler,
@@ -66,6 +68,10 @@ class LanConfigNotifier extends StateNotifier<LanConfigState> {
       basePort: basePort,
       onEmby: (body) =>
           _guard(embyHandler, body, successMessage: '配置成功，已应用到电视'),
+      onFntv: fntvHandler == null
+          ? null
+          : (body) =>
+              _guard(fntvHandler, body, successMessage: '飞牛影视已连接并激活'),
       onDanmaku: danmakuHandler == null
           ? null
           : (body) =>
@@ -144,6 +150,19 @@ final lanConfigProvider =
             username: asString(body['username']),
             password: asString(body['password']),
             serverName: asString(body['name']),
+            // 805：与手机端表单一致，支持自定义 UA（网关白名单场景）。
+            userAgent: asString(body['userAgent']).trim(),
+          );
+      return null;
+    },
+    // 805：飞牛影视（FnNas）——与 Emby 同构（FnTv login 换 token）。
+    fntvHandler: (body) async {
+      await ref.read(fnTvSetupServiceProvider).addAndActivate(
+            serverUrl: asString(body['url']),
+            username: asString(body['username']),
+            password: asString(body['password']),
+            serverName: asString(body['name']),
+            userAgent: asString(body['userAgent']).trim(),
           );
       return null;
     },
@@ -173,19 +192,24 @@ final lanConfigProvider =
     },
     tmdbHandler: (body) async {
       final apiKey = asString(body['apiKey']).trim();
-      if (apiKey.isEmpty) return '请填写 TMDB API Key 或 Read Token';
+      final omdbKey = asString(body['omdbKey']).trim();
       final current = ref.read(settingsProvider);
       final apiBase = asString(body['apiBase']).trim();
       final imageBase = asString(body['imageBase']).trim();
       final region = asString(body['region']).trim().toUpperCase();
+      // TMDB key 必填；但只更新评分 key 时允许留空（TMDB 保持当前）。
+      if (apiKey.isEmpty && omdbKey.isEmpty) {
+        return '请填写 TMDB API Key 或 Read Token';
+      }
       await ref.read(settingsProvider.notifier).update(
-            tmdbApiKey: apiKey,
+            tmdbApiKey: apiKey.isEmpty ? null : apiKey,
             tmdbApiBase: apiBase.isEmpty ? current.tmdbApiBase : apiBase,
             tmdbImageBase:
                 imageBase.isEmpty ? current.tmdbImageBase : imageBase,
             tmdbWatchRegion: AppSettings.tmdbWatchRegions.contains(region)
                 ? region
                 : current.tmdbWatchRegion,
+            omdbApiKey: omdbKey.isEmpty ? null : omdbKey,
           );
       return null;
     },

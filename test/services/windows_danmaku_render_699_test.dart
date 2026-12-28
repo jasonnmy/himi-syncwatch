@@ -131,8 +131,33 @@ void main() {
       final cpp = read('native/windows_qt_player/src/player_state.cpp');
       final idx = cpp.indexOf('void PlayerState::setDanmakuItems');
       expect(idx, greaterThan(0));
-      final body = cpp.substring(idx, idx + 1200);
-      expect(body, contains('if (same) return;'));
+      final body = cpp.substring(idx, idx + 1600);
+      // 696：批次语义（增量推送只发没见过的条目）——短路保留，但 reset
+      // 时必须放行（换集后内容可能巧合相同，epoch 递增 + QML 清缓存不能漏）。
+      expect(body, contains('if (same && !reset) return;'));
+    });
+
+    test('2.8.3 增量推送（696）：只发没见过的 key + reset 全量重建', () {
+      final screen = read('lib/screens/player/player_screen.dart');
+      expect(screen, contains('_qtDanmakuPushedKeys'),
+          reason: '已推 key 去重——不再整窗 500ms 全量重推');
+      expect(screen, contains("'danmakuReset': true"),
+          reason: '换集/屏蔽规则变化 → Qt 清缓存 + 全量重建');
+      expect(screen, contains('mpv.danmakuGeneration'),
+          reason: '换集检测（弹幕数据代）');
+      // 回跳 seek：只清已推集合并重发（QML 飞行缓存保留 → 行号不跳）
+      expect(screen, contains('posMs + 1000 < _qtDanmakuLastPosMs'));
+    });
+
+    test('2.8.4 Qt 侧 epoch 递增 + QML 据此清缓存（旧集弹幕不串场）', () {
+      final h = read('native/windows_qt_player/src/player_state.h');
+      expect(h, contains('Q_PROPERTY(int danmakuEpoch'));
+      expect(h, contains('int danmakuEpoch_ = 0;'));
+      final cpp = read('native/windows_qt_player/src/player_state.cpp');
+      expect(cpp, contains('++danmakuEpoch_'));
+      final layer = read('native/windows_qt_player/src/qml/DanmakuLayer.qml');
+      expect(layer, contains('stateRef.danmakuEpoch'),
+          reason: 'QML 消费数据代——reset 后清空飞行/待准入/行号缓存');
     });
   });
 
@@ -144,6 +169,39 @@ void main() {
 
     test('3.2 PlayerState 暴露 danmakuPositionMs 属性', () {
       expect(stateH, contains('Q_PROPERTY(qint64 danmakuPositionMs'));
+    });
+  });
+
+  group('4. 首推过滤过期条目（710「弹幕中途凭空蹦出」）', () {
+    test('4.1 reset 首推丢弃 timeMs < pos-1s 的在飞条目', () {
+      // 真机：开播 67s 弹幕才 loaded（15709 条一次性到位）→ 首推窗口
+      // 含大量 timeMs < pos 的在飞条目，Qt 侧按 elapsed=positionMs-timeMs
+      // 算 x → 直接落在屏幕中段「凭空蹦出」。只在 reset（首推/换集）时
+      // 过滤；常规增量推不受影响（窗口本身已按 keepSec 截断）。
+      final screen = read('lib/screens/player/player_screen.dart');
+      expect(screen, contains('if (reset && e.timeMs < posMs - 1000) continue;'),
+          reason: '首推/reset 过滤 >1s 的过期条目（1s 内仍在右缘自然进入）');
+    });
+
+    test('4.2 过滤发生在 key 入集合之后（过期 key 不再重推）', () {
+      final screen = read('lib/screens/player/player_screen.dart');
+      final idx = screen.indexOf('if (reset && e.timeMs < posMs - 1000) continue;');
+      expect(idx, greaterThan(0));
+      final before = screen.substring(idx - 500, idx);
+      expect(before, contains('_qtDanmakuPushedKeys.add'),
+          reason: 'key 先入集合再过滤——过期条目不然后续每 tick 重算');
+    });
+
+    test('4.3 Qt 侧新上屏条目 300ms 淡入（兜底：漏网的也不瞬现）', () {
+      final h = read('native/windows_qt_player/src/qml/EpisodeLogo.qml');
+      expect(h, isNotEmpty, reason: '文件可读（防路径漂移）');
+      final paint = read('native/windows_qt_player/src/danmaku_paint_item.cpp');
+      expect(paint, contains('firstSeenMs_'),
+          reason: '首见墙钟记录');
+      expect(paint, contains('kFadeInMs'),
+          reason: '300ms 淡入常量');
+      final header = read('native/windows_qt_player/src/danmaku_paint_item.h');
+      expect(header, contains('kFadeInMs = 300'));
     });
   });
 }

@@ -64,7 +64,56 @@ class AppSettings {
 
   /// 播放内核 id：'' = 平台默认；'mdk' / 'erika' / 'mpv'。
   final String playerKernel;
+
+  // ── 694：Anime4K 实时画质增强（mpv glsl-shaders；默认关）──
+  /// 总开关。
+  final bool anime4kEnabled;
+
+  /// 模式 id（见 `Anime4KMode`：off/a/a_plus/b/b_plus/c/c_plus/artcnn）。
+  final String anime4kMode;
+
+  /// 质量 id（fast/balanced/high → S/M/L）。
+  final String anime4kQuality;
+
+  /// 4K+ 内容强开（默认关：防过热）。
+  final bool anime4kIn4k;
+
+  /// HDR/DV 内容强开（默认关：管线兼容未实测）。
+  final bool anime4kOnHdr;
   final bool showSyncDebug;
+
+  // ── 698：SDR→HDR 增强（mpv 直出 + 可选动态上映射着色器）──
+  /// ① SDR→HDR 直出（mpv `target-trc=pq` + `target-peak`；独立开关）。
+  final bool sdrToHdr;
+
+  /// ① 目标峰值亮度（nits，默认 1000）。
+  final int sdrToHdrTargetNits;
+
+  /// ② 动态亮度增强着色器（移植 ReShade HDR Dynamic Up-Mapping；与
+  /// Anime4K **单选互斥**，UI 走「增强着色器」单选）。699 起与开关①
+  /// 解耦：跟随「输出是否 HDR」生效（HDR 片源或开直出），SDR 输出不应用。
+  final bool dynamicBrightness;
+
+  /// 699：杜比视界 P7 FEL 增强层合成（mpv 0.42+ / gpu-next）。
+  ///
+  /// 【默认关】FEL 逐帧合成有 GPU 开销（低端设备保守）；P7 内容默认播
+  /// 基础层，手动开启才合成增强层。开关 = 选中/取消 EL dependent 轨。
+  final bool dvFel;
+
+  /// 音频直通（bitstream passthrough）：AC3/E-AC3/DTS/TrueHD 不本地解码，
+  /// IEC61937 封装直发功放/回音壁。
+  ///
+  /// 【默认关】部分盒子 IEC61937 AudioTrack 创建会失败（mpv 有回落但
+  /// 保守起见默认关）；需外接功放/回音壁且系统输出设 RAW/直通才有意义。
+  /// 鸿蒙仅支持 E-AC3（Dolby Digital+/Atmos，API 19+）。
+  final bool audioPassthrough;
+
+  /// PCM 转 AC3 兜底（子开关，仅 [audioPassthrough] 开时有效）：
+  /// 多声道 PCM（AAC 5.1/FLAC 等）转 AC3 640k 透传——老功放兜底。
+  ///
+  /// 【默认关】转码有 CPU 开销 + 略损音质；现代无损功放不需要。
+  /// 鸿蒙侧转 E-AC3（系统仅 E_AC3 接口）。
+  final bool audioPassthroughFallback;
 
   // ── MDK 引擎专属（网络流缓冲，下次起播生效）──
   /// setBufferRange 的 min（ms，默认 3000）：网络流抗抖动垫。
@@ -93,6 +142,11 @@ class AppSettings {
   /// 跳过片头/片尾总开关（默认关；关闭时不检测、不提示、不显示手动标记）。
   final bool skipIntroOutroEnabled;
 
+  /// 709：读取服务器官方片头片尾标记（Emby Segments API）。
+  /// 默认关闭——手动设置始终优先；开启后仅在手动未设置的类型上采用
+  ///（与同类软件同源：Emby/Jellyfin/Infuse 官方客户端读的即此标记）。
+  final bool useServerSegments;
+
   /// 检测到片头/片尾后自动跳过（默认关；需总开关同时开启）。
   final bool autoSkipIntroOutroEnabled;
 
@@ -102,12 +156,39 @@ class AppSettings {
   /// 播放倍速（0.5~3.0，跨会话持久化；房间联播时由房主节奏接管）。
   final double playbackSpeed;
   final bool stereoDownmix;
+
+  /// 766：Erika（iOS）后台播放——切后台/锁屏继续播音频（控制中心可遥控）。
+  /// 需 Info.plist UIBackgroundModes: audio（已就位）。
+  final bool erikaBackgroundPlayback;
+
+  /// 766 阶段 4：Erika（iOS）超分档（follow/MetalFX/VSR/FSR1）。
+  /// 默认 follow = 复用现有 Anime4K 画质增强设置映射。
+  final String erikaUpscalerChoice;
+
+  /// 823：iOS/Erika 网络预读窗口（MB）→ `httpReadAheadBytes`。
+  ///
+  /// Erika 原生默认仅 2 MiB：40 Mbps 片源只够 0.4 秒，点「继续播放」时
+  /// 网络一抖就报「播放失败」。默认提到 32 MB（≈6.5 秒 @40 Mbps），
+  /// 与 MPV 侧的 `demuxer-max-bytes` 对齐。
+  final int erikaReadAheadMb;
+
+  /// 823：iOS/Erika 回退缓存（MB）→ `httpBackBufferBytes`（往回拖免重下）。
+  final int erikaBackBufferMb;
   final String audioRenderer; // 'auto', 'aaudio', 'opensl', 'audiotrack'
   /// 用户是否手动设置过音频后端（用于把旧版落盘默认值 'AudioTrack'
   /// 迁移为新默认 'auto'，同时保护用户主动选择的 AudioTrack）。
   final bool audioRendererUserSet;
   final bool deepDiagnostics; // 深度诊断：抓取 mdk 内部日志以获取实测帧率
-  final bool glassUi; // 液态玻璃特效开关（低端设备可关闭）
+  final bool glassUi;
+
+  /// 698 N15-E：底部导航栏样式（NavBarStyle.name，注册表式）。
+  /// 默认 `glassCapsule`（玻璃水滴款）；未知值容错回默认。
+  final String navBarStyle; // 液态玻璃特效开关（低端设备可关闭）
+
+  /// 698 N43 明暗模式三档：经典模式(明)='light' / 深色模式(暗)='dark' /
+  /// 跟随系统='system'（默认）。
+  final String appearanceMode;
+
 
   // ── 液态玻璃可调参数（v1.1.84，null = 使用 liquid_glass_widgets 默认）──
   /// 磨砂模糊强度（逻辑像素，包默认 5）。
@@ -163,6 +244,10 @@ class AppSettings {
   /// TMDB watch region（流媒体平台可用区域），默认 US。
   final String tmdbWatchRegion;
 
+  /// OMDb API Key（可选；评分徽章 IMDb/烂番茄影评/Metacritic 数据源）。
+  /// 留空使用内置免费 key（698 N3）。
+  final String omdbApiKey;
+
   final bool traktAutoSync;
 
   final int traktSyncIntervalMinutes;
@@ -191,6 +276,17 @@ class AppSettings {
   /// 用户是否手动设置过视频输出（设置过则 EGL 故障归一不再覆盖
   /// 手动选择，用于 texture 档对照实验与用户自主逃生）。
   final bool videoOutputUserSet;
+
+  /// 695：MPV 最大缓冲大小（MB）→ `demuxer-max-bytes`
+  ///（`demuxer-max-back-bytes` 取半联动）。设置 → 播放器配置 → MPV。
+  /// 698 N12-D：默认 500→200——TV 盒低内存，卡住时缓存涨满是「遥控闪退」
+  ///（LMK 低内存杀进程）头号嫌疑；TV 模式另有 200MB 保护上限（见播放器
+  /// 应用处），桌面/手机按设置值。
+  final int mpvMaxBufferMb;
+
+  /// 695：MPV 最大缓冲时长（秒，三端统一默认 30）→ `cache-secs`
+  ///（698 N12-D 默认 60→30，同上防低内存杀进程）。
+  final int mpvMaxBufferSecs;
 
   /// MPV 专属视频路径：'surface' = 原生 Surface 直出；'texture' = Flutter 纹理。
   /// 默认值统一存 'surface'，Windows 未手动设置时按 'texture' 生效。
@@ -437,14 +533,22 @@ class AppSettings {
   static const Object unsetValue = Object();
 
   const AppSettings({
-    // 640：默认解码模式改为**硬解**（原 'auto'）。
-    //
-    // 真机反馈「MPV 默认解码模式为硬解」：auto 在部分设备上会先尝试软解
-    // 路径（或硬解失败后静默回退），观感是「没走硬解」。改为 'hw' 后
-    // 明确优先纯硬解；用户仍可在设置里切回「智能」或「软解」。
-    this.decodeMode = 'hw',
+    // 694：默认解码模式改为「硬解+」（Direct Surface，低功耗）；DV/增强
+    // 内容自动回硬解（copy-back）。用户可切软解/硬解。
+    this.decodeMode = 'hwplus',
     this.decodeModeUserSet = false,
     this.playerKernel = '',
+    this.anime4kEnabled = false,
+    this.anime4kMode = 'b',
+    this.anime4kQuality = 'balanced',
+    this.anime4kIn4k = false,
+    this.anime4kOnHdr = false,
+    this.sdrToHdr = false,
+    this.sdrToHdrTargetNits = 1000,
+    this.dynamicBrightness = false,
+    this.dvFel = false,
+    this.audioPassthrough = false,
+    this.audioPassthroughFallback = false,
     this.mdkBufferMinMs = mdkBufferMinMsDefault,
     this.mdkBufferMaxMs = mdkBufferMaxMsDefault,
     this.mdkDemuxCacheRanges = demuxCacheRangesDefault,
@@ -454,14 +558,21 @@ class AppSettings {
     this.showSyncDebug = false,
     this.showNetworkSpeed = true,
     this.skipIntroOutroEnabled = false,
+    this.useServerSegments = false,
     this.autoSkipIntroOutroEnabled = false,
     this.topBarClockFormat = TopBarClockFormat.off,
     this.playbackSpeed = 1.0,
     this.stereoDownmix = false,
+    this.erikaBackgroundPlayback = true,
+    this.erikaUpscalerChoice = 'follow',
+    this.erikaReadAheadMb = 32,
+    this.erikaBackBufferMb = 64,
     this.audioRenderer = 'auto',
     this.audioRendererUserSet = false,
     this.deepDiagnostics = false,
     this.glassUi = true,
+    this.navBarStyle = 'glassCapsule',
+    this.appearanceMode = 'dark',
     this.glassBlur,
     this.glassThickness,
     this.glassEdgeZone,
@@ -479,6 +590,7 @@ class AppSettings {
     this.tmdbApiBase = 'https://api.tmdb.org',
     this.tmdbImageBase = 'https://wsrv.nl/?url=https://image.tmdb.org',
     this.tmdbWatchRegion = 'US',
+    this.omdbApiKey = '',
     this.traktAutoSync = true,
     this.traktSyncIntervalMinutes = defaultTraktSyncIntervalMinutes,
     this.traktDisabledServerIds = '',
@@ -486,8 +598,10 @@ class AppSettings {
     this.tvSyncEnabled = true,
     this.homeCarousel = true,
     this.tvModeUserSet = false,
-    this.videoOutput = 'texture',
+    this.videoOutput = 'surfaceView',
     this.videoOutputUserSet = false,
+    this.mpvMaxBufferMb = 200,
+    this.mpvMaxBufferSecs = 30,
     this.mpvVideoOutput = 'surface',
     this.mpvVideoOutputUserSet = false,
     this.mpvRenderer = defaultMpvRenderer,
@@ -576,6 +690,17 @@ class AppSettings {
     String? decodeMode,
     bool? decodeModeUserSet,
     String? playerKernel,
+    bool? anime4kEnabled,
+    String? anime4kMode,
+    String? anime4kQuality,
+    bool? anime4kIn4k,
+    bool? anime4kOnHdr,
+    bool? sdrToHdr,
+    int? sdrToHdrTargetNits,
+    bool? dynamicBrightness,
+    bool? dvFel,
+    bool? audioPassthrough,
+    bool? audioPassthroughFallback,
     int? mdkBufferMinMs,
     int? mdkBufferMaxMs,
     int? mdkDemuxCacheRanges,
@@ -585,14 +710,21 @@ class AppSettings {
     bool? showSyncDebug,
     bool? showNetworkSpeed,
     bool? skipIntroOutroEnabled,
+    bool? useServerSegments,
     bool? autoSkipIntroOutroEnabled,
     TopBarClockFormat? topBarClockFormat,
     double? playbackSpeed,
     bool? stereoDownmix,
+    bool? erikaBackgroundPlayback,
+    String? erikaUpscalerChoice,
+    int? erikaReadAheadMb,
+    int? erikaBackBufferMb,
     String? audioRenderer,
     bool? audioRendererUserSet,
     bool? deepDiagnostics,
     bool? glassUi,
+    String? navBarStyle,
+    String? appearanceMode,
     String? versionPreference,
     String? serverViewMode,
     String? homeSourceMode,
@@ -600,6 +732,7 @@ class AppSettings {
     String? tmdbApiBase,
     String? tmdbImageBase,
     String? tmdbWatchRegion,
+    String? omdbApiKey,
     bool? traktAutoSync,
     int? traktSyncIntervalMinutes,
     String? traktDisabledServerIds,
@@ -609,6 +742,8 @@ class AppSettings {
     bool? tvModeUserSet,
     String? videoOutput,
     bool? videoOutputUserSet,
+    int? mpvMaxBufferMb,
+    int? mpvMaxBufferSecs,
     String? mpvVideoOutput,
     bool? mpvVideoOutputUserSet,
     String? mpvRenderer,
@@ -652,6 +787,18 @@ class AppSettings {
       decodeMode: decodeMode ?? this.decodeMode,
       decodeModeUserSet: decodeModeUserSet ?? this.decodeModeUserSet,
       playerKernel: playerKernel ?? this.playerKernel,
+      anime4kEnabled: anime4kEnabled ?? this.anime4kEnabled,
+      anime4kMode: anime4kMode ?? this.anime4kMode,
+      anime4kQuality: anime4kQuality ?? this.anime4kQuality,
+      anime4kIn4k: anime4kIn4k ?? this.anime4kIn4k,
+      anime4kOnHdr: anime4kOnHdr ?? this.anime4kOnHdr,
+      sdrToHdr: sdrToHdr ?? this.sdrToHdr,
+      sdrToHdrTargetNits: sdrToHdrTargetNits ?? this.sdrToHdrTargetNits,
+      dynamicBrightness: dynamicBrightness ?? this.dynamicBrightness,
+      dvFel: dvFel ?? this.dvFel,
+      audioPassthrough: audioPassthrough ?? this.audioPassthrough,
+      audioPassthroughFallback:
+          audioPassthroughFallback ?? this.audioPassthroughFallback,
       mdkBufferMinMs: mdkBufferMinMs ?? this.mdkBufferMinMs,
       mdkBufferMaxMs: mdkBufferMaxMs ?? this.mdkBufferMaxMs,
       mdkDemuxCacheRanges: mdkDemuxCacheRanges ?? this.mdkDemuxCacheRanges,
@@ -662,15 +809,23 @@ class AppSettings {
       showNetworkSpeed: showNetworkSpeed ?? this.showNetworkSpeed,
       skipIntroOutroEnabled:
           skipIntroOutroEnabled ?? this.skipIntroOutroEnabled,
+      useServerSegments: useServerSegments ?? this.useServerSegments,
       autoSkipIntroOutroEnabled:
           autoSkipIntroOutroEnabled ?? this.autoSkipIntroOutroEnabled,
       topBarClockFormat: topBarClockFormat ?? this.topBarClockFormat,
       playbackSpeed: playbackSpeed ?? this.playbackSpeed,
       stereoDownmix: stereoDownmix ?? this.stereoDownmix,
+      erikaBackgroundPlayback:
+          erikaBackgroundPlayback ?? this.erikaBackgroundPlayback,
+      erikaUpscalerChoice: erikaUpscalerChoice ?? this.erikaUpscalerChoice,
+      erikaReadAheadMb: erikaReadAheadMb ?? this.erikaReadAheadMb,
+      erikaBackBufferMb: erikaBackBufferMb ?? this.erikaBackBufferMb,
       audioRenderer: audioRenderer ?? this.audioRenderer,
       audioRendererUserSet: audioRendererUserSet ?? this.audioRendererUserSet,
       deepDiagnostics: deepDiagnostics ?? this.deepDiagnostics,
       glassUi: glassUi ?? this.glassUi,
+      navBarStyle: navBarStyle ?? this.navBarStyle,
+      appearanceMode: appearanceMode ?? this.appearanceMode,
       versionPreference: versionPreference ?? this.versionPreference,
       serverViewMode: serverViewMode ?? this.serverViewMode,
       homeSourceMode: homeSourceMode ?? this.homeSourceMode,
@@ -678,6 +833,7 @@ class AppSettings {
       tmdbApiBase: tmdbApiBase ?? this.tmdbApiBase,
       tmdbImageBase: tmdbImageBase ?? this.tmdbImageBase,
       tmdbWatchRegion: tmdbWatchRegion ?? this.tmdbWatchRegion,
+      omdbApiKey: omdbApiKey ?? this.omdbApiKey,
       traktAutoSync: traktAutoSync ?? this.traktAutoSync,
       traktSyncIntervalMinutes:
           traktSyncIntervalMinutes ?? this.traktSyncIntervalMinutes,
@@ -689,6 +845,8 @@ class AppSettings {
       tvModeUserSet: tvModeUserSet ?? this.tvModeUserSet,
       videoOutput: videoOutput ?? this.videoOutput,
       videoOutputUserSet: videoOutputUserSet ?? this.videoOutputUserSet,
+      mpvMaxBufferMb: mpvMaxBufferMb ?? this.mpvMaxBufferMb,
+      mpvMaxBufferSecs: mpvMaxBufferSecs ?? this.mpvMaxBufferSecs,
       mpvVideoOutput: mpvVideoOutput ?? this.mpvVideoOutput,
       mpvVideoOutputUserSet:
           mpvVideoOutputUserSet ?? this.mpvVideoOutputUserSet,
@@ -758,6 +916,17 @@ class AppSettings {
         'decodeMode': decodeMode,
         'decodeModeUserSet': decodeModeUserSet,
         'playerKernel': playerKernel,
+        'anime4kEnabled': anime4kEnabled,
+        'anime4kMode': anime4kMode,
+        'anime4kQuality': anime4kQuality,
+        'anime4kIn4k': anime4kIn4k,
+        'anime4kOnHdr': anime4kOnHdr,
+        'sdrToHdr': sdrToHdr,
+        'sdrToHdrTargetNits': sdrToHdrTargetNits,
+        'dynamicBrightness': dynamicBrightness,
+        'dvFel': dvFel,
+        'audioPassthrough': audioPassthrough,
+        'audioPassthroughFallback': audioPassthroughFallback,
         'mdkBufferMinMs': mdkBufferMinMs,
         'mdkBufferMaxMs': mdkBufferMaxMs,
         'mdkDemuxCacheRanges': mdkDemuxCacheRanges,
@@ -767,14 +936,21 @@ class AppSettings {
         'showSyncDebug': showSyncDebug,
         'showNetworkSpeed': showNetworkSpeed,
         'skipIntroOutroEnabled': skipIntroOutroEnabled,
+        'useServerSegments': useServerSegments,
         'autoSkipIntroOutroEnabled': autoSkipIntroOutroEnabled,
         'topBarClockFormat': topBarClockFormat.storageValue,
         'playbackSpeed': playbackSpeed,
         'stereoDownmix': stereoDownmix,
+        'erikaBackgroundPlayback': erikaBackgroundPlayback,
+        'erikaUpscalerChoice': erikaUpscalerChoice,
+        'erikaReadAheadMb': erikaReadAheadMb,
+        'erikaBackBufferMb': erikaBackBufferMb,
         'audioRenderer': audioRenderer,
         'audioRendererUserSet': audioRendererUserSet,
         'deepDiagnostics': deepDiagnostics,
         'glassUi': glassUi,
+        'navBarStyle': navBarStyle,
+        'appearanceMode': appearanceMode,
         'versionPreference': versionPreference,
         'serverViewMode': serverViewMode,
         'homeSourceMode': homeSourceMode,
@@ -782,6 +958,7 @@ class AppSettings {
         'tmdbApiBase': tmdbApiBase,
         'tmdbImageBase': tmdbImageBase,
         'tmdbWatchRegion': tmdbWatchRegion,
+        'omdbApiKey': omdbApiKey,
         'traktAutoSync': traktAutoSync,
         'traktSyncIntervalMinutes': traktSyncIntervalMinutes,
         'traktDisabledServerIds': traktDisabledServerIds,
@@ -791,6 +968,8 @@ class AppSettings {
         'tvModeUserSet': tvModeUserSet,
         'videoOutput': videoOutput,
         'videoOutputUserSet': videoOutputUserSet,
+        'mpvMaxBufferMb': mpvMaxBufferMb,
+        'mpvMaxBufferSecs': mpvMaxBufferSecs,
         'mpvVideoOutput': mpvVideoOutput,
         'mpvVideoOutputUserSet': mpvVideoOutputUserSet,
         'mpvRenderer': mpvRenderer,
@@ -895,24 +1074,24 @@ class AppSettings {
     // 640：默认解码模式改为「硬解」（与构造器默认值保持一致）。
     // 未存过设置的新用户 / 旧版无该字段 → 'hw'；显式存过则按存档。
     String mode;
-    if (raw is String && ['auto', 'hw', 'sw'].contains(raw)) {
+    if (raw is String && ['hwplus', 'hw', 'sw'].contains(raw)) {
       mode = raw;
-    } else if (raw == 'hw+') {
-      mode = 'hw';
+    } else if (raw == 'auto' || raw == 'hw+') {
+      // 694：旧 'auto'/'hw+' → 'hw+'（Direct Surface，默认档）。
+      mode = 'hwplus';
     } else if (raw == true || json['hardwareDecoding'] == true) {
       mode = 'hw';
     } else if (raw == false || json['hardwareDecoding'] == false) {
       mode = 'sw';
     } else {
-      mode = 'hw';
+      mode = 'hwplus';
     }
-    // 未显式标记时，只有**明确非默认且非历史默认**才算「用户手动设置」。
+    // 未显式标记时，只有**明确非默认**才算「用户手动设置」。
     //
-    // 640：默认值从 'auto' 改为 'hw'，但旧数据里存的是 'auto'（当时的
-    // 默认值）——它并不代表用户手动选过「智能」。故把 'auto' 也视为
-    // 未手动设置，让 TV 自动识别仍能把旧数据迁移到硬解。
+    // 694：默认值改为 'hwplus'；旧 'auto'/'hw+' 迁移而来视为未手动设置，
+    // 让默认档仍可随版本演进。
     final decodeModeUserSet = json['decodeModeUserSet'] as bool? ??
-        (mode != const AppSettings().decodeMode && mode != 'auto');
+        (mode != const AppSettings().decodeMode);
     final bufferMin = _clampInt(
       json['mdkBufferMinMs'],
       mdkBufferMinMsDefault,
@@ -940,6 +1119,25 @@ class AppSettings {
     return AppSettings(
       decodeMode: mode,
       decodeModeUserSet: decodeModeUserSet,
+      anime4kEnabled: json['anime4kEnabled'] == true,
+      anime4kMode: json['anime4kMode'] is String
+          ? json['anime4kMode'] as String
+          : 'b',
+      anime4kQuality: json['anime4kQuality'] is String
+          ? json['anime4kQuality'] as String
+          : 'balanced',
+      anime4kIn4k: json['anime4kIn4k'] == true,
+      anime4kOnHdr: json['anime4kOnHdr'] == true,
+      sdrToHdr: json['sdrToHdr'] == true,
+      sdrToHdrTargetNits: json['sdrToHdrTargetNits'] is int
+          ? json['sdrToHdrTargetNits'] as int
+          : 1000,
+      // 旧存档 key `sdrToHdrUpMapping`（699 改名前）容错迁移。
+      dynamicBrightness: json['dynamicBrightness'] == true ||
+          json['sdrToHdrUpMapping'] == true,
+      dvFel: json['dvFel'] == true,
+      audioPassthrough: json['audioPassthrough'] == true,
+      audioPassthroughFallback: json['audioPassthroughFallback'] == true,
       // 'media_kit' 为已移除引擎（694 引擎收敛死码清理），旧存档容错。
       playerKernel:
           const ['mdk', 'erika', 'mpv'].contains(json['playerKernel'])
@@ -959,16 +1157,35 @@ class AppSettings {
       showSyncDebug: json['showSyncDebug'] as bool? ?? false,
       showNetworkSpeed: json['showNetworkSpeed'] as bool? ?? true,
       skipIntroOutroEnabled: json['skipIntroOutroEnabled'] as bool? ?? false,
+      useServerSegments: json['useServerSegments'] as bool? ?? false,
       autoSkipIntroOutroEnabled:
           json['autoSkipIntroOutroEnabled'] as bool? ?? false,
       topBarClockFormat:
           TopBarClockFormat.fromStorage(json['topBarClockFormat']),
       playbackSpeed: (json['playbackSpeed'] as num?)?.toDouble() ?? 1.0,
       stereoDownmix: json['stereoDownmix'] as bool? ?? false,
+      erikaBackgroundPlayback:
+          json['erikaBackgroundPlayback'] as bool? ?? true,
+      erikaUpscalerChoice:
+          json['erikaUpscalerChoice'] as String? ?? 'follow',
+      // 823：旧存档无这两项 → 回落到与默认一致（32/64 MB）。
+      erikaReadAheadMb: (json['erikaReadAheadMb'] as num?)?.toInt() ?? 32,
+      erikaBackBufferMb: (json['erikaBackBufferMb'] as num?)?.toInt() ?? 64,
       audioRenderer: renderer,
       audioRendererUserSet: rendererUserSet,
       deepDiagnostics: json['deepDiagnostics'] as bool? ?? false,
       glassUi: json['glassUi'] as bool? ?? true,
+      navBarStyle: switch (json['navBarStyle'] as String?) {
+        'fluidGlass' => 'fluidGlass',
+        'squircle' => 'squircle', // 698 N36：漏写此枚举 → 重启回退第一款 bug
+        _ => 'glassCapsule', // 未知值/缺省容错回默认款（698 N15-E）
+      },
+      appearanceMode: switch (json['appearanceMode'] as String?) {
+        'light' => 'light',
+        'dark' => 'dark',
+        'system' => 'system',
+        _ => 'dark', // 795：未知值/缺省回暗色系（保持既有暗色观感）
+      },
       versionPreference: json['versionPreference'] as String? ?? '',
       // 旧数据无此字段 / 非法值 → 列表视图
       serverViewMode: const ['list', 'grid'].contains(json['serverViewMode'])
@@ -984,6 +1201,7 @@ class AppSettings {
       tmdbWatchRegion: tmdbWatchRegions.contains(json['tmdbWatchRegion'])
           ? json['tmdbWatchRegion'] as String
           : 'US',
+      omdbApiKey: json['omdbApiKey'] as String? ?? '',
       traktAutoSync: json['traktAutoSync'] as bool? ?? true,
       traktSyncIntervalMinutes: normalizeTraktSyncInterval(
         json['traktSyncIntervalMinutes'],
@@ -1010,9 +1228,13 @@ class AppSettings {
         'surfaceViewDirect'
       ].contains(json['videoOutput'])
           ? json['videoOutput'] as String
-          : 'texture',
+          : 'surfaceView',
       // 旧数据无此字段 → 默认 false（未手动设置）
       videoOutputUserSet: json['videoOutputUserSet'] as bool? ?? false,
+      mpvMaxBufferMb:
+          ((json['mpvMaxBufferMb'] as num?) ?? 200).toInt().clamp(32, 2048),
+      mpvMaxBufferSecs:
+          ((json['mpvMaxBufferSecs'] as num?) ?? 30).toInt().clamp(5, 600),
       // 旧数据无此字段 → 默认 Surface；Windows 未手动设置时按 Texture 生效
       //
       // 655：`mpvVideoOutput` / `mpvVideoOutputUserSet` /
@@ -1124,9 +1346,9 @@ class AppSettings {
   }
 
   static const decodeModeLabels = {
-    'auto': '智能',
-    'hw': '硬解',
-    'sw': '软解',
+    'sw': 'SW',
+    'hw': 'HW',
+    'hwplus': 'HW+',
   };
 
   static const audioRendererLabels = {

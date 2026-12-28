@@ -14,6 +14,30 @@ class GlassConfig {
   /// 背景模糊半径（逻辑像素）。
   static const double blurSigma = 20;
 
+  // ═══════════════════════════════════════════════════════════════
+  // 819：玻璃分级（近景 / 中景 / 远景）
+  // ═══════════════════════════════════════════════════════════════
+  //
+  // 此前全站只有一档 blurSigma=20，顶栏胶囊与全屏弹层「一样糊」，空间层次
+  // 出不来。按 Apple 风「近处轻、远处重」分三档：
+  // - [GlassTier.near] 小控件（胶囊按钮/徽章/悬浮操作条）：模糊轻，前景清晰；
+  // - [GlassTier.mid]  常规面板/浮层（现状 20，零回归）；
+  // - [GlassTier.far]  全屏弹层/抽屉/模态遮罩：模糊重，前景明确「浮在上面」。
+  //
+  // 【注意】`GlassContainer` 未显式传 tier 时默认 [GlassTier.mid]（与旧观感
+  // 完全一致），只有刻意分级的调用点会变——升级零视觉回归。
+
+  /// 按档位取模糊 sigma。
+  static double sigmaOf(GlassTier tier) => switch (tier) {
+        GlassTier.near => 12,
+        GlassTier.mid => blurSigma,
+        GlassTier.far => 32,
+      };
+
+  /// 按档位取模糊 + 饱和合成滤镜。
+  static ImageFilter filterOf(GlassTier tier, {double sat = saturation}) =>
+      filter(sigma: sigmaOf(tier), sat: sat);
+
   /// 模糊后叠加的饱和度增强系数。
   static const double saturation = 1.6;
 
@@ -185,8 +209,50 @@ class GlassConfig {
     return MediaQuery.of(context).padding.top + kToolbarHeight + 8;
   }
 
+  /// 725：按**该页自定义顶栏高度**算内容起始（替代各页手写 viewPadding）。
+  ///
+  /// 必须用 `MediaQuery.paddingOf`（= 引擎 `view.padding`）——AppBar 的
+  /// status bar 内缩同源；而 `viewPadding` 在安卓 edge-to-edge 下实测为 0
+  /// （与 padding 是两个独立引擎值），用它会让 body 少算状态栏高度 → 顶栏
+  /// 压住首内容（722/723「加了 +8 仍重叠」的真因）。
+  ///
+  /// ⚠️ 只能在 **Scaffold 之上**的 context 调用（如 build 方法里的
+  /// `context`）。此时 `padding.top` 只含状态栏高度，需再补 `barHeight`。
+  /// 若在 **Scaffold body 内部**调用，`padding.top` 已被 Scaffold 补成
+  /// `AppBar` 底边（含顶栏高），再补 `barHeight` 会**双重计算**、把内容
+  /// 压到顶栏下方 ~barHeight 处——这种场景请改用 [bodyTopInsetOf]。
+  static double topInsetFor(BuildContext context, double barHeight) {
+    return MediaQuery.paddingOf(context).top + barHeight + 8;
+  }
+
+  /// 729：**Scaffold body 内部** context 的内容起始（extendBodyBehindAppBar）。
+  ///
+  /// body 里 `MediaQuery.padding.top` 已等于 AppBar 底边（状态栏 + 顶栏高，
+  /// 由 Scaffold 自动补），因此只需再留 8px 缓冲，**不能**再加顶栏常量。
+  /// 背景：settings/agora 在 `body: LayoutBuilder(builder:(context,_)=>…)`
+  /// 里误用 `topInsetFor(context, barHeight)` → padding.top(含顶栏) + 顶栏
+  /// 再加一次 → 内容整体下移一整条顶栏高（agora 书笔被顶到底部导航栏、
+  /// 设置页顶部出现大段空白）。
+  static double bodyTopInsetOf(BuildContext context) {
+    return MediaQuery.paddingOf(context).top + 8;
+  }
+
   /// 标签页内容区底部预留（含安全区，viewPadding 不受 removePadding 影响）。
   static double bottomReserveOf(BuildContext context) {
     return shellBottomReserve + MediaQuery.viewPaddingOf(context).bottom;
   }
+}
+
+/// 819：玻璃层级（近景 / 中景 / 远景）。
+///
+/// 语义见 [GlassConfig.sigmaOf]。默认 [mid]，与升级前观感一致。
+enum GlassTier {
+  /// 小控件（胶囊按钮 / 徽章 / 悬浮操作条）：模糊轻，前景清晰。
+  near,
+
+  /// 常规面板 / 浮层（默认，等于旧行为）。
+  mid,
+
+  /// 全屏弹层 / 抽屉 / 模态：模糊重，层次明确。
+  far,
 }

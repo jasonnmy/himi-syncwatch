@@ -121,6 +121,13 @@ class BackupService {
         'activeRouteUrl': session['activeRouteUrl'],
         'autoFailover': session['autoFailover'] ?? true,
         'strmDirectPlay': session['strmDirectPlay'] ?? false,
+        'userAgent': session['userAgent'],
+        // 710：类型与密码此前**未导出** → 还原时 saveSession 走默认
+        // Emby 类型、飞牛密码丢失（真 bug）。类型默认 emby 兼容旧备份。
+        'serverType': session['serverType'] ?? 'emby',
+        if (session['password'] != null &&
+            (session['password'] as String).isNotEmpty)
+          'password': session['password'],
       });
     }
 
@@ -146,6 +153,7 @@ class BackupService {
           'apiBase': settings.tmdbApiBase,
           'imageBase': settings.tmdbImageBase,
           'watchRegion': settings.tmdbWatchRegion,
+          'omdbApiKey': settings.omdbApiKey,
         },
         'danmaku': <String, Object?>{
           'apiUrl': settings.danmakuApiUrl,
@@ -248,12 +256,26 @@ class BackupService {
     final restored = <String>[];
 
     try {
-      // ── 1. Emby 服务器：**完全替换** ──
+      // ── 1. Emby 服务器：**按类型替换**（710 分类型） ──
       //
-      // 先清空全部旧会话，再写入备份里的服务器——避免「备份之后新增的
-      // 服务器」残留，保证还原后与备份完全一致（整机迁移语义）。
+      // 只替换备份中**出现过的类型**（同类型整体覆盖），备份未涉及的
+      // 类型保留——混装（Emby + 飞牛）不再互相清掉。旧备份无 serverType
+      // 段 → 回退 emby（710 前发布的全是 Emby 类，兼容）。
+      // 「备份之后新增的同类型服务器」仍会被清掉（同类型整体替换语义）。
       final servers = (data['embyServers'] as List?) ?? const [];
-      await _auth.deleteAllSessions();
+      final backupTypes = <String>{
+        for (final raw in servers)
+          if (raw is Map)
+            (raw['serverType'] as String?) ?? 'emby',
+      };
+      for (final id in await _auth.listServerIds()) {
+        final existing = await _auth.loadSession(id);
+        final existingType =
+            (existing?['serverType'] as String?) ?? 'emby';
+        if (backupTypes.contains(existingType)) {
+          await _auth.deleteSession(id);
+        }
+      }
       final restoredConfigs = <EmbyServerConfig>[];
       for (final raw in servers) {
         if (raw is! Map) continue;
@@ -269,6 +291,7 @@ class BackupService {
         final activeRouteUrl = m['activeRouteUrl'] as String?;
         final autoFailover = (m['autoFailover'] as bool?) ?? true;
         final strmDirectPlay = (m['strmDirectPlay'] as bool?) ?? false;
+        final userAgent = m['userAgent'] as String?;
         await _auth.saveSession(
           id: id,
           serverId: serverId,
@@ -281,20 +304,26 @@ class BackupService {
           activeRouteUrl: activeRouteUrl,
           autoFailover: autoFailover,
           strmDirectPlay: strmDirectPlay,
+          userAgent: userAgent,
+          // 710：类型/密码随备份还原（此前丢失 → 飞牛还原变 Emby）。
+          serverType: (m['serverType'] as String?) ?? 'emby',
+          password: m['password'] as String?,
         );
         // 用落盘内容重建配置对象，供 UI 立即刷新（避免再读一遍存储）。
         restoredConfigs.add(EmbyServerConfig.fromJson(<String, dynamic>{
           ...m.cast<String, dynamic>(),
+          'serverType': (m['serverType'] as String?) ?? 'emby',
           'id': id,
           'serverId': serverId,
           'routes': routes,
           'activeRouteUrl': activeRouteUrl,
           'autoFailover': autoFailover,
           'strmDirectPlay': strmDirectPlay,
+          'userAgent': userAgent,
         }));
       }
       if (restoredConfigs.isNotEmpty) {
-        restored.add('Emby 服务器（${restoredConfigs.length} 个）');
+        restored.add('资源（${restoredConfigs.length} 个）');
       }
 
       final selected = data['selectedServerId'] as String? ?? '';
@@ -334,6 +363,7 @@ class BackupService {
           tmdbApiBase: tmdb?['apiBase'] as String?,
           tmdbImageBase: tmdb?['imageBase'] as String?,
           tmdbWatchRegion: tmdb?['watchRegion'] as String?,
+          omdbApiKey: tmdb?['omdbApiKey'] as String?,
           danmakuApiUrl: danmaku?['apiUrl'] as String?,
           danmakuBlockWords: danmaku?['blockWords'] as String?,
           danmakuServersJson: danmaku?['servers'] as String?,

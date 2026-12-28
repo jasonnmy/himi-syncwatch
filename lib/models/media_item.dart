@@ -399,6 +399,35 @@ class ExternalUrl {
   final String url;
 }
 
+/// 演职员条目（飞牛 `POST person/list/:guid` 实测字段族）。
+class MediaPerson {
+  const MediaPerson({
+    required this.name,
+    this.originalName,
+    this.role,
+    this.job,
+    this.profileUrl,
+    this.order = 0,
+  });
+
+  final String name;
+
+  /// 原始外文名（`original_name`；与 [name] 相同时 UI 不重复展示）。
+  final String? originalName;
+
+  /// 饰演角色（Actor 行的 `role`，如 "Kamijou Touma (voice)"）。
+  final String? role;
+
+  /// 职务（`Actor`/`Director`/…）。
+  final String? job;
+
+  /// 头像图 URL（`profile_path` 经服务图片端点产出；无图 null）。
+  final String? profileUrl;
+
+  /// 服务端排序（`order`，1 起；导演/主演在前）。
+  final int order;
+}
+
 class MediaItem {
   final String id;
   final String name;
@@ -406,9 +435,26 @@ class MediaItem {
   final String? posterUrl;
   final String? backdropUrl;
 
+  /// 缩略图（`ImageTags.Thumb`，通常 16:9 宽图，如 2666×1500）——789：
+  /// 轮播（Win/TV）与详情 hero 的首选宽图源；无则为 null。
+  final String? thumbUrl;
+
   /// 首页轮播用宽幅背景（`Backdrop` 高分辨率，`maxWidth=1600&quality=90`）；
   /// 无 Backdrop 资源为 null（回退 [posterUrl]）。
   final String? backdropWideUrl;
+
+  /// 790：服务端各张 Backdrop 的缓存 tag（`BackdropImageTags[]`，与索引
+  /// 一一对应）。轮播探测挑出第 N 张后，用 `backdropTags[N]` 对齐取图
+  /// tag——服务端换图即换 tag → 客户端旧缓存自动失效。
+  final List<String> backdropTags;
+
+  /// 服务端刮削的烂番茄影评分（Emby `CriticRating`，0–100）；
+  /// 无刮削数据为 null（698 字段挖掘）。
+  final double? criticRating;
+
+  /// 服务端刮削的自定义评分（Emby `CustomRating`，豆瓣刮削插件常写豆瓣分）。
+  /// 原样保存，豆瓣分解析见 [doubanRating]（698 字段挖掘）。
+  final String? customRating;
 
   /// 标题艺术字图（`ImageTags.Logo`，透明宽幅 PNG）；无 Logo 资源为 null。
   final String? logoUrl;
@@ -459,6 +505,15 @@ class MediaItem {
   /// 工作室（Emby `Studios[].Name`）。
   final List<String> studios;
 
+  /// 原始标题（飞牛 `original_title`；详情页展示原名）。
+  final String? originalTitle;
+
+  /// 制片国家/地区（飞牛 `production_countries`，已映射本地化中文名）。
+  final List<String> productionCountries;
+
+  /// 演职员（飞牛 `POST person/list/:guid`；Emby 暂无 → 恒空）。
+  final List<MediaPerson> people;
+
   /// 文件路径（Emby `Path`；详情页媒体信息展示）。
   final String? path;
 
@@ -478,12 +533,16 @@ class MediaItem {
     required this.name,
     this.overview,
     this.posterUrl,
+    this.thumbUrl,
     this.backdropUrl,
     this.backdropWideUrl,
+    this.backdropTags = const [],
     this.logoUrl,
     this.year,
     this.officialRating,
     this.communityRating,
+    this.criticRating,
+    this.customRating,
     required this.type,
     this.seriesName,
     this.seriesId,
@@ -505,11 +564,43 @@ class MediaItem {
     this.externalUrls = const [],
     this.providerIds = const {},
     this.studios = const [],
+    this.originalTitle,
+    this.productionCountries = const [],
+    this.people = const [],
     this.path,
     this.dateCreated,
     this.dateLastContentAdded,
     this.lastPlayedDate,
   });
+
+  /// 703e T4/704：观看百分比——服务端缺 `UserData.PlayedPercentage` 时自算。
+  /// 时长三源取值：`RunTimeTicks` → `MediaSources[0].RunTimeTicks`（部分
+  /// 续看接口缺根级时长，导致进度条整体不显示的根因）。
+  static double _playedPercentageOf(
+    Map<String, dynamic> json,
+    Map<String, dynamic>? userData,
+  ) {
+    final p = (userData?['PlayedPercentage'] as num?)?.toDouble();
+    if (p != null && p > 0) return p.clamp(0.0, 100.0);
+    final posMs =
+        ((userData?['PlaybackPositionTicks'] as num?)?.toInt() ?? 0) ~/ 10000;
+    final durTicks = _runTimeTicksOf(json);
+    if (posMs > 0 && durTicks > 0) {
+      return (posMs / (durTicks / 10000) * 100).clamp(0.0, 100.0);
+    }
+    return 0;
+  }
+
+  /// 时长（ticks）：根级 `RunTimeTicks` → `MediaSources[0].RunTimeTicks`。
+  static int _runTimeTicksOf(Map<String, dynamic> json) {
+    final root = (json['RunTimeTicks'] as num?)?.toInt() ?? 0;
+    if (root > 0) return root;
+    final sources = json['MediaSources'] as List<dynamic>?;
+    if (sources != null && sources.isNotEmpty) {
+      return ((sources.first as Map)['RunTimeTicks'] as num?)?.toInt() ?? 0;
+    }
+    return 0;
+  }
 
   factory MediaItem.fromJson(Map<String, dynamic> json, {String? serverUrl}) {
     final baseUrl = serverUrl ?? '';
@@ -531,14 +622,21 @@ class MediaItem {
           ? buildUrl(
               '/Items/${json["Id"]}/Images/Primary?maxHeight=400&tag=${imageTags!['Primary']}')
           : null,
+      thumbUrl: imageTags?['Thumb'] != null
+          ? buildUrl(
+              '/Items/${json["Id"]}/Images/Thumb?tag=${imageTags!['Thumb']}')
+          : null,
       backdropUrl: backdropTags != null && backdropTags.isNotEmpty
           ? buildUrl(
-              '/Items/${json["Id"]}/Images/Backdrop?maxHeight=400&tag=${backdropTags[0]}')
+              '/Items/${json["Id"]}/Images/Backdrop?maxHeight=400&quality=100&tag=${backdropTags[0]}')
           : null,
       backdropWideUrl: backdropTags != null && backdropTags.isNotEmpty
           ? buildUrl(
-              '/Items/${json["Id"]}/Images/Backdrop?maxWidth=1600&quality=90&tag=${backdropTags[0]}')
+              '/Items/${json["Id"]}/Images/Backdrop?maxWidth=1600&quality=100&tag=${backdropTags[0]}')
           : null,
+      backdropTags: backdropTags == null
+          ? const []
+          : [for (final t in backdropTags) t.toString()],
       logoUrl: imageTags?['Logo'] != null
           ? buildUrl(
               '/Items/${json["Id"]}/Images/Logo?tag=${imageTags!['Logo']}')
@@ -546,6 +644,8 @@ class MediaItem {
       year: json['ProductionYear']?.toString(),
       officialRating: json['OfficialRating'],
       communityRating: (json['CommunityRating'] as num?)?.toDouble(),
+      criticRating: (json['CriticRating'] as num?)?.toDouble(),
+      customRating: json['CustomRating'] as String?,
       type: json['Type'] ?? 'Movie',
       seriesName: json['SeriesName'],
       seriesId: json['SeriesId'],
@@ -575,8 +675,7 @@ class MediaItem {
       isWatched: userData?['Played'] == true,
       playbackPositionMs:
           ((userData?['PlaybackPositionTicks'] as num?)?.toInt() ?? 0) ~/ 10000,
-      playedPercentage:
-          (userData?['PlayedPercentage'] as num?)?.toDouble() ?? 0,
+      playedPercentage: _playedPercentageOf(json, userData),
       externalUrls: (json['ExternalUrls'] as List<dynamic>?)
               ?.map((e) => ExternalUrl(
                     name: (e as Map)['Name'] as String? ?? '',
@@ -621,6 +720,21 @@ class MediaItem {
 
   /// TMDB id（无则 null）。
   String? get tmdbId => providerId('tmdb');
+
+  /// 豆瓣 id（无则 null，中文刮削插件常写 `ProviderIds.Douban`）。
+  String? get doubanId => providerId('douban');
+
+  /// 豆瓣分（698 字段挖掘）：从 [customRating] 解析（豆瓣刮削插件常写
+  /// `豆瓣 8.9` / `8.9` / `8.9/10` 等形态），解析不出返回 null。
+  /// 取值钳 0–10，防脏数据。
+  double? get doubanRating {
+    final raw = customRating?.trim();
+    if (raw == null || raw.isEmpty) return null;
+    final match = RegExp(r'(\d+(?:\.\d+)?)').firstMatch(raw);
+    final v = double.tryParse(match?.group(1) ?? '');
+    if (v == null || v <= 0 || v > 10) return null;
+    return v;
+  }
 
   String? get runtimeText {
     if (runTimeTicks == null || runTimeTicks! <= 0) return null;

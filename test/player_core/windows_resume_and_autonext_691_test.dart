@@ -121,23 +121,22 @@ void main() {
   // ═══════════════════════════════════════════════════════════════
 
   group('B 跳过胶囊位置（695 绝对定位）', () {
-    test('B1 片头贴剧集 Logo 右侧（无 Logo 回退进度条左端）', () {
+    test('B1 片头在左侧纵轴中心（N78）', () {
       expect(overlayQml, contains('id: skipIntroCapsule'));
-      // 697：贴 Logo 右侧 16px
-      expect(overlayQml, contains('episodeLogo.x + episodeLogo.width + 16'));
-      // 回退分支：进度条左端
-      expect(overlayQml, contains('Theme.barPadH + Theme.timeCellWidth'));
+      expect(overlayQml, contains('x: Theme.barPadH'));
+      expect(overlayQml, contains('y: (parent.height - height) / 2'));
+      expect(overlayQml, isNot(contains('episodeLogo.x + episodeLogo.width + 16')));
     });
 
-    test('B2 片尾贴进度条右端上方', () {
+    test('B2 片尾在右侧纵轴中心（N78）', () {
       expect(overlayQml, contains('id: skipOutroCapsule'));
-      expect(overlayQml,
-          contains('x: parent.width - Theme.barPadH - Theme.timeCellWidth - width'));
+      expect(overlayQml, contains('x: parent.width - Theme.barPadH - width'));
+      expect(overlayQml, contains('y: (parent.height - height) / 2'));
     });
 
-    test('B3 不遮挡底栏（垂直在底栏上方）', () {
+    test('B3 不再贴底栏（纵轴中心）', () {
       expect(overlayQml,
-          contains('y: parent.height - Theme.bottomBarHeight - height - 8'));
+          isNot(contains('y: parent.height - Theme.bottomBarHeight - height - 8')));
     });
 
     test('B4 不受 controlsVisible 控制（独立倒计时）', () {
@@ -184,12 +183,15 @@ void main() {
       expect(body, contains('adapter.onPlaybackEnded = _handleQtPlaybackEnded'));
     });
 
-    test('C6 复用 _handleEpisodeFinished + 双守卫（692 对齐安卓）', () {
-      final body = extract(playerScreen, 'void _handleQtPlaybackEnded()');
+    test('C6 复用 _handleEpisodeFinished + 守卫（692 对齐安卓；699 起分流）', () {
+      // 699：`_handleQtPlaybackEnded` 只做转发（真假 EOF 分流与恢复见
+      // `_handleEngineEof` / EofRecoveryPolicy）；自动下一集仍复用
+      // `_handleEpisodeFinished`，seek 冷却守卫仍在。
+      final entry = extract(playerScreen, 'void _handleQtPlaybackEnded()');
+      expect(entry, contains('_onEngineEofEdge('));
+      final body = extract(playerScreen, 'void _handleEngineEof(');
       expect(body, contains('_handleEpisodeFinished('));
-      // 守卫 1：时长未知忽略
-      expect(body, contains('_duration.inMilliseconds <= 0'));
-      // 守卫 2：seek 冷却期
+      // seek 冷却守卫
       expect(body, contains('autoNextSeekCooldown'));
       expect(body, contains('_lastSeekCompletedAt'));
     });

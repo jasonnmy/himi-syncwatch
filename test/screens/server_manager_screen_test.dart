@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/foundation.dart'
     show debugDefaultTargetPlatformOverride, TargetPlatform;
 import 'package:flutter/material.dart';
@@ -73,6 +75,7 @@ class _CapturingEmbySetup implements EmbySetupService {
     required String password,
     String? serverName,
     void Function(String serverName)? onServerInfo,
+    String? userAgent,
   }) async {
     lastUrl = serverUrl;
     onServerInfo?.call(serverName ?? '测试服务器');
@@ -179,6 +182,15 @@ Future<void> _pressLongOk(WidgetTester tester) async {
   await tester.pumpAndSettle();
 }
 
+/// 【700】点「+」→ 选择服务器类型抽屉 → 打开对应添加表单。
+Future<void> openAddForm(WidgetTester tester, {String type = 'emby'}) async {
+  await tester.tap(find.byTooltip('添加服务器'));
+  await tester.pumpAndSettle();
+  await tester.tap(find.byKey(ValueKey(
+      type == 'fnos' ? 'serverTypeFnos' : 'serverTypeEmby')));
+  await tester.pumpAndSettle();
+}
+
 void main() {
   group('shouldShowSyncToTvIcon 可见性规则', () {
     test('仅当手机/桌面 + 开关开启 + 已配对 + 在线时显示', () {
@@ -251,7 +263,7 @@ void main() {
   testWidgets('空列表显示引导提示', (tester) async {
     await _pumpScreen(tester);
 
-    expect(find.text('Emby 服务器'), findsOneWidget);
+    expect(find.text('资源'), findsOneWidget);
     expect(find.text('暂无服务器\n点击右上角 + 添加'), findsOneWidget);
   });
 
@@ -690,18 +702,74 @@ void main() {
         reason: '刷新应重新走服务工厂测延迟/拉计数');
   });
 
-  testWidgets('扫码图标进入手机配置页（仅 TV 模式显示）', (tester) async {
+  testWidgets('扫码图标 → 先选类型（Emby / 飞牛）→ 进对应配置页（仅 TV）',
+      (tester) async {
     await _pumpScreen(tester, settings: const AppSettings(tvMode: true));
 
+    // 805：TV 扫码入口先弹类型选择（Emby / 飞牛影视），不再固定 Emby。
     await tester.tap(find.byTooltip('手机扫码配置'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('serverTypeEmby')), findsOneWidget);
+    expect(find.byKey(const ValueKey('serverTypeFnos')), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('serverTypeEmby')));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 350));
 
     expect(find.byType(QrConfigScreen), findsOneWidget);
+    final qr = tester.widget<QrConfigScreen>(find.byType(QrConfigScreen));
+    expect(qr.mode, 'emby');
 
     Navigator.of(tester.element(find.byType(QrConfigScreen))).pop();
     await tester.pumpAndSettle();
     expect(find.byType(QrConfigScreen), findsNothing);
+  });
+
+  testWidgets('807 TV：类型弹层每卡单焦点（不再两个选项同时锁定）', (tester) async {
+    await _pumpScreen(tester, settings: const AppSettings(tvMode: true));
+
+    await tester.tap(find.byTooltip('手机扫码配置'));
+    await tester.pumpAndSettle();
+
+    // 每张卡的 InkWell 必须被 ExcludeFocus 包住（只剩 TvFocusable 一个节点，
+    // 否则方向键会在两个节点间跳、且 TvFocusable 焦点环 + InkWell 高亮同时亮）。
+    for (final k in ['serverTypeEmby', 'serverTypeFnos']) {
+      expect(
+        find.ancestor(
+          of: find.byKey(ValueKey(k)),
+          matching: find.byType(ExcludeFocus),
+        ),
+        findsWidgets,
+        reason: '$k 的 InkWell 必须排除焦点',
+      );
+    }
+
+    // 打开后焦点落在 TvFocusable（不是内层 InkWell）。
+    await tester.pump();
+    expect(FocusManager.instance.primaryFocus?.debugLabel, 'TvFocusable');
+
+    // Down 一次：在两张卡之间移动，仍停在 TvFocusable。
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    expect(FocusManager.instance.primaryFocus?.debugLabel, 'TvFocusable',
+        reason: '方向键不应进入卡片内部的 InkWell');
+  });
+
+  testWidgets('TV 扫码选飞牛 → 飞牛影视独立配置页', (tester) async {
+    await _pumpScreen(tester, settings: const AppSettings(tvMode: true));
+
+    await tester.tap(find.byTooltip('手机扫码配置'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('serverTypeFnos')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+
+    expect(find.byType(QrConfigScreen), findsOneWidget);
+    final qr = tester.widget<QrConfigScreen>(find.byType(QrConfigScreen));
+    expect(qr.mode, 'fntv');
+
+    Navigator.of(tester.element(find.byType(QrConfigScreen))).pop();
+    await tester.pumpAndSettle();
   });
 
   testWidgets('非 TV 模式隐藏扫码入口（手动输入服务器）', (tester) async {
@@ -722,8 +790,7 @@ void main() {
   testWidgets('点击 + 展开添加服务器表单', (tester) async {
     await _pumpScreen(tester);
 
-    await tester.tap(find.byTooltip('添加服务器'));
-    await tester.pumpAndSettle();
+    await openAddForm(tester);
 
     expect(find.text('连接并登录'), findsOneWidget);
     expect(find.text('服务器地址'), findsOneWidget);
@@ -731,8 +798,7 @@ void main() {
 
   testWidgets('粘贴完整 IPv6 URL → 自动拆分 host/port/path/HTTPS', (tester) async {
     await _pumpScreen(tester);
-    await tester.tap(find.byTooltip('添加服务器'));
-    await tester.pumpAndSettle();
+    await openAddForm(tester);
 
     await tester.enterText(
       find.byKey(const Key('serverHostField')),
@@ -753,8 +819,7 @@ void main() {
 
   testWidgets('粘贴无端口完整 URL → 清空默认端口', (tester) async {
     await _pumpScreen(tester);
-    await tester.tap(find.byTooltip('添加服务器'));
-    await tester.pumpAndSettle();
+    await openAddForm(tester);
 
     await tester.enterText(
       find.byKey(const Key('serverHostField')),
@@ -773,8 +838,7 @@ void main() {
   testWidgets('粘贴完整 IPv6 URL 后保存，使用拆分后的 URL', (tester) async {
     final setup = _CapturingEmbySetup();
     await _pumpScreen(tester, setup: setup);
-    await tester.tap(find.byTooltip('添加服务器'));
-    await tester.pumpAndSettle();
+    await openAddForm(tester);
 
     await tester.enterText(
       find.byKey(const Key('serverHostField')),
@@ -793,8 +857,7 @@ void main() {
   testWidgets('保存兜底：host 字段保留完整 URL 时仍正确拆分', (tester) async {
     final setup = _CapturingEmbySetup();
     await _pumpScreen(tester, setup: setup);
-    await tester.tap(find.byTooltip('添加服务器'));
-    await tester.pumpAndSettle();
+    await openAddForm(tester);
 
     // 直接改 controller（模拟自动拆分未触发），验证保存时兜底解析。
     tester
@@ -1090,8 +1153,7 @@ void main() {
           reason: '表单收起后导航恢复');
 
       // 添加表单同样收起
-      await tester.tap(find.byTooltip('添加服务器'));
-      await tester.pumpAndSettle();
+      await openAddForm(tester);
       expect(find.text('连接并登录'), findsOneWidget);
       container.read(shellBranchEpochProvider.notifier).bump(2);
       await tester.pumpAndSettle();
@@ -1110,10 +1172,9 @@ void main() {
         ],
       );
 
-      final grid = tester.widget<GridView>(find.byType(GridView));
-      final delegate =
-          grid.gridDelegate as SliverGridDelegateWithFixedCrossAxisCount;
-      expect(delegate.childAspectRatio, 1.25,
+      // U5 横滑分区：卡片不再走 GridView，以 220×176 固定单元维持 1.25 宽高比。
+      final size = tester.getSize(find.byType(ServerGridCard));
+      expect(size.width / size.height, moreOrLessEquals(1.25, epsilon: 0.01),
           reason: '网格卡宽高比应为 1.25（原 0.92 卡太高、中间空白多）');
     });
 
@@ -1185,7 +1246,7 @@ void main() {
       // 实际上初始 embyConfigProvider 为空，点第一张卡应切换到 srv_a
       expect(container.read(embyConfigProvider)?.id, 'srv_a');
       expect(auth.selectedServerId, 'srv_a');
-      expect(find.text('Emby 服务器'), findsOneWidget,
+      expect(find.text('资源'), findsOneWidget,
           reason: 'TV 模式点击卡片不应跳首页，留在服务器管理页');
       expect(find.text('首页替身'), findsNothing);
       await _settleSnackbars(tester);
@@ -1201,7 +1262,7 @@ void main() {
         ],
       );
 
-      // 焦点移到第二张卡
+      // 焦点移到第二张卡（U5 列优先 ≤3 行：2 个服务器 = 同列上下两行 → 下键）
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
       await tester.pumpAndSettle();
 
@@ -1211,7 +1272,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(container.read(embyConfigProvider)?.id, 'srv_b');
-      expect(find.text('Emby 服务器'), findsOneWidget, reason: 'TV 点击第二张卡也不应跳首页');
+      expect(find.text('资源'), findsOneWidget, reason: 'TV 点击第二张卡也不应跳首页');
       await _settleSnackbars(tester);
     });
   });
@@ -1358,16 +1419,15 @@ void main() {
         ],
       );
 
-      // 测试窗口默认 800×600：crossAxisCount = (800/220).floor() = 3
-      // cellWidth = (800 - 24 - 20) / 3 = 252；cellHeight = 252 / 1.25 = 201.6
+      // U5 横滑分区：拖拽反馈 = 固定卡片单元 220×176（跟随 aspect 1.25）。
       final draggable = tester.widget<LongPressDraggable<int>>(
         find.byType(LongPressDraggable<int>),
       );
       final material = draggable.feedback as Material;
       final opacity = material.child as Opacity;
       final box = opacity.child as SizedBox;
-      expect(box.width, moreOrLessEquals(252), reason: '拖拽反馈宽度应为网格单元实际宽度');
-      expect(box.height, moreOrLessEquals(201.6),
+      expect(box.width, moreOrLessEquals(220), reason: '拖拽反馈宽度应为卡片单元宽度');
+      expect(box.height, moreOrLessEquals(220 / 1.25),
           reason: '拖拽反馈高度应按 aspect 1.25 计算（修复旧 180×200）');
     });
 
@@ -1817,7 +1877,7 @@ void main() {
       await _settleSnackbars(tester);
     });
 
-    testWidgets('TV 列表：上下键仍正常导航卡片（不被 ⋮ 干扰）', (tester) async {
+    testWidgets('TV 列表：上下键导航卡片（不被 ⋮ 干扰）', (tester) async {
       await _pumpScreen(
         tester,
         remote: true,
@@ -1829,6 +1889,7 @@ void main() {
       );
 
       expect(focusedTileKey(), const ValueKey('serverTile_srv_a'));
+      // U5 列优先 ≤3 行：2 个服务器 = 同列上下两行 → 下键落到第二卡主体。
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
       await tester.pumpAndSettle();
       expect(focusedTileKey(), const ValueKey('serverTile_srv_b'),
@@ -2202,14 +2263,13 @@ void main() {
         servers: [_server(id: 'srv_b', name: '备用服务器', serverId: 's2')],
       );
 
-      await tester.tap(find.byTooltip('添加服务器'));
-      await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey('serverForm_add')), findsOneWidget);
+      await openAddForm(tester);
+      expect(find.byKey(const ValueKey('serverForm_add_emby')), findsOneWidget);
 
       expect(find.byKey(const Key('serverFormClose')), findsOneWidget);
       await tester.tap(find.byKey(const Key('serverFormClose')));
       await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey('serverForm_add')), findsNothing);
+      expect(find.byKey(const ValueKey('serverForm_add_emby')), findsNothing);
       await _settleSnackbars(tester);
       debugDefaultTargetPlatformOverride = null;
     });
@@ -2230,6 +2290,145 @@ void main() {
           reason: '关闭按钮仅 Windows 显示');
       await _settleSnackbars(tester);
       debugDefaultTargetPlatformOverride = null;
+    });
+  });
+
+  group('700：选择服务器类型（Emby / 飞牛影视）', () {
+    testWidgets('点 + 弹类型抽屉：两卡文案 + 选 Emby 开表单（端口 8096）',
+        (tester) async {
+      await _pumpScreen(tester);
+      await tester.tap(find.byTooltip('添加服务器'));
+      await tester.pumpAndSettle();
+      // 抽屉两卡（图 1 同款文案）
+      expect(find.text('选择服务器类型'), findsOneWidget);
+      expect(find.text('Emby'), findsOneWidget);
+      expect(find.text('功能丰富，可自部署的媒体服务器'), findsOneWidget);
+      expect(find.text('飞牛影视 FnNas'), findsOneWidget);
+      expect(find.text('飞牛 NAS 自带影视管理'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('serverTypeEmby')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('serverForm_add_emby')), findsOneWidget);
+      expect(find.byKey(const ValueKey('fnTvTypeBadge')), findsNothing);
+      expect(find.text('8096'), findsOneWidget);
+      await _settleSnackbars(tester);
+    });
+
+    testWidgets('选飞牛影视：FnNas 徽标 + 端口默认 8005 + 类型 key 重建',
+        (tester) async {
+      await _pumpScreen(tester);
+      await openAddForm(tester, type: 'fnos');
+      expect(find.byKey(const ValueKey('serverForm_add_fnos')), findsOneWidget);
+      expect(find.byKey(const ValueKey('fnTvTypeBadge')), findsOneWidget);
+      expect(find.text('飞牛影视 FnNas'), findsWidgets); // 徽标 + 抽屉残留无
+      expect(find.text('8005'), findsOneWidget);
+      // 关掉再选 Emby：端口回落 8096（类型后缀 key 触发表单重建）。
+      await tester.tap(find.byTooltip('取消添加'));
+      await tester.pumpAndSettle();
+      await openAddForm(tester, type: 'emby');
+      expect(find.text('8096'), findsOneWidget);
+      expect(find.byKey(const ValueKey('fnTvTypeBadge')), findsNothing);
+      await _settleSnackbars(tester);
+    });
+  });
+
+  group('695：密码框小眼睛（显示/隐藏）', () {
+    testWidgets('配置表单：默认打码 → 点眼睛显明文 → 再点恢复（文本不丢）', (tester) async {
+      await _pumpScreen(tester);
+
+      await openAddForm(tester);
+
+      final field = find.byKey(const Key('serverPasswordField'));
+      expect(field, findsOneWidget);
+      expect(tester.widget<TextField>(field).obscureText, isTrue,
+          reason: '默认打码');
+
+      await tester.enterText(field, 'secret123');
+      // 与 TMDB 设置先例同款：打码时显 visibility_off，点后显 visibility。
+      expect(find.byIcon(Icons.visibility_off), findsOneWidget);
+      await tester.tap(find.byIcon(Icons.visibility_off));
+      await tester.pumpAndSettle();
+      expect(tester.widget<TextField>(field).obscureText, isFalse,
+          reason: '点眼睛显示明文');
+
+      await tester.tap(find.byIcon(Icons.visibility));
+      await tester.pumpAndSettle();
+      expect(tester.widget<TextField>(field).obscureText, isTrue,
+          reason: '再点恢复打码');
+      expect(tester.widget<TextField>(field).controller!.text, 'secret123',
+          reason: '切换不丢文本');
+      await _settleSnackbars(tester);
+    });
+
+    test('服务设置面板：重新登录/修改密码共 4 个密码框走 _PasswordTextField', () {
+      final sheet = File('lib/widgets/server_service_settings_sheet.dart')
+          .readAsStringSync();
+      expect(sheet, contains('class _PasswordTextField'));
+      expect(sheet, contains('Icons.visibility_off'));
+      expect('_PasswordTextField(controller:'.allMatches(sheet).length, 4,
+          reason: '重新登录 1 处 + 修改密码 3 处');
+    });
+  });
+
+  group('U5 分区再版（列优先 ≤3 行 / 纵滑 / 安全距）', () {
+    testWidgets('分区行数自适应：2 个=2 行（列优先填充）', (tester) async {
+      await _pumpScreen(tester, servers: [
+        _server(id: 'srv_a', name: 'A', serverId: 's1'),
+        _server(id: 'srv_b', name: 'B', serverId: 's2'),
+      ]);
+      final grid = tester.widget<GridView>(find.byType(GridView));
+      expect(
+          (grid.gridDelegate as SliverGridDelegateWithFixedCrossAxisCount)
+              .crossAxisCount,
+          2,
+          reason: '2 个服务器 = 2 行');
+    });
+
+    testWidgets('分区行数自适应：5 个=3 行封顶（超出加列横滑）', (tester) async {
+      await _pumpScreen(tester, servers: [
+        for (var i = 0; i < 5; i++)
+          _server(id: 's$i', name: 'S$i', serverId: 's$i'),
+      ]);
+      final grid = tester.widget<GridView>(find.byType(GridView));
+      expect(
+          (grid.gridDelegate as SliverGridDelegateWithFixedCrossAxisCount)
+              .crossAxisCount,
+          3,
+          reason: '5 个服务器 = 3 行封顶（列优先，超出加列横滑）');
+    });
+
+    testWidgets('条目固定尺寸：网格卡 220×176（1.25 宽高比）', (tester) async {
+      await _pumpScreen(
+        tester,
+        settings: const AppSettings(serverViewMode: 'grid'),
+        servers: [
+          _server(id: 'srv_a', name: 'A', serverId: 's1'),
+        ],
+      );
+      final size = tester.getSize(find.byType(ServerGridCard));
+      expect(size.width, 220);
+      expect(size.height, moreOrLessEquals(220 / 1.25, epsilon: 0.01));
+    });
+
+    testWidgets('主区纵向滚动 + 底部导航安全距（不被胶囊遮挡）', (tester) async {
+      await _pumpScreen(tester, servers: [
+        for (var i = 0; i < 6; i++) _server(id: 's$i', name: 'S$i', serverId: 's$i'),
+      ]);
+      final scrollable = tester.widget<SingleChildScrollView>(
+          find.byType(SingleChildScrollView));
+      final padding = scrollable.padding;
+      expect(padding, isNotNull);
+      expect((padding as EdgeInsets).bottom, greaterThan(0),
+          reason: '底部留导航安全距');
+    });
+
+    test('TV 配对弹窗背景不透明（U1 同款修法；795 走主题 bottomSheet 亮/暗自适应）', () {
+      final src = File('lib/widgets/tv_device_sheet.dart').readAsStringSync();
+      // 795：亮色系下不再写死深色底——统一走主题 bottomSheetTheme（不透明
+      // 亮/暗底），仍不得用 transparent + 自绘容器（会透出页面）。
+      expect(src, isNot(contains('backgroundColor: Colors.transparent')),
+          reason: 'transparent + 自绘容器会透出页面（背景没填满）');
+      expect(src, isNot(contains('backgroundColor: const Color(0xFF1C1F26)')),
+          reason: '亮色系下硬编码深色底会导致文字不可读');
     });
   });
 }

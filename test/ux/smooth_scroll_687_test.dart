@@ -1,11 +1,11 @@
 import 'dart:io';
 
-import 'package:flutter/cupertino.dart' show CupertinoPageTransitionsBuilder;
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:himi_syncwatch/core/himi_platform.dart';
+import 'package:himi_syncwatch/core/transitions/cover_slide_transition.dart';
 import 'package:himi_syncwatch/core/page_transitions.dart';
 import 'package:himi_syncwatch/core/scroll_behavior.dart';
 import 'package:himi_syncwatch/utils/motion.dart';
@@ -160,27 +160,30 @@ void main() {
   // ═══════════════════════════════════════════════════════════════
 
   group('B 页面转场', () {
-    test('B1 手机（含鸿蒙）用 Cupertino 横滑', () {
+    // 807：全平台统一纯覆盖滑入（803 iOS 推入因旧页视差被弃用）。
+    test('B1 手机（含鸿蒙）用纯覆盖滑入', () {
       final transitions = buildHimiPageTransitions();
       expect(transitions.builders[TargetPlatform.android],
-          isA<CupertinoPageTransitionsBuilder>());
+          isA<CoverSlidePageTransitionsBuilder>());
       expect(transitions.builders[TargetPlatform.iOS],
-          isA<CupertinoPageTransitionsBuilder>());
-      // 697：鸿蒙必须也是横滑（此前漏配 → 走框架兜底 Zoom 缩放）
+          isA<CoverSlidePageTransitionsBuilder>());
       expect(transitions.builders[TargetPlatform.values.firstWhere(
               (p) => p.name == 'ohos',
               orElse: () => TargetPlatform.android)],
-          isA<CupertinoPageTransitionsBuilder>());
+          isA<CoverSlidePageTransitionsBuilder>());
     });
 
-    test('B2 桌面用 FadeUpwards', () {
+    test('B2 桌面同样纯覆盖滑入（全平台统一）', () {
       final transitions = buildHimiPageTransitions();
-      expect(transitions.builders[TargetPlatform.windows],
-          isA<FadeUpwardsPageTransitionsBuilder>());
-      expect(transitions.builders[TargetPlatform.linux],
-          isA<FadeUpwardsPageTransitionsBuilder>());
-      expect(transitions.builders[TargetPlatform.macOS],
-          isA<FadeUpwardsPageTransitionsBuilder>());
+      for (final platform in [
+        TargetPlatform.windows,
+        TargetPlatform.linux,
+        TargetPlatform.macOS,
+      ]) {
+        expect(transitions.builders[platform],
+            isA<CoverSlidePageTransitionsBuilder>(),
+            reason: '807：全平台统一纯覆盖滑入，不再分触屏/桌面两档');
+      }
     });
 
     test('B3 每个平台都有显式 builder（不依赖框架兜底）', () {
@@ -465,23 +468,40 @@ void main() {
       expect(posterCard, contains('if (tag == null) return child;'));
     });
 
-    test('I3 飞行中保持 2:3 + 圆角收敛', () {
-      expect(posterCard, contains('flightShuttleBuilder'));
-      expect(posterCard, contains('BorderRadius.circular(12 * (1 - t))'));
+    test('I3 飞行体 = 卡片展开（773 迁 [PosterHero] 全入口共享）', () {
+      // 773：飞行体从 poster_card 迁往 poster_hero.dart（首页/分类/搜索/
+      // TMDB/相似/继续观看共用同一套卡片展开）。
+      final hero =
+          File('lib/widgets/poster_hero.dart').readAsStringSync();
+      expect(hero, contains('flightShuttleBuilder'));
+      expect(hero, contains('HeroFlightDirection.push'));
+      expect(hero, contains('FittedBox'), reason: '海报 cover 铺满飞行框');
+      expect(hero, contains('LiquidSpring.gentle'), reason: '弹簧曲线（773 C）');
     });
 
-    test('I4 主列表传 tag、相似推荐不传', () {
-      expect(homeScreen, contains("heroTag: 'poster_\${item.id}'"));
-      expect(categoryScreen, contains("heroTag: 'poster_\${_items[index].id}'"));
-      // 相似推荐（media_details_section）不传
+    test('I4 全入口统一标签（773 拍板：卡片展开含相似推荐）', () {
+      // 773：标签统一 posterHeroTag（详情落点配对）；相似推荐**也传**
+      //（用户拍板「卡片展开不只首页，其他页面也有海报卡」）。
+      expect(homeScreen, contains('heroTag: posterHeroTag(item.id)'));
+      expect(
+          categoryScreen, contains('heroTag: posterHeroTag(_items[index].id)'));
       final similar =
           File('lib/screens/detail/media_details_section.dart').readAsStringSync();
-      expect(similar, isNot(contains('heroTag')));
+      expect(similar, contains('heroTag: posterHeroTag(sim.id)'),
+          reason: '773：相似卡也参与卡片展开');
     });
 
-    test('I5 详情页有隐藏 Hero 落点', () {
-      expect(detailScreen, contains("tag: 'poster_\${_item!.id}'"));
-      expect(detailScreen, contains('SizedBox(width: 0, height: 0)'));
+    test('I5 详情页 Hero 落点退役（803：改路由级卡片放大揭示）', () {
+      // 803：卡片展开改为路由级容器变换（CardExpandTransition：放大铺满
+      // 全屏 + 渐隐，详情背后渐显）。Hero 若同时飞会双重动画 → 落点关闭。
+      expect(detailScreen, contains('enabled: false'),
+          reason: 'Hero 落点关闭（路由层接管展开动画）');
+      final router =
+          File('lib/core/router.dart').readAsStringSync();
+      expect(router, contains('CardExpandTransition('),
+          reason: '/detail 路由走卡片放大揭示');
+      expect(router, contains('initialItem: origin?.'),
+          reason: '首帧即渲染详情（背后渐显的不是骨架屏）');
     });
   });
 
@@ -500,7 +520,9 @@ void main() {
 
     test('J2 微光循环 + 减少动画时静态', () {
       final s = File('lib/widgets/skeleton.dart').readAsStringSync();
-      expect(s, contains('_shimmer.repeat()'));
+      // 802：共享单 ticker（_controller.repeat）+ 无 scope 时自建兜底。
+      expect(s, contains('class SkeletonScope'));
+      expect(s, contains('_controller.repeat()'));
       expect(s, contains('Motion.reduced(context)'));
     });
 
@@ -529,19 +551,25 @@ void main() {
       expect(s, contains('controller.position.pixels'));
     });
 
-    test('K2 首页轮播滚动视差（0.5 倍反向位移）', () {
+    test('K2 首页轮播滚动视差（700 批2-A 分层差速：图快文慢）', () {
       final s = File('lib/widgets/home_hero_carousel.dart').readAsStringSync();
       expect(s, contains('Transform.translate'));
-      expect(s, contains('offset: Offset(delta * 60, 0)'));
-      // 减少动画时关闭
-      expect(s, contains('if (Motion.reduced(context)) return slide;'));
+      // 700 批2-A：视差经 _ParallaxScope 下沉分层——图层全量（dx）、文字层
+      // 0.35 倍慢速，翻页纵深（不再是整页同速 `Offset(delta * 60, 0)`）。
+      expect(s, contains('dx: delta * 60'), reason: '视差量 = delta × 60');
+      expect(s, contains('offset: Offset(dx, 0)'), reason: '图层视差全量');
+      expect(s, contains('offset: Offset(dx * 0.35, 0)'),
+          reason: '文字层 0.35 倍慢速（差速纵深）');
+      // 减少动画时关闭；729：TV 稳妥轻量（lean）也直接返回静态 slide。
+      expect(s, contains('if (widget.lean || Motion.reduced(context)) return slide;'));
     });
 
     test('K3 下拉刷新玻璃化（主色弧 + 深底）', () {
       final s = File('lib/widgets/glass/glass_refresh_indicator.dart')
           .readAsStringSync();
       expect(s, contains('class GlassRefreshIndicator'));
-      expect(s, contains('color: kNavBlobColor'));
+      // 708：主色弧跟随主题色（navAccent）。
+      expect(s, contains('color: accent'));
       expect(s, contains('backgroundColor: const Color(0xCC1A1D23)'));
     });
 

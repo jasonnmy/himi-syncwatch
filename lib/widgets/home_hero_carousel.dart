@@ -1,10 +1,19 @@
 import 'dart:async';
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:himi_syncwatch/models/hero_rating.dart';
 import 'package:himi_syncwatch/utils/motion.dart';
 import 'package:himi_syncwatch/models/media_item.dart';
+import 'package:himi_syncwatch/services/hero_ratings_service.dart';
+import 'package:himi_syncwatch/utils/emby_image_url.dart';
+import 'package:himi_syncwatch/widgets/dots_ellipsis_text.dart';
 import 'package:himi_syncwatch/widgets/emby_image.dart';
+import 'package:himi_syncwatch/widgets/ratings_badge_row.dart';
+import 'package:himi_syncwatch/core/himi_colors.dart';
+import '../core/ui_tokens.dart';
+import 'package:himi_syncwatch/theme/app_type.dart';
 
 typedef HomeHeroImageBuilder = Widget Function(
   String url, {
@@ -12,35 +21,132 @@ typedef HomeHeroImageBuilder = Widget Function(
   int? cacheWidth,
   bool transparent,
   Widget? errorWidget,
+  FilterQuality filterQuality,
 });
 
 class HomeHeroItem {
   const HomeHeroItem({
     required this.title,
+    this.id,
     this.imageUrl,
+    this.thumbUrl,
+    this.heroWideUrl,
+    this.backdropUrl,
     this.logoUrl,
     this.year,
     this.rating,
     this.genres = const [],
+    this.overview,
+    this.ratingQuery,
     this.payload,
+    this.heroTier = 0,
   });
 
   final String title;
+
+  /// 条目 id（789 持久化用：下次启动按 id 命中磁盘缓存）。
+  final String? id;
+
   final String? imageUrl;
+
+  /// 缩略图（16:9 宽图，Emby `Images/Thumb`）。
+  final String? thumbUrl;
+
+  /// 790：探测（ImageInfo）挑出的**宽图 URL**（Backdrop/索引最优），
+  /// Win/TV 轮播首选；探测不可用时为 null（回退 [backdropUrl]）。
+  final String? heroWideUrl;
+
+  /// 横版背景图（698 N78：桌面轮播/详情 hero 用 16:9 横图，null 回退竖海报）。
+  final String? backdropUrl;
+
+  /// 791：宽图档位（1=4K / 2=FHD / 3=尺寸未知 / 0=手机或封面兜底）。
+  /// 抽轮播时按档位升序优先，保证 4K 源先用完再降级。
+  final int heroTier;
   final String? logoUrl;
   final String? year;
   final double? rating;
   final List<String> genres;
+
+  /// 剧情简介（轮播底部 2 行截断展示；空则不渲染）。
+  final String? overview;
+
+  /// 多平台评分查询参数（null = 不渲染徽章行）。
+  final HeroRatingQuery? ratingQuery;
+
   final Object? payload;
 
-  factory HomeHeroItem.fromMediaItem(MediaItem item, {Object? payload}) {
+  /// 789：持久化（下次启动按此集合渲染，图已在磁盘缓存）。
+  Map<String, Object?> toCacheJson() {
+    final p = payload;
+    return {
+      'id': id,
+      'title': title,
+      'type': p is MediaItem ? p.type : 'Movie',
+      'imageUrl': imageUrl,
+      'thumbUrl': thumbUrl,
+      'heroWideUrl': heroWideUrl,
+      'backdropUrl': backdropUrl,
+      'logoUrl': logoUrl,
+      'year': year,
+      'rating': rating,
+      'genres': genres,
+      'overview': overview,
+      'heroTier': heroTier,
+    };
+  }
+
+  /// 反序列化；payload 用最小 [MediaItem]（点击跳详情只需 id/name）。
+  static HomeHeroItem? fromCacheJson(Map<String, Object?> m) {
+    final id = m['id'] as String?;
+    final title = m['title'] as String?;
+    if (id == null || id.isEmpty || title == null || title.isEmpty) {
+      return null;
+    }
+    return HomeHeroItem(
+      title: title,
+      id: id,
+      imageUrl: m['imageUrl'] as String?,
+      thumbUrl: m['thumbUrl'] as String?,
+      heroWideUrl: m['heroWideUrl'] as String?,
+      backdropUrl: m['backdropUrl'] as String?,
+      logoUrl: m['logoUrl'] as String?,
+      year: m['year'] as String?,
+      rating: (m['rating'] as num?)?.toDouble(),
+      genres: (m['genres'] as List?)?.cast<String>() ?? const [],
+      overview: m['overview'] as String?,
+      heroTier: (m['heroTier'] as num?)?.toInt() ?? 0,
+      payload: MediaItem(
+        id: id,
+        name: title,
+        type: (m['type'] as String?) ?? 'Movie',
+      ),
+    );
+  }
+
+  factory HomeHeroItem.fromMediaItem(
+    MediaItem item, {
+    Object? payload,
+    String? heroWideUrl,
+    int heroTier = 0,
+    bool stripBackdrop = false,
+  }) {
     return HomeHeroItem(
       title: item.name,
-      imageUrl: item.backdropWideUrl,
+      id: item.id,
+      heroWideUrl: heroWideUrl,
+      heroTier: heroTier,
+      // 698 N1：手机轮播用电影封面（Primary 海报）；N78 桌面改用横版背景图。
+      imageUrl: item.posterUrl,
+      thumbUrl: item.thumbUrl,
+      // 791：封面兜底时清掉 backdropUrl——否则宽图模式会回退到**不合格**
+      // 的低清 Backdrop（用户拍板只取 1920/3840），封面竖版裁切更好看。
+      backdropUrl: stripBackdrop ? null : item.backdropUrl,
       logoUrl: item.logoUrl,
       year: item.year,
       rating: item.communityRating,
       genres: item.genres.take(3).toList(),
+      overview: item.overview,
+      ratingQuery: HeroRatingQuery.fromMediaItem(item),
       payload: payload ?? item,
     );
   }
@@ -63,11 +169,13 @@ Widget embyHeroImageBuilder(
   int? cacheWidth,
   bool transparent = false,
   Widget? errorWidget,
+  FilterQuality filterQuality = FilterQuality.low,
 }) {
   return EmbyImage(
     url: url,
     fit: fit,
     cacheWidth: cacheWidth,
+    filterQuality: filterQuality,
     placeholder: transparent ? const SizedBox.shrink() : null,
     errorWidget: errorWidget ?? (transparent ? const SizedBox.shrink() : null),
   );
@@ -85,9 +193,13 @@ class HomeHeroCarousel extends StatefulWidget {
     required this.height,
     required this.onPageChanged,
     this.onTap,
-    this.interval = const Duration(seconds: 5),
+    // 792：全平台统一 8s（5s 被嫌切太快）。
+    this.interval = const Duration(seconds: 8),
     this.onUserInteract,
     this.imageBuilder = embyHeroImageBuilder,
+    this.ratingsService,
+    this.wide = false,
+    this.lean = false,
   });
 
   final List<HomeHeroItem> items;
@@ -97,28 +209,156 @@ class HomeHeroCarousel extends StatefulWidget {
   final void Function(HomeHeroItem item)? onTap;
   final HomeHeroImageBuilder imageBuilder;
 
+  /// 多平台评分服务（null = 不渲染徽章行）。
+  final HeroRatingsSource? ratingsService;
+
+  /// 宽屏布局（TV 横屏）：与桌面一致——16:9 横图 + 更矮护栏 + 大 logo 槽。
+  /// 平台非桌面但屏幕横置（如 TV）时由调用方传 true 强制走宽屏分支。
+  final bool wide;
+
+  /// 轻量动效（TV / 低端盒子）：跳过逐帧视差、加强压暗与安全边距，
+  /// 仅保留静态 slide（仍尊重系统"减少动画"）。由调用方按 TV 传 true。
+  final bool lean;
+
   /// 自动切换间隔（默认 5 秒）。
   final Duration interval;
 
   /// 用户开始拖动时回调（用于暂停外层动画等）。
   final VoidCallback? onUserInteract;
 
-  /// 清晰图底部渐隐（v1.2.15）：底部渐隐到透明，露出下层同源虚化海报，
-  /// 消除「清晰图 → 虚化图」的内容硬切（详情页 SliverAppBar 同款处理）。
-  @visibleForTesting
+  /// 高度双档（698 N7-C，借 SenPlayer「显示区比例贴图」）：显示区比例贴图种
+  /// 比例，cover 裁切天然最小——轮播贴竖版海报 2:3、详情贴横版背景图
+  /// （SenPlayer 详情实测 ~1.17:1）。**视口护栏**：高度不超屏高 ×
+  /// [viewportCapRatio]（宽扁窗不撑破视口，懒列表照常建、信息块可点），
+  /// 再钳 [heroHeightMin]~[heroHeightMax]。
+  static const double carouselHeightRatio = 1.35;
+  static const double detailHeightRatio = 0.85;
+  static const double viewportCapRatio = 0.65;
+  static const double heroHeightMin = 300;
+  static const double heroHeightMax = 640;
+
+  /// 698 N78：桌面（Windows/macOS/Linux）改用 16:9 横图 + 更矮的护栏。
+  /// 708：按参考图实测比例——`min(宽×0.5625, 屏高×0.70)`，上限 480→720
+  ///（旧 0.5/480 双钳制让 16:9 目标永不生效，实际 4:1 窄条被裁）。
+  static const double desktopCarouselHeightRatio = 0.5625; // 16:9
+  static const double desktopDetailHeightRatio = 0.5625;    // 16:9
+  static const double desktopViewportCapRatio = 0.70;
+  static const double desktopHeroHeightMin = 240;
+  static const double desktopHeroHeightMax = 720;
+
+  /// 708：Windows 标题 logo 显示宽（参考图 logo 约占 hero 宽 30%）。
+  /// 仅 Windows 放大；macOS/Linux/手机/TV 保持 180。
+  static const double windowsLogoWidth = 360;
+  static const double logoWidth = 180;
+
+  /// 708：Windows 才放大 logo（macOS/Linux 不动）。
+  static bool get _isWindowsLogo =>
+      defaultTargetPlatform == TargetPlatform.windows;
+
+  /// 当前平台的 logo 显示宽。
+  static double logoWidthOf() => _isWindowsLogo ? windowsLogoWidth : logoWidth;
+
+  /// 桌面形态（Windows/macOS/Linux）。
+  static bool get _isDesktop =>
+      defaultTargetPlatform == TargetPlatform.windows ||
+      defaultTargetPlatform == TargetPlatform.macOS ||
+      defaultTargetPlatform == TargetPlatform.linux;
+
+  static double _heroHeight(double byWidth, double screenHeight,
+      {bool desktop = false}) {
+    final cap = screenHeight * (desktop ? desktopViewportCapRatio : viewportCapRatio);
+    final minH = desktop ? desktopHeroHeightMin : heroHeightMin;
+    final maxH = desktop ? desktopHeroHeightMax : heroHeightMax;
+    return (byWidth < cap ? byWidth : cap).clamp(minH, maxH);
+  }
+
+  /// 轮播高度（纯函数）：手机宽 × 1.35（贴 2:3 海报）、桌面/TV宽屏宽 × 0.5625
+  /// （16:9 横图）+ 视口护栏。
+  static double carouselHeightFor(double width, double screenHeight,
+      {bool wide = false}) {
+    // 785：Windows 首页轮播**满屏**——首屏只看到轮播，媒体库等内容全部
+    // 需要滚动才可见（TV lean / 手机 / 其他平台维持原公式）。
+    if (!wide && defaultTargetPlatform == TargetPlatform.windows) {
+      return screenHeight;
+    }
+    final desktop = _isDesktop || wide;
+    return _heroHeight(
+        width * (desktop ? desktopCarouselHeightRatio : carouselHeightRatio),
+        screenHeight,
+        desktop: desktop);
+  }
+
+  /// 详情 hero 高度（纯函数）：手机宽 × 0.85、桌面/TV宽屏宽 × 0.5625（16:9）+ 视口护栏。
+  static double detailHeightFor(double width, double screenHeight,
+      {bool wide = false}) {
+    final desktop = _isDesktop || wide;
+    return _heroHeight(
+        width * (desktop ? desktopDetailHeightRatio : detailHeightRatio),
+        screenHeight,
+        desktop: desktop);
+  }
+
+  /// 轮播 hero 图片源（789）：桌面/TV 优先**缩略图（Thumb，16:9 宽图、
+  /// 通常 2666×1500+）**→ 缺 Thumb 回退 Backdrop → 最后回退封面（渲染层
+  /// 按上部裁切）。手机仍用封面图。
+  /// 790：Win/TV 只用 Backdrop（探测挑出的最优宽图优先）；手机用封面。
+  static String? heroImageUrl(HomeHeroItem item, {bool wide = false}) =>
+      (_isDesktop || wide)
+          ? (item.heroWideUrl ?? item.backdropUrl ?? item.imageUrl)
+          : item.imageUrl;
+
+  /// 轮播高度（取 MediaQuery）。
+  static double carouselHeightOf(BuildContext context, {bool wide = false}) {
+    final size = MediaQuery.sizeOf(context);
+    return carouselHeightFor(size.width, size.height, wide: wide);
+  }
+
+  /// 详情 hero 高度（取 MediaQuery）。
+  static double detailHeightOf(BuildContext context, {bool wide = false}) {
+    final size = MediaQuery.sizeOf(context);
+    return detailHeightFor(size.width, size.height, wide: wide);
+  }
+
+  /// TV 稳妥轻量档轮播高度：16:9 横图，但护栏更矮（屏高×0.52，钳 240~560），
+  /// 让下一行栏目露头提示可滚动。
+  static double carouselHeightForLean(double width, double screenHeight) {
+    final byWidth = width * desktopCarouselHeightRatio;
+    final cap = screenHeight * 0.52;
+    return (byWidth < cap ? byWidth : cap).clamp(240.0, 560.0);
+  }
+
+  static double carouselHeightOfLean(BuildContext context) {
+    final size = MediaQuery.sizeOf(context);
+    return carouselHeightForLean(size.width, size.height);
+  }
+
+  /// 清晰图底部渐隐（761 hero 观感统一·全端单源）：底部渐隐到透明，溶进
+  /// 全局氛围层（首页轮播 / 详情 hero 同款，防两页观感分家）。历史：v1.2.15
+  /// 去「清晰→虚化」硬切；698 N71 加宽溶解带；698 N11 回退 v1.6.14 原版
+  /// 观感（撤 N7/N9 收窄与模糊坡）；803 起亮暗统一 62% 起渐隐。
+  /// 803：渐隐统一——亮暗同曲线。图片 62% 高度内完全清晰，62%~80%
+  /// 柔和渐隐一半，80% 后加速淡完入氛围背景。
   static const LinearGradient imageFadeGradient = LinearGradient(
     begin: Alignment.topCenter,
     end: Alignment.bottomCenter,
-    colors: [Colors.white, Colors.white, Colors.transparent],
-    stops: [0.0, 0.62, 1.0],
+    colors: [
+      Colors.white,
+      Colors.white,
+      Color(0x80FFFFFF),
+      Colors.transparent,
+    ],
+    stops: [0.0, 0.62, 0.80, 1.0],
   );
 
-  /// 可读性压暗罩（v1.2.17）：文字区维持 0x99（60%）可读性，但**底边必须
-  /// 归零**——本罩画在虚化背景（含背景蒙罩）之上，暗度是叠加关系：底边若
-  /// 保留 0x66（40%），接缝上方总暗度 ≈ 64% 而下方仅 40% → 约 24% 的台阶
-  /// 就是「分割线」的真正来源。底边归零后接缝两侧暗度均为背景蒙罩的
-  /// ~40%，颜色连续。
-  @visibleForTesting
+  /// 798：按主题亮度取图片底部渐隐——803 起亮暗两档**共用同一曲线**
+  /// （[imageFadeGradient]）；保留本 API 作为单源入口（两页 hero 共用）。
+  static LinearGradient imageFadeGradientFor(Brightness brightness) {
+    return imageFadeGradient;
+  }
+
+  /// 可读性压暗罩（762 回调 60%——首页原值，两页单源共用；v1.6.81 曾折中
+  /// 45%）。**底边必须归零**——本罩与背景蒙罩暗度叠加，底边留值会形成台阶
+  ///（分割线）；底边归零后接缝两侧暗度连续。
   static const LinearGradient scrimGradient = LinearGradient(
     begin: Alignment.topCenter,
     end: Alignment.bottomCenter,
@@ -129,7 +369,22 @@ class HomeHeroCarousel extends StatefulWidget {
       Color(0x99000000),
       Colors.transparent,
     ],
-    stops: [0.0, 0.40, 0.68, 0.84, 1.0],
+    stops: [0.0, 0.45, 0.70, 0.84, 1.0],
+  );
+
+  /// TV 稳妥轻量档更深的可读性压暗（远看 + 亮画面），底部仍归零防分割线。
+  /// 762：回原「更深」档（75/80%，与标准档 60% 保持可读性落差）。
+  static const LinearGradient leanScrimGradient = LinearGradient(
+    begin: Alignment.topCenter,
+    end: Alignment.bottomCenter,
+    colors: [
+      Colors.transparent,
+      Color(0x33000000),
+      Color(0xC0000000),
+      Color(0xCC000000),
+      Colors.transparent,
+    ],
+    stops: [0.0, 0.32, 0.62, 0.86, 1.0],
   );
 
   /// 轻微文字投影（v1.2.17）：压暗罩底边归零后，浅色海报上的白色文字/
@@ -172,6 +427,8 @@ class _HomeHeroCarouselState extends State<HomeHeroCarousel> {
   void _advance() {
     if (!mounted || widget.items.length < 2) return;
     final next = (_index + 1) % widget.items.length;
+    // 700（背景方案换代）：背景改沉浸式氛围（取色 128px 轻量 + id 缓存），
+    // 旧「预热背景海报 + heroTone 首色」链路退役。
     widget.controller.animateToPage(
       next,
       duration: const Duration(milliseconds: 420),
@@ -208,6 +465,9 @@ class _HomeHeroCarouselState extends State<HomeHeroCarousel> {
             child: PageView.builder(
               controller: widget.controller,
               itemCount: items.length,
+              // 700（流畅度）：相邻页常驻预热——自动翻页不再闪白/掉帧
+              //（旧预热链路随背景方案换代退役，此处补回最简路径）。
+              allowImplicitScrolling: true,
               onPageChanged: (i) {
                 _index = i;
                 widget.onPageChanged(i);
@@ -216,12 +476,18 @@ class _HomeHeroCarouselState extends State<HomeHeroCarousel> {
               itemBuilder: (context, index) {
                 // 687：滚动视差——背景图随页面切换以 0.5 倍速平移，
                 // 制造纵深（前景文字保持原位）。系统减少动画时关闭。
+                // 700（动效）：视差下沉到 _HeroSlide 内部**分层差速**——
+                // 图层快、文字层慢，翻页更有立体纵深（不再是整页同速平移）。
                 final slide = _HeroSlide(
                   item: items[index],
                   imageBuilder: widget.imageBuilder,
                   onTap: widget.onTap,
+                  ratingsService: widget.ratingsService,
+                  wide: widget.wide,
+                  lean: widget.lean,
+                  interval: widget.interval,
                 );
-                if (Motion.reduced(context)) return slide;
+                if (widget.lean || Motion.reduced(context)) return slide;
                 return AnimatedBuilder(
                   animation: widget.controller,
                   builder: (context, child) {
@@ -231,10 +497,9 @@ class _HomeHeroCarouselState extends State<HomeHeroCarousel> {
                       final page = widget.controller.page ?? index.toDouble();
                       delta = (index - page).clamp(-1.0, 1.0);
                     }
-                    return Transform.translate(
-                      // 0.5 倍反向位移（相邻页最大偏移半个屏宽）
-                      offset: Offset(delta * 60, 0),
-                      child: child,
+                    return _ParallaxScope(
+                      dx: delta * 60,
+                      child: child!,
                     );
                   },
                   child: slide,
@@ -255,24 +520,129 @@ class _HomeHeroCarouselState extends State<HomeHeroCarousel> {
   }
 }
 
+/// 700（动效）：轮播视差量（像素）由祖先注入；图层取全量、文字层取 0.35
+/// 倍——差速位移制造纵深（图快文慢）。
+class _ParallaxScope extends InheritedWidget {
+  const _ParallaxScope({required this.dx, required super.child});
+  final double dx;
+  static double maybeOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<_ParallaxScope>()?.dx ?? 0;
+  @override
+  bool updateShouldNotify(_ParallaxScope old) => dx != old.dx;
+}
+
 class _HeroSlide extends StatelessWidget {
   const _HeroSlide({
     required this.item,
     required this.imageBuilder,
     this.onTap,
+    this.ratingsService,
+    this.wide = false,
+    this.lean = false,
+    this.interval = const Duration(seconds: 8),
   });
-
   final HomeHeroItem item;
   final HomeHeroImageBuilder imageBuilder;
   final void Function(HomeHeroItem item)? onTap;
+  final HeroRatingsSource? ratingsService;
+  final bool wide;
+  final bool lean;
+
+  /// 786：停留时长（= 父级切页间隔），驱动 Ken Burns 缩放节奏。
+  final Duration interval;
+
+  /// 786：图层本体——Backdrop（横版）直接 cover 满幅；仅当**缺 Backdrop**
+  /// 回退封面图时才按上部裁切（竖版 2:3 顶部对齐，标题区优先）。
+  Widget _heroImageLayer(
+    HomeHeroItem item,
+    String? bg,
+    double dx,
+    double width,
+    double dpr,
+    int heroW, {
+    required bool wide,
+    required HomeHeroImageBuilder imageBuilder,
+  }) {
+    return Transform.translate(
+      // 图层：视差全量平移（前景快、制造贴前纵深）。
+      offset: Offset(dx, 0),
+      child: (HomeHeroCarousel._isDesktop &&
+              !wide &&
+              item.backdropUrl == null)
+          // 784：封面兜底才上部裁切（竖版按宽度铺满、顶部对齐）。
+          ? LayoutBuilder(
+              builder: (context, constraints) {
+                final w = constraints.maxWidth;
+                return ClipRect(
+                  child: OverflowBox(
+                    alignment: Alignment.topCenter,
+                    minWidth: w,
+                    maxWidth: w,
+                    minHeight: 0,
+                    maxHeight: double.infinity,
+                    child: SizedBox(
+                      width: w,
+                      height: w * 1.5,
+                      child: imageBuilder(
+                        embyImageUrlForSlot(
+                                bg, EmbyImageSlot.hero, width, dpr) ??
+                            bg!,
+                        fit: BoxFit.cover,
+                        cacheWidth: heroW,
+                        transparent: true,
+                        filterQuality: FilterQuality.high,
+                      ),
+                    ),
+                  ),
+                );
+              },
+            )
+          : imageBuilder(
+              embyImageUrlForSlot(bg, EmbyImageSlot.hero, width, dpr) ?? bg!,
+              fit: BoxFit.cover,
+              cacheWidth: heroW,
+              transparent: true,
+              filterQuality: FilterQuality.high,
+            ),
+    );
+  }
+
+  Widget _heroFadeContent(
+    BuildContext context, {
+    required bool light,
+    required LinearGradient scrim,
+    required Widget image,
+  }) {
+    if (!light) return image;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        image,
+        DecoratedBox(decoration: BoxDecoration(gradient: scrim)),
+      ],
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
-    final bg = item.imageUrl;
+    final bg = HomeHeroCarousel.heroImageUrl(item, wide: wide);
     final logo = item.logoUrl;
     final rating = item.rating;
     final year = item.year;
     final genres = item.genres;
+    final overview = item.overview?.trim();
+    final query = item.ratingQuery;
+
+    // 698 N5-A/N7-D：分槽位取图——hero 大图宁大勿糊（q90、cap 3000、dpr
+    // 封 3 用满物理像素）、Logo 不抠质量（cap 800/q100）。
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    final width = MediaQuery.sizeOf(context).width;
+    // 708：Logo 目标宽按平台（Windows 360 / 其余 180），槽位钳 300~800。
+    final logoDisplayW = HomeHeroCarousel.logoWidthOf();
+    final logoW = embyImageSlotWidth(EmbyImageSlot.logo, logoDisplayW, dpr);
+    final heroW = embyImageSlotWidth(EmbyImageSlot.hero, width, dpr);
+    // 700（动效）：图/文差速视差——图层全量、文字层 0.35 倍，翻页纵深。
+    final dx = _ParallaxScope.maybeOf(context);
 
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
@@ -280,43 +650,87 @@ class _HeroSlide extends StatelessWidget {
       child: Stack(
         fit: StackFit.expand,
         children: [
-          // 底部渐隐到透明：露出下层同源虚化海报，接缝处自然溶解无硬边
+          // 满幅大图（N7-A 构图回归，SenPlayer 同款）：竖版海报 cover 居中
+          // 裁切满幅铺开；底部窄带渐隐到透明（N7-B：0.88 起渐隐，画面主体
+          // 全量呈现），露出下层同源虚化海报，接缝自然溶解无硬边
           // （v1.2.15；与 home_screen 的虚化背景共用同一取图优先级）。
-          ShaderMask(
-            shaderCallback: (rect) =>
-                HomeHeroCarousel.imageFadeGradient.createShader(rect),
-            blendMode: BlendMode.dstIn,
-            child: bg == null
-                ? const SizedBox.shrink()
-                : imageBuilder(
-                    bg,
-                    fit: BoxFit.cover,
-                    cacheWidth: (MediaQuery.sizeOf(context).width *
-                            MediaQuery.devicePixelRatioOf(context))
-                        .round(),
-                    transparent: true,
-                  ),
+          // 700（流畅度）：RepaintBoundary 固化 ShaderMask+图层——轮播滑动
+          // 只移动合成层，不逐帧重算渐隐着色/解码图。
+          // 793：**双层 ClipRect** 补漏光白线/分层感（见 [HeroFadeMask]）。
+          // 798：亮色系把底部压暗罩一起放进 ShaderMask 随图片渐隐——否则
+          // 黑色压暗罩会压暗图片已淡出区域的明亮氛围背景，形成「分割感」；
+          // 暗色系保持原兄弟层级（零回归）。
+          HeroFadeMask(
+            child: _heroFadeContent(
+              context,
+              light: !HimiColors.of(context).isDark,
+              scrim: lean
+                  ? HomeHeroCarousel.leanScrimGradient
+                  : HomeHeroCarousel.scrimGradient,
+              image: bg == null
+                  ? const SizedBox.shrink()
+                  : Transform.translate(
+                      // 图层：视差全量平移（前景快、制造贴前纵深）。
+                      offset: Offset(dx, 0),
+                      // 786：图层包 KenBurns（B 停留微缩放）+ 淡入（C 翻页
+                      // 150ms）双动效；减少动画时直出。
+                      child: Motion.reduced(context)
+                          ? _heroImageLayer(item, bg, dx, width, dpr, heroW,
+                              wide: wide, imageBuilder: imageBuilder)
+                          : _KenBurnsFade(
+                              duration: interval,
+                              // 新页淡入（C）：每页首建渐显，翻页不生硬切换。
+                              child: _heroImageLayer(item, bg, dx, width, dpr,
+                                  heroW,
+                                  wide: wide, imageBuilder: imageBuilder),
+                            ),
+                    ),
+            ),
           ),
-          // 底部压暗：保证标题/信息可读；底边归零（v1.2.17），接缝暗度
-          // 完全由背景蒙罩连续提供，避免叠加出暗带。
-          const DecoratedBox(
-            decoration: BoxDecoration(
-              gradient: HomeHeroCarousel.scrimGradient,
+          // 底部压暗（暗色系）：保证标题/信息可读；底边归零（v1.2.17），
+          // 接缝暗度完全由背景蒙罩连续提供，避免叠加出暗带。
+          // 729：TV 稳妥轻量档用更深压暗（远看可读）。
+          if (HimiColors.of(context).isDark)
+            DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: lean
+                    ? HomeHeroCarousel.leanScrimGradient
+                    : HomeHeroCarousel.scrimGradient,
+              ),
+            ),
+          // 789：去色带噪点**只盖底部压暗区**（主图零噪点，暗场更干净）。
+          Align(
+            alignment: Alignment.bottomCenter,
+            child: FractionallySizedBox(
+              heightFactor: 0.62,
+              child: const IgnorePointer(
+                child: RepaintBoundary(child: _HeroGrain()),
+              ),
             ),
           ),
           Positioned(
-            left: 20,
-            right: 20,
-            bottom: 30,
-            child: Column(
+            // 729：TV 加 overscan 安全边距（左右≈4%、底部加大），防电视裁边。
+            left: lean ? (width * 0.04).clamp(16.0, 64.0) : 20,
+            right: lean ? (width * 0.04).clamp(16.0, 64.0) : 20,
+            bottom: lean ? 40 : 30,
+            child: Transform.translate(
+              // 文字层：视差 0.35 倍慢速——与图层差速，翻页纵深（图快文慢）。
+              offset: Offset(dx * 0.35, 0),
+              child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
                 if (logo != null && logo.isNotEmpty)
                   SizedBox(
-                    height: 54,
+                    // 708：高度随平台宽（180→54 / 360→108），contain 保比例。
+                    height: logoDisplayW > 180 ? 108 : 54,
                     child: imageBuilder(
-                      logo,
+                      // 698 N5-A：Logo 槽位不抠质量（cap 800/q100）；原图常为
+                      // 数 MB 透明 PNG，按显示需要追加尺寸提示 + 同宽解码。
+                      embyImageUrlForSlot(
+                              logo, EmbyImageSlot.logo, logoDisplayW, dpr) ??
+                          logo,
                       fit: BoxFit.contain,
+                      cacheWidth: logoW,
                       errorWidget: Text(
                         item.title,
                         maxLines: 1,
@@ -326,6 +740,8 @@ class _HeroSlide extends StatelessWidget {
                           color: Colors.white,
                           fontSize: 24,
                           fontWeight: FontWeight.bold,
+                          // 819：大字号光学字距收紧（Apple 风，视觉更「贵」）。
+                          letterSpacing: AppType.trackingDisplay,
                           shadows: HomeHeroCarousel.lightTextShadows,
                         ),
                       ),
@@ -341,6 +757,8 @@ class _HeroSlide extends StatelessWidget {
                       color: Colors.white,
                       fontSize: 24,
                       fontWeight: FontWeight.bold,
+                      // 819：大字号光学字距收紧。
+                      letterSpacing: AppType.trackingDisplay,
                       shadows: HomeHeroCarousel.lightTextShadows,
                     ),
                   ),
@@ -348,10 +766,92 @@ class _HeroSlide extends StatelessWidget {
                   const SizedBox(height: 8),
                   _MetaRow(rating: rating, year: year, genres: genres),
                 ],
-              ],
+                if (overview != null && overview.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  // 简介：最多 2 行，三点省略号仅末行（698 N13；与详情简介
+                  // 同款 DotsEllipsisText）。
+                  DotsEllipsisText(
+                    overview,
+                    maxLines: 2,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      color: Colors.white70,
+                      fontSize: 13,
+                      height: 1.5,
+                      shadows: HomeHeroCarousel.lightTextShadows,
+                    ),
+                  ),
+                ],
+                if (query != null && ratingsService != null) ...[
+                  const SizedBox(height: 8),
+                  // 多平台评分徽章行（698）：品牌图标 + 分数，缺哪枚隐藏哪枚。
+                  HeroRatingsLoader(
+                    query: query,
+                    service: ratingsService!,
+                    iconSize: 15,
+                    alignment: WrapAlignment.center,
+                    textStyle: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      shadows: HomeHeroCarousel.lightTextShadows,
+                    ),
+                  ),
+                ],
+                ],
+              ),
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// 793/794：hero 顶部清晰图渐隐层（底部渐隐到透明，溶进全局氛围背景）。
+///
+/// **外层 ClipRect + 内层 ClipRect + 底边守卫**（缺一不可）：
+/// - **外层 ClipRect**：把 ShaderMask 层整体裁回 hero 盒子；
+/// - **内层 ClipRect**：包住会做 KenBurns `Transform.scale`（1.0→1.04）/
+///   视差平移的子层——`ShaderMask(BlendMode.dstIn)` 的遮罩只在自身
+///   `maskRect` 内生效，子层画到盒子外的部分是**未经过渐隐的原图**，
+///   会在轮播与内容交界处露出亮/白边（「白色漏光」+「分层感」）；
+/// - **底边守卫 [bottomGuard]**：逻辑像素硬裁剪在底边落在分数像素时，
+///   栅格化可能多算最后 1 行物理像素——那行正好是遮罩矩形底边没盖到的
+///   原图（794 真机截图实测：1 物理像素高、颜色随画面横向变化的亮线）。
+///   内层内容只画到 `height - bottomGuard`（留 ≥ 数物理像素），遮罩底边
+///   那 1 行物理像素为空（透明），彻底杜绝漏光。
+class HeroFadeMask extends StatelessWidget {
+  const HeroFadeMask({super.key, required this.child});
+
+  final Widget child;
+
+  /// 794：内层图片内容距 ShaderMask 盒子底边让出的逻辑像素。
+  ///
+  /// 4 逻辑像素在 dpr 3 下 ≈ 12 物理像素，远大于硬裁剪取整偏差（≤1 物理
+  /// 像素）——底边守卫区只落在渐隐末段（mask α ≈ 1~2%），视觉无感；
+  /// 同时保证遮罩矩形底边那行物理像素里没有任何已绘制内容。
+  static const double bottomGuard = 4;
+
+  @override
+  Widget build(BuildContext context) {
+    return ClipRect(
+      child: RepaintBoundary(
+        child: ShaderMask(
+          shaderCallback: (rect) => HomeHeroCarousel.imageFadeGradientFor(
+                  Theme.of(context).brightness)
+              .createShader(rect),
+          blendMode: BlendMode.dstIn,
+          child: Padding(
+            key: const ValueKey('heroFadeBottomGuard'),
+            // 渐隐梯度仍按完整 hero 高度计算（ShaderMask 盒子 = hero 盒子）。
+            padding: const EdgeInsets.only(bottom: bottomGuard),
+            child: ClipRect(
+              key: const ValueKey('heroFadeClippedContent'),
+              child: child,
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -369,6 +869,8 @@ class _MetaRow extends StatelessWidget {
     const style = TextStyle(
       color: Colors.white70,
       fontSize: 13,
+      // 698 N10-C：等宽数字（tnum）——年份/评分列对齐、滚动不跳。
+      fontFeatures: [ui.FontFeature.tabularFigures()],
       shadows: HomeHeroCarousel.lightTextShadows,
     );
     final parts = <Widget>[];
@@ -418,7 +920,7 @@ class _Dots extends StatelessWidget {
             height: 6,
             decoration: BoxDecoration(
               color: i == index ? Colors.white : Colors.white38,
-              borderRadius: BorderRadius.circular(3),
+              borderRadius: BorderRadius.circular(UiTokens.radiusXs),
               // 压暗罩底边归零后圆点落在较亮背景上，轻微投影兜底对比度。
               boxShadow: const [
                 BoxShadow(color: Color(0x59000000), blurRadius: 3),
@@ -434,13 +936,11 @@ class HomeHeroBackground extends StatelessWidget {
   const HomeHeroBackground({
     super.key,
     required this.imageUrl,
-    required this.baseColor,
     required this.heroHeight,
     this.imageBuilder = embyHeroImageBuilder,
   });
 
   final String? imageUrl;
-  final Color baseColor;
   final double heroHeight;
   final HomeHeroImageBuilder imageBuilder;
 
@@ -467,17 +967,21 @@ class HomeHeroBackground extends StatelessWidget {
         key: ValueKey(source),
         fit: StackFit.expand,
         children: [
-          ImageFiltered(
-            imageFilter: ui.ImageFilter.blur(sigmaX: 36, sigmaY: 36),
-            child: Transform.scale(
-              scale: 1.35,
-              child: KeyedSubtree(
-                key: const Key('homeAmbientImage'),
-                child: imageBuilder(
-                  url,
-                  fit: BoxFit.cover,
-                  cacheWidth: 200,
-                  transparent: true,
+          // 700（流畅度）：RepaintBoundary 固化重模糊层——blur(σ36) 逐帧重算
+          // 是每帧最贵操作，固化后静态时零重绘。
+          RepaintBoundary(
+            child: ImageFiltered(
+              imageFilter: ui.ImageFilter.blur(sigmaX: 36, sigmaY: 36),
+              child: Transform.scale(
+                scale: 1.35,
+                child: KeyedSubtree(
+                  key: const Key('homeAmbientImage'),
+                  child: imageBuilder(
+                    url,
+                    fit: BoxFit.cover,
+                    cacheWidth: 200,
+                    transparent: true,
+                  ),
                 ),
               ),
             ),
@@ -539,8 +1043,10 @@ class HomeHeroBackground extends StatelessWidget {
                 colors: [
                   Colors.black.withValues(alpha: 0.30),
                   Colors.black.withValues(alpha: 0.42),
-                  baseColor.withValues(alpha: 0.90),
-                  baseColor,
+                  // 698 N44：落底渐隐到透明（不再压 baseColor 纯色）——
+                  // 全屏海报氛围 wash 透出，与轮播同源零分割。
+                  Colors.transparent,
+                  Colors.transparent,
                 ],
                 stops: const [0.0, 0.5, 0.85, 1.0],
               ),
@@ -550,4 +1056,104 @@ class HomeHeroBackground extends StatelessWidget {
       ),
     );
   }
+}
+
+/// 786（B+C+D）：轮播图层的观感增强——停留期 Ken Burns 缓慢放大、
+/// 每页首建 150ms 淡入、叠一层极淡噪点消除渐变色带。
+///
+/// - Ken Burns：`1.0 → 1.04`（时长 = 切页间隔），曲线 easeOut——静图变
+///   「活」图（Netflix/Plex 同款高级感）；
+/// - 淡入：`Opacity` 0→1（150ms）——翻页不生硬跳变；
+/// - 噪点：4px 网格伪随机种子（固定 seed，静态；RepaintBoundary 只画一次），
+///   白/黑各约 3% 透明度平铺——8-bit 渐变的色带条纹消失。
+class _KenBurnsFade extends StatefulWidget {
+  const _KenBurnsFade({required this.child, required this.duration});
+
+  final Widget child;
+  final Duration duration;
+
+  @override
+  State<_KenBurnsFade> createState() => _KenBurnsFadeState();
+}
+
+class _KenBurnsFadeState extends State<_KenBurnsFade> {
+  double _fade = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    // 首帧后渐显（C）。
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) setState(() => _fade = 1);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final hold = widget.duration == Duration.zero
+        ? const Duration(seconds: 6)
+        : widget.duration;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        // Ken Burns（B）：缩放锚点居中，溢出由 Stack/Hero 裁掉。
+        TweenAnimationBuilder<double>(
+          tween: Tween(begin: 1.0, end: 1.04),
+          duration: hold,
+          curve: Curves.easeOut,
+          builder: (context, scale, child) =>
+              Transform.scale(scale: scale, child: child),
+          child: widget.child,
+        ),
+        // 翻页淡入（C）：渐变覆盖层随首建渐隐（只作用于显示，不影响缩放）。
+        IgnorePointer(
+          child: AnimatedOpacity(
+            opacity: _fade == 0 ? 1 : 0,
+            duration: const Duration(milliseconds: 150),
+            curve: Curves.easeOut,
+            child: const ColoredBox(color: Colors.black),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// 786（D）：极淡噪点纹理（256×256、4px 网格、固定种子）。
+class _HeroGrain extends StatelessWidget {
+  const _HeroGrain();
+
+  @override
+  Widget build(BuildContext context) {
+    return CustomPaint(painter: _HeroGrainPainter(), size: Size.infinite);
+  }
+}
+
+class _HeroGrainPainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.isEmpty) return;
+    final paint = Paint();
+    // 4px 网格 + 确定性伪随机（x*c1 ^ y*c2 取模），保证每帧一致（无闪烁）。
+    // 788（用户反馈「能看到纹理」）：2px 细粒度、命中率 ~20%、
+    // 透明度压到 ≤1.6%——去色带但对肉眼不可见。
+    const step = 2.0;
+    for (double y = 0; y < size.height; y += step) {
+      for (double x = 0; x < size.width; x += step) {
+        final k = (x.toInt() * 73856093) ^ (y.toInt() * 19349663);
+        final v = k & 0xFF;
+        if (v > 230) {
+          paint.color = Colors.white.withValues(alpha: 0.012);
+        } else if (v < 25) {
+          paint.color = Colors.black.withValues(alpha: 0.016);
+        } else {
+          continue;
+        }
+        canvas.drawRect(Rect.fromLTWH(x, y, step, step), paint);
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(_HeroGrainPainter oldDelegate) => false;
 }

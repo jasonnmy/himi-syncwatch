@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import 'package:himi_syncwatch/core/himi_text.dart';
 import 'package:himi_syncwatch/providers/cache_provider.dart';
 import 'package:himi_syncwatch/providers/settings_provider.dart';
 import 'package:himi_syncwatch/screens/settings/settings_common.dart';
@@ -15,6 +16,9 @@ import 'package:himi_syncwatch/widgets/app_toast.dart';
 import 'package:himi_syncwatch/widgets/glass/glass_container.dart';
 import 'package:himi_syncwatch/widgets/tv/tv_confirm_dialog.dart';
 import 'package:himi_syncwatch/widgets/tv/tv_focusable.dart';
+import 'package:himi_syncwatch/core/himi_colors.dart';
+import 'package:himi_syncwatch/widgets/skeleton.dart';
+import '../../core/ui_tokens.dart';
 
 class CacheSettingsScreen extends ConsumerStatefulWidget {
   const CacheSettingsScreen({
@@ -185,10 +189,10 @@ class _CacheSettingsScreenState extends ConsumerState<CacheSettingsScreen> {
     final confirmed = await showTvConfirmDialog(
       context: context,
       title: '还原配置？',
-      message: '将用备份内容完全替换现有配置：\n'
-          '· Emby 服务器（${validation.serverCount} 个）\n'
+      message: '将用备份内容还原配置：\n'
+          '· 资源（${validation.serverCount} 个，按类型替换）\n'
           '· 声网、TMDB、弹幕、Trakt 登录\n\n'
-          '现有服务器列表会被清空（只保留备份里的）。\n'
+          '同类型服务器整体覆盖；备份未涉及的类型保留。\n'
           '${when == null ? '' : '备份时间：${_formatTime(when)}\n'}'
           '${validation.appVersion == null || validation.appVersion!.isEmpty ? '' : '备份版本：${validation.appVersion}\n'}'
           '文件：${picked.name}',
@@ -252,9 +256,10 @@ class _CacheSettingsScreenState extends ConsumerState<CacheSettingsScreen> {
       title: '数据',
       children: [
         if (snapshot == null && _scanning)
+          // 802：扫描中改列表骨架（不再整块转圈）。
           const Padding(
-            padding: EdgeInsets.all(32),
-            child: Center(child: CircularProgressIndicator()),
+            padding: EdgeInsets.symmetric(vertical: 16),
+            child: SkeletonTileList(count: 3),
           )
         else if (snapshot == null && _error != null)
           _CacheErrorView(error: _error!, onRetry: _scan)
@@ -267,6 +272,7 @@ class _CacheSettingsScreenState extends ConsumerState<CacheSettingsScreen> {
           ),
           // 690：缓存项改为分组玻璃卡片
           SettingsGroupCard(
+            icon: Icons.cleaning_services_outlined,
             title: '可清理项',
             children: [
               for (final category in CacheCategory.values)
@@ -280,7 +286,7 @@ class _CacheSettingsScreenState extends ConsumerState<CacheSettingsScreen> {
                 ),
             ],
           ),
-          const Padding(
+          Padding(
             padding: EdgeInsets.fromLTRB(16, 12, 16, 32),
             child: Text(
               '更新包不在此列表，已安装版本会在下次启动自动清理。\n'
@@ -289,7 +295,7 @@ class _CacheSettingsScreenState extends ConsumerState<CacheSettingsScreen> {
               '播放器网络缓冲为运行时内存，可在「播放器 > 播放器配置 > 缓存大小」调整。',
               style: TextStyle(
                 fontSize: 12,
-                color: Colors.white54,
+                color: HimiText.t54(context),
                 height: 1.5,
               ),
             ),
@@ -297,6 +303,7 @@ class _CacheSettingsScreenState extends ConsumerState<CacheSettingsScreen> {
         ],
         // 697：备份与还原（独立于缓存扫描状态，扫描失败也能用）
         SettingsGroupCard(
+          icon: Icons.save_outlined,
           title: '备份与还原',
           children: [
             _BackupActionRow(
@@ -321,7 +328,7 @@ class _CacheSettingsScreenState extends ConsumerState<CacheSettingsScreen> {
             ),
           ],
         ),
-        const Padding(
+        Padding(
           padding: EdgeInsets.fromLTRB(16, 0, 16, 32),
           child: Text(
             '备份含服务器 token 等敏感信息，请妥善保管备份文件。\n'
@@ -329,7 +336,7 @@ class _CacheSettingsScreenState extends ConsumerState<CacheSettingsScreen> {
             '解码/HDR/渲染器等设备相关设置。',
             style: TextStyle(
               fontSize: 12,
-              color: Colors.white54,
+              color: HimiText.t54(context),
               height: 1.5,
             ),
           ),
@@ -365,14 +372,12 @@ class _BackupActionRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final accent = Theme.of(context).colorScheme.primary;
     final active = enabled && !busy;
-    final row = ListTile(
+    final row = SettingsRow(
       key: rowKey,
-      leading: Icon(
-        icon,
-        color: active ? accent : Colors.white24,
-      ),
-      title: Text(title),
-      subtitle: Text(subtitle),
+      icon: icon,
+      iconColor: active ? accent : HimiText.t24(context),
+      title: title,
+      subtitle: subtitle,
       trailing: busy
           ? const SizedBox(
               width: 18,
@@ -382,7 +387,7 @@ class _BackupActionRow extends StatelessWidget {
           : Icon(
               Icons.chevron_right,
               size: 18,
-              color: active ? Colors.white54 : Colors.white24,
+              color: active ? HimiText.t54(context) : HimiText.t24(context),
             ),
       onTap: active ? onTap : null,
     );
@@ -415,7 +420,7 @@ class _CacheErrorView extends ConsumerWidget {
             maxLines: 3,
             overflow: TextOverflow.ellipsis,
             textAlign: TextAlign.center,
-            style: const TextStyle(fontSize: 12, color: Colors.white54),
+            style: TextStyle(fontSize: 12, color: HimiText.t54(context)),
           ),
           const SizedBox(height: 16),
           settingsTvWrapRow(
@@ -480,9 +485,9 @@ class _CacheSummaryCard extends StatelessWidget {
             style: const TextStyle(fontSize: 30, fontWeight: FontWeight.bold),
           ),
           const SizedBox(height: 4),
-          const Text(
+          Text(
             '磁盘缓存 · 不含更新包与播放器内存缓冲',
-            style: TextStyle(fontSize: 12, color: Colors.white54),
+            style: TextStyle(fontSize: 12, color: HimiText.t54(context)),
           ),
           const SizedBox(height: 16),
           _CacheBar(stats: stats),
@@ -506,7 +511,7 @@ class _CacheSummaryCard extends StatelessWidget {
               Expanded(
                 child: Text(
                   '弹幕缓存 ${snapshot.totalDanmakuCount} 条（内存）',
-                  style: const TextStyle(fontSize: 12, color: Colors.white54),
+                  style: TextStyle(fontSize: 12, color: HimiText.t54(context)),
                 ),
               ),
               TvFocusable(
@@ -524,8 +529,8 @@ class _CacheSummaryCard extends StatelessWidget {
                             .colorScheme
                             .primary
                             .withValues(alpha: 0.16)
-                        : Colors.white10,
-                    borderRadius: BorderRadius.circular(10),
+                        : HimiColors.of(context).inputFill,
+                    borderRadius: BorderRadius.circular(UiTokens.radiusSm),
                   ),
                   child: clearing
                       ? const SizedBox(
@@ -541,7 +546,7 @@ class _CacheSummaryCard extends StatelessWidget {
                               size: 18,
                               color: canClear
                                   ? Theme.of(context).colorScheme.primary
-                                  : Colors.white38,
+                                  : HimiText.t38(context),
                             ),
                             const SizedBox(width: 6),
                             Text(
@@ -551,7 +556,7 @@ class _CacheSummaryCard extends StatelessWidget {
                                 fontWeight: FontWeight.w600,
                                 color: canClear
                                     ? Theme.of(context).colorScheme.primary
-                                    : Colors.white38,
+                                    : HimiText.t38(context),
                               ),
                             ),
                           ],
@@ -580,11 +585,11 @@ class _CacheBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final active = stats.where((entry) => entry.value.bytes > 0).toList();
     return ClipRRect(
-      borderRadius: BorderRadius.circular(999),
+      borderRadius: BorderRadius.circular(UiTokens.radiusPill),
       child: SizedBox(
         height: 10,
         child: active.isEmpty
-            ? const ColoredBox(color: Colors.white12)
+            ? ColoredBox(color: HimiColors.of(context).divider)
             : Row(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
@@ -628,7 +633,7 @@ class _LegendItem extends StatelessWidget {
         const SizedBox(width: 4),
         Text(
           '$value · $percent',
-          style: const TextStyle(fontSize: 12, color: Colors.white54),
+          style: TextStyle(fontSize: 12, color: HimiText.t54(context)),
         ),
       ],
     );
@@ -657,17 +662,18 @@ class _CacheRow extends StatelessWidget {
     final enabled = !busy && !stat.isEmpty;
     final value =
         category.isMemory ? '${stat.itemCount} 条' : formatBytes(stat.bytes);
-    final row = ListTile(
+    final row = SettingsRow(
       key: ValueKey('cacheRow_${category.name}'),
-      leading: Icon(category.icon, color: category.color),
-      title: Text(category.label),
-      subtitle: Text(category.description),
+      icon: category.icon,
+      iconColor: category.color,
+      title: category.label,
+      subtitle: category.description,
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
           Text(
             value,
-            style: const TextStyle(fontSize: 13, color: Colors.white70),
+            style: TextStyle(fontSize: 13, color: HimiText.secondary(context)),
           ),
           const SizedBox(width: 6),
           if (clearing)
@@ -683,7 +689,8 @@ class _CacheRow extends StatelessWidget {
               onPressed: enabled ? onTap : null,
               icon: Icon(
                 Icons.delete_outline,
-                color: enabled ? Colors.redAccent : Colors.white24,
+                size: 20,
+                color: enabled ? Colors.redAccent : HimiText.t24(context),
               ),
             ),
         ],

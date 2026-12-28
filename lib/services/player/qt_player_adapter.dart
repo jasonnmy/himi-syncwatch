@@ -88,7 +88,11 @@ class QtPlayerAdapter implements PlayerAdapter {
   /// 671 A1：是否存活（进程在 + 管道未断）——死适配器不得复用。
   bool get isAlive => !_disposed && !_pipe.isClosed;
 
-  /// Qt 亮度滑杆变更回调（由播放页注入）。
+  /// 803：Qt 亮度滑杆变更回调（滑杆语义 0~1，0.5 = 原始亮度）。
+  ///
+  /// 机制是 **mpv 视频亮度**——Qt 进程内已经直写 `mpv.brightness`，这里
+  /// 只做 Dart 侧状态同步（面板/兼容路径显示同一值），**不再**碰系统
+  /// 亮度（698 起「不覆盖系统亮度」的原则保留）。
   void Function(double value)? onBrightnessChanged;
 
   /// 677：**播放控制意图**回调（Qt 本地已执行 → 只上报，不回发 IPC）。
@@ -167,6 +171,7 @@ class QtPlayerAdapter implements PlayerAdapter {
     final paused = data['paused'] as bool?;
     final rate = (data['rate'] as num?)?.toDouble();
     final buffering = data['buffering'] as bool?;
+    final eof = data['eof'] as bool?;
 
     // 682：**卸载态不接受暂停/播放镜像**。
     //
@@ -178,6 +183,7 @@ class QtPlayerAdapter implements PlayerAdapter {
     if (!_hasMedia) {
       _positionMs = 0;
       _durationMs = 0;
+      _eofReached = false;
       _setMediaStatus(AdapterMediaStatus.unloaded);
       _setState(AdapterPlaybackState.stopped);
       return;
@@ -185,6 +191,7 @@ class QtPlayerAdapter implements PlayerAdapter {
 
     if (pos != null) _positionMs = pos;
     if (dur != null) _durationMs = dur;
+    if (eof != null) _eofReached = eof;
     if (rate != null && rate > 0) _playbackRate = rate;
     if (buffering != null) {
       _setMediaStatus(buffering
@@ -205,6 +212,15 @@ class QtPlayerAdapter implements PlayerAdapter {
   /// `stopPlayback()` 回传的 `paused:true` 会把状态翻成 `paused`，导致
   /// 删空资源后仍判定「有内容」→ 占位不显示（真机回归）。
   bool get hasMedia => _hasMedia && !_disposed;
+
+  /// 699：Qt 侧 `eof-reached` 活跃位（playback 帧 `eof` 字段镜像）。
+  ///
+  /// 【用途】播放页 EOF 防抖后复核——seek 瞬态假 eof 会翻回 false，
+  /// 真中断/播完保持 true。不采信 eof 尖峰（防「快进触发重载」回归）。
+  bool _eofReached = false;
+
+  @override
+  bool get eofActive => _eofReached;
 
   /// 677：窗口态（全屏）。
   void _applyWindowState(Map<String, Object?> data) {
@@ -280,6 +296,7 @@ class QtPlayerAdapter implements PlayerAdapter {
     _positionMs = 0;
     _durationMs = 0;
     _bufferedMs = 0;
+    _eofReached = false;
     _mediaUri = '';
     // 682：先清标志再置状态——Qt 收到 stop 会回 `paused:true`，
     // 标志未清时会被 `_applyPlayback` 翻回 `paused`（占位文字消失）。
@@ -356,6 +373,13 @@ class QtPlayerAdapter implements PlayerAdapter {
   void _handleCommand(Map<String, Object?> cmd) {
     final type = cmd['type'] as String?;
     switch (type) {
+      case 'propertyValue':
+        // 694：getProperty round-trip 回包 → 解析待决 Future。
+        final rid = cmd['requestId'] as String?;
+        final val = cmd['value'] as String?;
+        final pending = rid != null ? _pendingReads.remove(rid) : null;
+        if (pending != null && !pending.isCompleted) pending.complete(val);
+        return;
       case 'togglePlay':
       case 'seekTo':
       case 'seekRelative':
@@ -370,6 +394,7 @@ class QtPlayerAdapter implements PlayerAdapter {
         // 音量是**本地 UI**（不影响房间同步），两端都允许。
         volume = (cmd['volume'] as num?)?.toDouble() ?? 1.0;
       case 'setBrightness':
+        // 803：Qt 亮度滑杆（本地 UI，两端都允许；mpv 已直写，这里仅同步）。
         final v = (cmd['brightness'] as num?)?.toDouble() ?? 0.5;
         onBrightnessChanged?.call(v);
       default:
@@ -426,6 +451,24 @@ class QtPlayerAdapter implements PlayerAdapter {
   /// 推送完整状态给 Qt（由播放页调用，200ms 节流）。
   ///
   /// [stateJson] 是 `NativePlayerState.toJson()` 的结果。
+  /// 694：通用 mpv 属性透传（Qt `setProperty` 管道命令，main.cpp 已支持）。
+  /// Anime4K `glsl-shaders` 等属性走这里。
+  void setMpvProperty(String name, String value) {
+    _pipe.sendCommandRaw(
+      <String, Object?>{'type': 'setProperty', 'name': name, 'value': value},
+    );
+  }
+
+  /// 695：轻量状态 patch（如网速文本）——不走全量 pushNativeState（千级
+  /// 弹幕/剧集重建 = 每秒 GUI 卡顿「跑一秒停顿一下」根因）。
+  void pushStatePatch(Map<String, Object?> patch) {
+    if (_disposed) return;
+    _pipe.sendCommandRaw({
+      'type': 'statePatch',
+      'patch': patch,
+    });
+  }
+
   void pushNativeState(Map<String, Object?> stateJson, {String? playUrl}) {
     if (_disposed) return;
     _pipe.pushState(stateJson, playUrl: playUrl);
@@ -621,6 +664,36 @@ class QtPlayerAdapter implements PlayerAdapter {
 
   @override
   String? getProperty(String name) => null;
+
+  /// 694：Windows 回读校验——round-trip 经 Qt 管道 `getProperty` 命令。
+  /// `setProperty` 只证明写入；回读才证明 mpv 接受并挂载 glsl-shaders。
+  final Map<String, Completer<String?>> _pendingReads =
+      <String, Completer<String?>>{};
+  int _readSeq = 0;
+
+  Future<String?> readProperty(String name) async {
+    if (_disposed) return null;
+    final rid = 'r${++_readSeq}';
+    final c = Completer<String?>();
+    _pendingReads[rid] = c;
+    _pipe.sendCommandRaw({
+      'type': 'getProperty',
+      'name': name,
+      'requestId': rid,
+    });
+    try {
+      return await c.future.timeout(const Duration(milliseconds: 500));
+    } on TimeoutException {
+      _pendingReads.remove(rid);
+      return null;
+    } catch (_) {
+      _pendingReads.remove(rid);
+      return null;
+    }
+  }
+
+  /// 最近 mpv 错误（Qt 侧暂未回传日志，留空；回读已足够判定挂载）。
+  List<String> recentMpvErrors() => const <String>[];
 
   @override
   void setHttpHeaders(Map<String, String> headers) {

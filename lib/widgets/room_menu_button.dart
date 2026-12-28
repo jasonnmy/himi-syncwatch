@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import 'package:himi_syncwatch/core/ui_tokens.dart';
 import 'package:himi_syncwatch/providers/agora_provider.dart';
 import 'package:himi_syncwatch/providers/emby_provider.dart';
 import 'package:himi_syncwatch/providers/settings_provider.dart';
@@ -14,10 +15,12 @@ import 'package:himi_syncwatch/services/room/qr_image_decoder.dart';
 import 'package:himi_syncwatch/utils/gallery_picker.dart';
 import 'package:himi_syncwatch/utils/room_code.dart';
 import 'package:himi_syncwatch/widgets/glass/glass_container.dart';
+import 'package:himi_syncwatch/widgets/tintable_icon.dart';
 import 'package:himi_syncwatch/widgets/tv/tv_exclude_editable.dart';
 import 'package:himi_syncwatch/widgets/tv/tv_focusable.dart';
 import 'package:himi_syncwatch/widgets/app_toast.dart';
 import 'package:himi_syncwatch/services/player/mpv_session_platform.dart';
+import 'package:himi_syncwatch/core/himi_colors.dart';
 
 /// 顶部「房间」入口按钮 + 房间卡片全套交互
 /// （创建房间 / 加入房间 / 扫码 / 房间码）。
@@ -49,26 +52,39 @@ class RoomMenuButton extends ConsumerWidget {
         child: const SizedBox(
           width: 44,
           height: 44,
-          child: Icon(Icons.meeting_room_outlined),
+          child: Icon(Icons.meeting_room_outlined,
+              color: HimiColors.onGlassPrimary),
         ),
       );
     }
     return IconButton(
-      icon: const Icon(Icons.meeting_room_outlined),
+      // 703e T2/704+：对齐标题胶囊（40×40 钮 + 图标 20 → 胶囊同高 44）。
+      // 704：tapTargetSize shrinkWrap——48 触控垫会把胶囊撑大。
+      icon: const Icon(
+        Icons.meeting_room_outlined,
+        size: UiTokens.topCapsuleIconSize,
+        color: HimiColors.onGlassPrimary,
+      ),
       tooltip: '房间',
       padding: EdgeInsets.zero,
-      constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+      style: IconButton.styleFrom(
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      ),
+      constraints: const BoxConstraints(
+        minWidth: UiTokens.topCapsuleButtonSize,
+        minHeight: UiTokens.topCapsuleButtonSize,
+      ),
       onPressed: open,
     );
   }
 
   /// 房间入口玻璃卡片：创建房间 / 加入房间二选一。
-  void _showRoomCard(
+  Future<void> _showRoomCard(
     BuildContext context,
     WidgetRef ref, {
     required bool hasServer,
-  }) {
-    showDialog<void>(
+  }) async {
+    await showDialog<void>(
       context: context,
       builder: (dialogContext) => Dialog(
         backgroundColor: Colors.transparent,
@@ -76,41 +92,49 @@ class RoomMenuButton extends ConsumerWidget {
         insetPadding: const EdgeInsets.symmetric(horizontal: 36),
         child: Material(
           type: MaterialType.transparency,
-          child: GlassContainer(
+          // 787：面板宽度封顶 520——此前 Column(stretch) 撑满整窗宽，
+          // 桌面上成一条 ~1200px 长条（用户反馈「太长」）。
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 520),
+            child: GlassContainer(
             borderRadius: const BorderRadius.all(Radius.circular(20)),
             padding: const EdgeInsets.fromLTRB(8, 14, 8, 10),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                const Padding(
+                Padding(
                   padding: EdgeInsets.only(left: 12, bottom: 4),
                   child: Text(
                     '房间',
-                    style: TextStyle(
+                    style: const TextStyle(
                       fontSize: 15,
                       fontWeight: FontWeight.bold,
-                      color: Colors.white,
+                      color: HimiColors.onGlassPrimary,
                     ),
                   ),
                 ),
                 _roomOption(
                   dialogContext: dialogContext,
                   icon: Icons.add_circle_outline,
+                  iconAsset: ComponentIcons.roomCreate,
                   title: '创建房间',
                   subtitle: '开一局同步观影',
                   enabled: hasServer,
-                  run: () => _createEmptyRoom(context, ref),
+                  run: () => showCreateRoom(context, ref),
                 ),
                 _roomOption(
                   dialogContext: dialogContext,
                   icon: Icons.group_add,
+                  iconAsset: ComponentIcons.roomJoin,
                   title: '加入房间',
                   subtitle: '粘贴或扫码加入',
                   enabled: true,
-                  run: () => _showJoinRoomDialog(context, ref),
+                  run: () => showJoinRoomDialog(context, ref,
+                      qrScan: qrScan, imageScan: imageScan),
                 ),
               ],
+            ),
             ),
           ),
         ),
@@ -118,9 +142,23 @@ class RoomMenuButton extends ConsumerWidget {
     );
   }
 
+  /// 785：公开静态入口——桌面房间圆胶囊复用同一面板（不重写）；
+  /// await 用于面板关闭后还原常态图标。
+  static Future<void> showRoomCard(
+    BuildContext context,
+    WidgetRef ref, {
+    required bool hasServer,
+    Future<String?> Function()? qrScan,
+    Future<String?> Function()? imageScan,
+  }) async {
+    await RoomMenuButton(qrScan: qrScan, imageScan: imageScan)
+        ._showRoomCard(context, ref, hasServer: hasServer);
+  }
+
   Widget _roomOption({
     required BuildContext dialogContext,
     required IconData icon,
+    String? iconAsset,
     required String title,
     required String subtitle,
     required bool enabled,
@@ -129,7 +167,7 @@ class RoomMenuButton extends ConsumerWidget {
     return Opacity(
       opacity: enabled ? 1 : 0.38,
       child: InkWell(
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(UiTokens.radiusMd),
         onTap: enabled
             ? () {
                 Navigator.pop(dialogContext);
@@ -140,7 +178,16 @@ class RoomMenuButton extends ConsumerWidget {
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
           child: Row(
             children: [
-              Icon(icon, size: 24, color: Colors.white70),
+              // 705：换自绘 PNG（room_create/room_join），Material 兜底。
+              if (iconAsset != null)
+                TintableIcon(
+                  iconAsset,
+                  size: 24,
+                  fallback: icon,
+                  color: HimiColors.onGlassSecondary,
+                )
+              else
+                Icon(icon, size: 24, color: HimiColors.onGlassSecondary),
               const SizedBox(width: 14),
               Expanded(
                 child: Column(
@@ -148,24 +195,24 @@ class RoomMenuButton extends ConsumerWidget {
                   children: [
                     Text(
                       title,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 15,
                         fontWeight: FontWeight.w600,
-                        color: Colors.white,
+                        color: HimiColors.onGlassPrimary,
                       ),
                     ),
                     const SizedBox(height: 2),
                     Text(
                       subtitle,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 12,
-                        color: Colors.white60,
+                        color: HimiColors.onGlassSecondary,
                       ),
                     ),
                   ],
                 ),
               ),
-              const Icon(Icons.chevron_right, size: 20, color: Colors.white38),
+              const Icon(Icons.chevron_right, size: 20, color: HimiColors.onGlassMuted),
             ],
           ),
         ),
@@ -173,7 +220,13 @@ class RoomMenuButton extends ConsumerWidget {
     );
   }
 
-  void _showJoinRoomDialog(BuildContext context, WidgetRef ref) {
+  /// 加入房间流程面板（N28 公共入口：②款导航「加入」子滴直调）。
+  static void showJoinRoomDialog(
+    BuildContext context,
+    WidgetRef ref, {
+    Future<String?> Function()? qrScan,
+    Future<String?> Function()? imageScan,
+  }) {
     final codeController = TextEditingController();
     final nameController = TextEditingController();
     // TV 防御性屏蔽（当前首页 TV 无房间入口；组件已预留 TV 分支，
@@ -241,16 +294,21 @@ class RoomMenuButton extends ConsumerWidget {
                       await MpvSessionPlatform.focusHostWindow();
                       return;
                     }
+                    // 810：Qt 首次显示提前（进房前完成，避开交互期）。
+                    MpvSessionPlatform.showQtWindowForRoom();
                     context.push(
                       '/player/_?roomCode=${Uri.encodeComponent(result)}&isHost=false&name=${Uri.encodeComponent(name)}',
                     );
                   },
-                  icon: Icon(
-                    defaultTargetPlatform == TargetPlatform.windows ||
+                  // 705：扫码/相册钮换自绘 room_scan（平台条件图标保留作
+                  // Material 兜底）。
+                  icon: TintableIcon(
+                    ComponentIcons.roomScan,
+                    size: 18,
+                    fallback: defaultTargetPlatform == TargetPlatform.windows ||
                             GalleryPicker.isOhos
                         ? Icons.image_outlined
                         : Icons.qr_code_scanner,
-                    size: 18,
                   ),
                   label: Text(
                     defaultTargetPlatform == TargetPlatform.windows ||
@@ -284,6 +342,8 @@ class RoomMenuButton extends ConsumerWidget {
                   unawaited(MpvSessionPlatform.focusHostWindow());
                   return;
                 }
+                // 810：Qt 首次显示提前（进房前完成，避开交互期）。
+                MpvSessionPlatform.showQtWindowForRoom();
                 context.push(
                   '/player/_?roomCode=${Uri.encodeComponent(code)}&isHost=false&name=${Uri.encodeComponent(name)}',
                 );
@@ -302,7 +362,7 @@ class RoomMenuButton extends ConsumerWidget {
   /// 其实齐备——`QrImageDecoder` 是**纯 Dart**（image + zxing2，零平台
   /// 依赖），`file_picker_ohos` 提供鸿蒙原生相册选择并返回真实文件路径。
   /// 故与 Windows 走同一条路。
-  Future<String?> _pickRoomCodeFromImage(BuildContext context) async {
+  static Future<String?> _pickRoomCodeFromImage(BuildContext context) async {
     try {
       final picked = await GalleryPicker.pickImage();
       if (picked == null) return null;
@@ -319,7 +379,8 @@ class RoomMenuButton extends ConsumerWidget {
     }
   }
 
-  Future<void> _createEmptyRoom(BuildContext context, WidgetRef ref) async {
+  /// 创建房间流程面板（N28 公共入口：②款导航「开房」子滴直调）。
+  static Future<void> showCreateRoom(BuildContext context, WidgetRef ref) async {
     final agoraConfig = ref.read(agoraConfigProvider);
     if (agoraConfig == null || !agoraConfig.isConfigured) {
       if (context.mounted) {
@@ -345,13 +406,15 @@ class RoomMenuButton extends ConsumerWidget {
         await MpvSessionPlatform.focusHostWindow();
         return;
       }
+      // 810：Qt 首次显示提前（进房前完成，避开交互期）。
+      MpvSessionPlatform.showQtWindowForRoom();
       context.push(
         '/player/_?roomCode=${Uri.encodeComponent(roomCode)}&isHost=true',
       );
     }
   }
 
-  Future<int?> _showTokenCountDialog(BuildContext context, WidgetRef ref) {
+  static Future<int?> _showTokenCountDialog(BuildContext context, WidgetRef ref) {
     final controller = TextEditingController(text: '2');
     final tvMode = ref.read(settingsProvider.select((s) => s.tvMode));
     return showDialog<int>(

@@ -1,7 +1,9 @@
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:himi_syncwatch/widgets/agora/agora_book_palette.dart';
+import '../../core/ui_tokens.dart';
 
 class AgoraBookCover extends StatelessWidget {
   const AgoraBookCover({
@@ -25,6 +27,7 @@ class AgoraBookCover extends StatelessWidget {
         child: Stack(
           clipBehavior: Clip.none,
           children: [
+            // 698 N64：整体立体投影（双层——接触阴影 + 环境投影）。
             Positioned.fill(
               top: 4,
               left: 4,
@@ -32,13 +35,18 @@ class AgoraBookCover extends StatelessWidget {
               bottom: 1,
               child: DecoratedBox(
                 decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(22),
+                  borderRadius: BorderRadius.circular(UiTokens.radiusMd),
                   boxShadow: [
                     BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.52),
-                      blurRadius: 30,
-                      spreadRadius: 2,
-                      offset: const Offset(0, 14),
+                      color: Colors.black.withValues(alpha: 0.42),
+                      blurRadius: 34,
+                      spreadRadius: 3,
+                      offset: const Offset(0, 16),
+                    ),
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.30),
+                      blurRadius: 8,
+                      offset: const Offset(0, 4),
                     ),
                   ],
                 ),
@@ -88,7 +96,7 @@ class AgoraBookShell extends StatelessWidget {
           bottom: 1,
           child: DecoratedBox(
             decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(22),
+              borderRadius: BorderRadius.circular(UiTokens.radiusLg),
               boxShadow: [
                 BoxShadow(
                   color: Colors.black.withValues(alpha: 0.46),
@@ -107,7 +115,7 @@ class AgoraBookShell extends StatelessWidget {
           bottom: 1,
           child: Container(
             decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(21),
+              borderRadius: BorderRadius.circular(UiTokens.radiusLg),
               gradient: palette.coverGradient,
               border: Border.all(
                 color: palette.leatherDark,
@@ -131,17 +139,11 @@ class AgoraBookShell extends StatelessWidget {
           right: 10,
           bottom: 9,
           child: ClipRRect(
-            borderRadius: BorderRadius.circular(4),
+            borderRadius: BorderRadius.circular(UiTokens.radiusXs),
             child: child,
           ),
         ),
-        Positioned(
-          left: 0,
-          top: 5,
-          bottom: 6,
-          width: 24,
-          child: IgnorePointer(child: _Spine(palette: palette)),
-        ),
+
       ],
     );
   }
@@ -158,53 +160,64 @@ class _CoverBoard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // 698 N69：塑料磨砂书皮——磨砂底 + 顶部大弧高光带（塑料反光）+
+    // 亮描边（塑料清晰边）+ 右下微反射弧。
     return Container(
       key: const ValueKey('agoraBookCoverSurface'),
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(18),
-        gradient: palette.coverGradient,
-        border: Border.all(
-          color: palette.leatherDark,
-          width: 1.4,
-        ),
+        borderRadius: BorderRadius.circular(UiTokens.radiusLg),
+        border:
+            Border.all(color: Colors.white.withValues(alpha: 0.16), width: 1.5),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withValues(alpha: 0.42),
-            blurRadius: 14,
-            offset: const Offset(0, 5),
-          ),
-          BoxShadow(
-            color: palette.leatherWorn.withValues(alpha: 0.20),
-            blurRadius: 1,
-            offset: const Offset(1, 1),
+            color: Colors.black.withValues(alpha: 0.30),
+            blurRadius: 22,
+            offset: const Offset(0, 8),
           ),
         ],
       ),
       child: ClipRRect(
-        borderRadius: BorderRadius.circular(17),
+        borderRadius: BorderRadius.circular(UiTokens.radiusLg),
         child: Stack(
           fit: StackFit.expand,
           children: [
-            const DecoratedBox(
+            // 磨砂玻璃底（698 N71 减透：σ20→10、tint 0.12→0.05）。
+            BackdropFilter(
+              filter: ui.ImageFilter.blur(sigmaX: 10, sigmaY: 10),
+              child: ColoredBox(
+                color: Colors.white.withValues(alpha: 0.05),
+                child: const SizedBox.expand(),
+              ),
+            ),
+            // 顶部大弧高光带（塑料反光）。
+            DecoratedBox(
               decoration: BoxDecoration(
                 gradient: LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: [Color(0x16FFFFFF), Color(0x00000000)],
+                  begin: Alignment.topCenter,
+                  end: Alignment.center,
+                  colors: [
+                    Colors.white.withValues(alpha: 0.12),
+                    Colors.white.withValues(alpha: 0),
+                  ],
+                  stops: const [0.0, 0.45],
                 ),
               ),
             ),
-            CustomPaint(painter: _AgedCoverPainter(palette)),
-            Positioned.fill(
-              left: 25,
-              child: child,
+            // 右下微反射弧。
+            DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: RadialGradient(
+                  center: const Alignment(0.8, 0.9),
+                  radius: 1.1,
+                  colors: [
+                    Colors.white.withValues(alpha: 0.08),
+                    Colors.white.withValues(alpha: 0),
+                  ],
+                ),
+              ),
             ),
-            Positioned(
-              left: 0,
-              top: 0,
-              bottom: 0,
-              width: 26,
-              child: _Spine(palette: palette),
+            Positioned.fill(
+              child: child,
             ),
           ],
         ),
@@ -220,6 +233,11 @@ class _CoverContent extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // 799：封面文字亮/暗主题统一（与暗色系一致）——磨砂白玻璃封面
+    // 恒用 palette.ink / mutedInk 深灰字，无描边、无主题分叉。
+    final lightCover = palette.leather.computeLuminance() > 0.4;
+    final primaryCoverText = palette.ink;
+    final secondaryCoverText = palette.mutedInk;
     return Center(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 340),
@@ -229,10 +247,10 @@ class _CoverContent extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Text(
-                'HIMI · FIELD NOTES',
+                'AGORA · FIELD GUIDE',
                 textAlign: TextAlign.center,
                 style: TextStyle(
-                  color: palette.foilDim,
+                  color: secondaryCoverText,
                   fontSize: 8,
                   fontWeight: FontWeight.w600,
                   letterSpacing: 2.3,
@@ -249,17 +267,10 @@ class _CoverContent extends StatelessWidget {
                   '声网接入指南',
                   textAlign: TextAlign.center,
                   style: TextStyle(
-                    color: palette.paperLight,
+                    color: primaryCoverText,
                     fontSize: 23,
                     fontWeight: FontWeight.w700,
                     letterSpacing: 3.2,
-                    shadows: const [
-                      Shadow(
-                        color: Color(0x99000000),
-                        blurRadius: 2,
-                        offset: Offset(0, 1.5),
-                      ),
-                    ],
                   ),
                 ),
               ),
@@ -270,7 +281,7 @@ class _CoverContent extends StatelessWidget {
                 '四步完成声网配置',
                 textAlign: TextAlign.center,
                 style: TextStyle(
-                  color: palette.foil,
+                  color: secondaryCoverText,
                   fontSize: 11,
                   fontWeight: FontWeight.w500,
                   letterSpacing: 1.8,
@@ -282,11 +293,11 @@ class _CoverContent extends StatelessWidget {
                   padding:
                       const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
                   decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(99),
+                    borderRadius: BorderRadius.circular(UiTokens.radiusPill),
                     border: Border.all(
-                      color: palette.foilDim.withValues(alpha: 0.75),
+                      color: secondaryCoverText.withValues(alpha: 0.45),
                     ),
-                    color: Colors.black.withValues(alpha: 0.10),
+                    color: Colors.black.withValues(alpha: lightCover ? 0.04 : 0.10),
                   ),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
@@ -294,14 +305,14 @@ class _CoverContent extends StatelessWidget {
                       Icon(
                         Icons.touch_app_outlined,
                         size: 13,
-                        color: palette.foil,
+                        color: primaryCoverText,
                       ),
                       const SizedBox(width: 6),
                       Text(
                         '轻触封面翻开',
                         style: TextStyle(
-                          color: palette.foil,
-                          fontSize: 10.5,
+                          color: primaryCoverText,
+                          fontSize: 11,
                           letterSpacing: 1.1,
                         ),
                       ),
@@ -324,46 +335,18 @@ class _CoverEmblem extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // 698 N64：简洁线性「连接」图标（声网语义，白描线——替代徽章）。
     return Container(
-      width: 76,
-      height: 76,
+      width: 72,
+      height: 72,
       decoration: BoxDecoration(
         shape: BoxShape.circle,
-        gradient: RadialGradient(
-          colors: [
-            palette.leatherLight.withValues(alpha: 0.65),
-            palette.leatherDark.withValues(alpha: 0.55),
-          ],
-        ),
-        border: Border.all(color: palette.foilDim, width: 1.2),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.28),
-            blurRadius: 10,
-            offset: const Offset(0, 3),
-          ),
-        ],
+        border: Border.all(color: Colors.white.withValues(alpha: 0.35), width: 1.2),
       ),
-      child: Stack(
-        alignment: Alignment.center,
-        children: [
-          Container(
-            width: 62,
-            height: 62,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              border: Border.all(
-                color: palette.foil.withValues(alpha: 0.50),
-                width: 0.8,
-              ),
-            ),
-          ),
-          Icon(
-            Icons.auto_stories_outlined,
-            size: 30,
-            color: palette.foil,
-          ),
-        ],
+      child: Icon(
+        Icons.forum_outlined, // 698 N69：双对话气泡（声网通讯语义）
+        size: 34,
+        color: Colors.white.withValues(alpha: 0.88),
       ),
     );
   }
@@ -404,112 +387,6 @@ class _FoilDivider extends StatelessWidget {
   }
 }
 
-class _Spine extends StatelessWidget {
-  const _Spine({required this.palette});
-
-  final AgoraBookPalette palette;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      decoration: BoxDecoration(
-        borderRadius: const BorderRadius.horizontal(
-          left: Radius.circular(17),
-        ),
-        gradient: LinearGradient(
-          begin: Alignment.centerLeft,
-          end: Alignment.centerRight,
-          colors: [
-            palette.leatherDark,
-            palette.leatherLight,
-            palette.leatherDark,
-          ],
-          stops: const [0, 0.42, 1],
-        ),
-        border: Border(
-          right: BorderSide(
-            color: palette.leatherDark.withValues(alpha: 0.9),
-          ),
-        ),
-      ),
-      child: Stack(
-        children: [
-          for (final top in const [0.16, 0.48, 0.80])
-            Positioned.fill(
-              left: 2,
-              right: 2,
-              child: Align(
-                alignment: Alignment(0, top * 2 - 1),
-                child: Container(
-                  height: 3,
-                  width: double.infinity,
-                  decoration: BoxDecoration(
-                    color: palette.leatherDark.withValues(alpha: 0.72),
-                    border: Border(
-                      top: BorderSide(
-                        color: palette.leatherWorn.withValues(alpha: 0.28),
-                        width: 0.7,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          Positioned(
-            top: 4,
-            left: 0,
-            right: 0,
-            height: 4,
-            child: _HeadBand(palette: palette),
-          ),
-          Positioned(
-            bottom: 4,
-            left: 0,
-            right: 0,
-            height: 4,
-            child: _HeadBand(palette: palette),
-          ),
-          Center(
-            child: RotatedBox(
-              quarterTurns: 3,
-              child: Text(
-                'HIMI',
-                style: TextStyle(
-                  color: palette.foilDim,
-                  fontSize: 8.5,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: 2.6,
-                ),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _HeadBand extends StatelessWidget {
-  const _HeadBand({required this.palette});
-
-  final AgoraBookPalette palette;
-
-  @override
-  Widget build(BuildContext context) {
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          colors: [
-            palette.paperEdge,
-            palette.foilDim,
-            palette.paperEdge,
-          ],
-        ),
-      ),
-    );
-  }
-}
-
 class _ClosedPageBlock extends StatelessWidget {
   const _ClosedPageBlock({required this.palette});
 
@@ -520,7 +397,7 @@ class _ClosedPageBlock extends StatelessWidget {
     return Container(
       key: const ValueKey('agoraBookClosedPageBlock'),
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(UiTokens.radiusMd),
         gradient: LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
@@ -540,7 +417,7 @@ class _ClosedPageBlock extends StatelessWidget {
       ),
       child: ClipRRect(
         key: const ValueKey('agoraBookClosedPageClip'),
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(UiTokens.radiusMd),
         child: CustomPaint(
           painter: _PageBlockPainter(palette, closed: true),
         ),
@@ -559,7 +436,7 @@ class _OpenPageBlock extends StatelessWidget {
     return Container(
       key: const ValueKey('agoraBookOpenPageBlock'),
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(5),
+        borderRadius: BorderRadius.circular(UiTokens.radiusXs),
         gradient: LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
@@ -568,7 +445,7 @@ class _OpenPageBlock extends StatelessWidget {
       ),
       child: ClipRRect(
         key: const ValueKey('agoraBookOpenPageClip'),
-        borderRadius: BorderRadius.circular(5),
+        borderRadius: BorderRadius.circular(UiTokens.radiusXs),
         child: CustomPaint(
           painter: _PageBlockPainter(palette, closed: false),
         ),
@@ -615,158 +492,6 @@ class _PageBlockPainter extends CustomPainter {
       oldDelegate.palette != palette || oldDelegate.closed != closed;
 }
 
-class _AgedCoverPainter extends CustomPainter {
-  const _AgedCoverPainter(this.palette);
-
-  final AgoraBookPalette palette;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final wear = _PaletteWear(size, palette);
-    wear.paintMottles(canvas, count: 26);
-    wear.paintGrain(canvas, count: 96);
-    wear.paintCornerScuffs(canvas);
-
-    final borderRect = RRect.fromRectAndRadius(
-      Rect.fromLTWH(8, 8, size.width - 16, size.height - 16),
-      const Radius.circular(12),
-    );
-    canvas.drawRRect(
-      borderRect,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1
-        ..shader = LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [
-            palette.foilDim.withValues(alpha: 0.78),
-            palette.foil.withValues(alpha: 0.42),
-            palette.foilDim.withValues(alpha: 0.72),
-          ],
-        ).createShader(borderRect.outerRect),
-    );
-    canvas.drawRRect(
-      borderRect.deflate(3),
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 0.55
-        ..color = palette.foilDim.withValues(alpha: 0.34),
-    );
-
-    final cornerPaint = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.2
-      ..color = palette.foil.withValues(alpha: 0.50);
-    const corner = 18.0;
-    final corners = <Offset>[
-      Offset(14, 14),
-      Offset(size.width - 14, 14),
-      Offset(14, size.height - 14),
-      Offset(size.width - 14, size.height - 14),
-    ];
-    for (var i = 0; i < corners.length; i++) {
-      final c = corners[i];
-      final sx = i.isEven ? 1.0 : -1.0;
-      final sy = i < 2 ? 1.0 : -1.0;
-      canvas.drawLine(c, c + Offset(corner * sx, 0), cornerPaint);
-      canvas.drawLine(c, c + Offset(0, corner * sy), cornerPaint);
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant _AgedCoverPainter oldDelegate) =>
-      oldDelegate.palette != palette;
-}
-
-class _PaletteWear {
-  _PaletteWear(this.size, this.palette);
-
-  final Size size;
-  final AgoraBookPalette palette;
-
-  void paintMottles(Canvas canvas, {required int count}) {
-    final random = math.Random(0x51A7 + count);
-    for (var i = 0; i < count; i++) {
-      final dx = random.nextDouble() * size.width;
-      final dy = random.nextDouble() * size.height;
-      final radius = 10 + random.nextDouble() * 46;
-      final dark = random.nextBool();
-      canvas.drawOval(
-        Rect.fromCenter(
-          center: Offset(dx, dy),
-          width: radius * (1.1 + random.nextDouble()),
-          height: radius * (0.5 + random.nextDouble()),
-        ),
-        Paint()
-          ..color = (dark ? palette.leatherDark : palette.leatherWorn)
-              .withValues(alpha: 0.018 + random.nextDouble() * 0.035),
-      );
-    }
-  }
-
-  void paintGrain(Canvas canvas, {required int count}) {
-    final random = math.Random(0xA6E3);
-    final paint = Paint()..strokeWidth = 0.55;
-    for (var i = 0; i < count; i++) {
-      final x = random.nextDouble() * size.width;
-      final y = random.nextDouble() * size.height;
-      final length = 0.7 + random.nextDouble() * 2.8;
-      paint.color =
-          (random.nextBool() ? palette.leatherWorn : palette.leatherDark)
-              .withValues(alpha: 0.03 + random.nextDouble() * 0.05);
-      canvas.drawLine(
-        Offset(x, y),
-        Offset(x + length, y + (random.nextDouble() - 0.5)),
-        paint,
-      );
-    }
-  }
-
-  void paintCornerScuffs(Canvas canvas) {
-    final paint = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.1
-      ..strokeCap = StrokeCap.round
-      ..color = palette.leatherWorn.withValues(alpha: 0.22);
-    const points = <Offset>[
-      Offset(6, 12),
-      Offset(12, 6),
-      Offset(6, 20),
-      Offset(20, 6),
-      Offset(-6, 12),
-      Offset(-12, 6),
-      Offset(-6, 20),
-      Offset(-20, 6),
-      Offset(6, -12),
-      Offset(12, -6),
-      Offset(6, -20),
-      Offset(20, -6),
-      Offset(-6, -12),
-      Offset(-12, -6),
-      Offset(-6, -20),
-      Offset(-20, -6),
-    ];
-    final anchors = <Offset>[
-      Offset(0, 0),
-      Offset(size.width, 0),
-      Offset(0, size.height),
-      Offset(size.width, size.height),
-    ];
-    for (var i = 0; i < anchors.length; i++) {
-      final anchor = anchors[i];
-      for (var j = 0; j < 4; j++) {
-        final p = points[i * 4 + j];
-        canvas.drawLine(
-          anchor + p,
-          anchor + p + Offset(i.isEven ? 4 : -4, i < 2 ? 3 : -3),
-          paint,
-        );
-      }
-    }
-  }
-}
-
 class AgoraBookCoverBack extends StatelessWidget {
   const AgoraBookCoverBack({
     super.key,
@@ -781,7 +506,7 @@ class AgoraBookCoverBack extends StatelessWidget {
       key: const ValueKey('agoraBookCoverBack'),
       decoration: BoxDecoration(
         gradient: palette.coverGradient,
-        borderRadius: BorderRadius.circular(18),
+        borderRadius: BorderRadius.circular(UiTokens.radiusLg),
         border: Border.all(color: palette.leatherDark, width: 1.2),
       ),
       child: Padding(
@@ -789,7 +514,7 @@ class AgoraBookCoverBack extends StatelessWidget {
         child: DecoratedBox(
           decoration: BoxDecoration(
             color: palette.paperDark,
-            borderRadius: BorderRadius.circular(4),
+            borderRadius: BorderRadius.circular(UiTokens.radiusXs),
             border: Border.all(
               color: palette.paperEdge.withValues(alpha: 0.8),
             ),
@@ -830,4 +555,94 @@ class _CoverBackLiningPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _CoverBackLiningPainter oldDelegate) =>
       oldDelegate.palette != palette;
+}
+
+/// 严格对位（环心=孔心）：丝从孔穿出绕拱穿回相邻孔（螺旋连续）、
+/// 受光/背光分段、孔口接触阴影+口缘高光+孔内丝截面。
+class BindingRings extends StatelessWidget {
+  const BindingRings({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      height: 26,
+      child: CustomPaint(
+        size: const Size(double.infinity, 26),
+        painter: _BindingPainter(),
+      ),
+    );
+  }
+}
+
+class _BindingPainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    const count = 6;
+    final step = size.width / count;
+    const holeR = 3.2; // 孔半径
+    const archY = 11.0; // 孔心 y
+    // ① 孔（深色圆孔 + 口缘高光 + 接触阴影）。
+    for (var i = 0; i < count; i++) {
+      final cx = step * (i + 0.5);
+      final c = Offset(cx, archY);
+      canvas.drawCircle(
+          c,
+          holeR,
+          Paint()
+            ..color = const Color(0xFF8A8A90)
+            ..style = PaintingStyle.fill);
+      // 口缘高光（左上环口）。
+      canvas.drawArc(
+          Rect.fromCircle(center: c, radius: holeR),
+          -2.2,
+          1.6,
+          false,
+          Paint()
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 1.2
+            ..color = const Color(0x66FFFFFF));
+    }
+    // ② 双股丝拱（每股 2px，间距 2.5px；受光/背光分段）。
+    for (var i = 0; i < count; i++) {
+      final cx = step * (i + 0.5);
+      for (var wire = 0; wire < 2; wire++) {
+        final r = 8.5 + wire * 2.8;
+        final cy = archY;
+        // 受光段（左上）。
+        canvas.drawArc(
+            Rect.fromCircle(center: Offset(cx, cy), radius: r),
+            -2.6,
+            1.9,
+            false,
+            Paint()
+              ..style = PaintingStyle.stroke
+              ..strokeWidth = 2
+              ..strokeCap = StrokeCap.round
+              ..color = const Color(0xFFF4F4F6));
+        // 背光段（右下）。
+        canvas.drawArc(
+            Rect.fromCircle(center: Offset(cx, cy), radius: r),
+            -0.7,
+            1.9,
+            false,
+            Paint()
+              ..style = PaintingStyle.stroke
+              ..strokeWidth = 2
+              ..strokeCap = StrokeCap.round
+              ..color = const Color(0xFF8E8E96));
+      }
+      // 孔内丝截面（脚端小亮点——丝穿进孔）。
+      canvas.drawCircle(
+          Offset(cx - 2.2, archY + 1),
+          1.1,
+          Paint()..color = const Color(0xFFE8E8EC));
+      canvas.drawCircle(
+          Offset(cx + 2.2, archY + 1),
+          1.1,
+          Paint()..color = const Color(0xFFB0B0B8));
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }

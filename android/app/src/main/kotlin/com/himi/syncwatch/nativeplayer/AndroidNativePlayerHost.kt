@@ -62,11 +62,22 @@ class AndroidNativePlayerHost(
      */
     private var lastVideoInsetPx = 0
 
+    /**
+     * 803：亮度滑杆当前值（0..1，**滑杆语义**；-1 = 缓存失效需按真实值重算）。
+     *
+     * 与背光应用值的关系：`screenBrightness = curve(slider)`。缓存是为了
+     * 「手势增量累加」的连续性（每次从屏幕读回的已应用值再反解会有浮点
+     * 抖动）；[open]/[close] 会把它复位，重新按系统真实亮度起步。
+     */
+    private var brightnessSlider01: Double = -1.0
+
     val isOpen: Boolean get() = controlsDialog != null
 
     /** 打开 surface 窗 + 控件窗（幂等）。 */
     fun open() {
         if (controlsDialog != null) return
+        // 803：新窗口的亮度基准重新按系统真实值起步。
+        brightnessSlider01 = -1.0
 
         // ── 窗 A：surface 窗（只放 surface，置顶，不打洞）──────────
         val surf = com.himi.mpv.android.HimiMpvSurfaceView(
@@ -119,6 +130,8 @@ class AndroidNativePlayerHost(
             activity,
             surfaceSizeProvider,
             surfaceViewProvider = { surfaceView },
+            // 694：诊断日志（焦点/按键/种子）→ commandSink → Dart → himi_logs。
+            logSink = { msg -> commandSink.send(mapOf("type" to "log", "message" to msg)) },
         )
         controls.setListener(object : NativePlayerScreenView.Listener {
             override fun onBack() {
@@ -306,6 +319,11 @@ class AndroidNativePlayerHost(
                 commandSink.send(mapOf("type" to "toggleDebug"))
             }
 
+            override fun onToggleAnime4K() {
+                // 694：调试面板 A4K 隐藏开关（真机验证入口）。
+                commandSink.send(mapOf("type" to "toggleAnime4K"))
+            }
+
             override fun onToggleResourcePanel() {
                 // 房间模式资源面板开关（对齐 Flutter `_showPanel`）。
                 // **不能发 requestBack**（旧实现点一下直接退出播放页）。
@@ -357,15 +375,37 @@ class AndroidNativePlayerHost(
             }
 
             override fun onGestureBrightness(delta01: Double) {
-                // 亮度写入**控件窗**的 screenBrightness（Flutter 走
-                // `WindowManager.LayoutParams.screenBrightness`）。相对增量
-                // 累加到当前值，范围 0..1。
-                val win = controlsDialog?.window ?: return
-                val attrs = win.attributes
-                val current = if (attrs.screenBrightness >= 0f) attrs.screenBrightness else 1f
-                attrs.screenBrightness =
-                    (current + delta01.toFloat()).coerceIn(0f, 1f)
-                win.attributes = attrs
+                // 803：基准 = 真实当前亮度（旧实现把 -1「跟随系统」当 1.0，
+                // 拖拽前半段写的全是当前值附近的数 → 体感「没多大变化」）；
+                // 应用感知曲线（与 Dart PlayerBrightness.curve 同公式）；
+                // 亮度的生效窗口是**顶层窗口**——只写控件窗（旧实现）在
+                // 控件隐藏/焦点落在视频窗时会失效，这里 surface 窗与控件窗
+                // 双写，谁也压不掉谁。
+                val slider =
+                    (currentBrightness01() + delta01).coerceIn(0.0, 1.0)
+                val applied = brightnessCurve(slider)
+                for (dlg in listOf(surfaceDialog, controlsDialog)) {
+                    val w = dlg?.window ?: continue
+                    try {
+                        val attrs = w.attributes
+                        attrs.screenBrightness = applied.toFloat()
+                        w.attributes = attrs
+                    } catch (t: Throwable) {
+                        // 803：失败不再静默（旧实现 catch 后无任何痕迹）。
+                        android.util.Log.w(
+                            "NativePlayerHost", "亮度写入失败: $t",
+                        )
+                    }
+                }
+                brightnessSlider01 = slider
+            }
+
+            override fun currentBrightness01(): Double {
+                val cached = brightnessSlider01
+                if (cached >= 0.0) return cached
+                val v = brightnessSliderFromApplied(appliedBrightness01())
+                brightnessSlider01 = v
+                return v
             }
 
             override fun onGestureVolumeDelta(delta01: Double) {
@@ -400,17 +440,17 @@ class AndroidNativePlayerHost(
         ctrlDlg.requestWindowFeature(Window.FEATURE_NO_TITLE)
         ctrlDlg.setContentView(controls)
         ctrlDlg.setCanceledOnTouchOutside(false)
-        ctrlDlg.setCancelable(true)
+        // 694：禁止 BACK 默认取消（dismiss→close 会把整个原生 UI 关掉露出
+        // 黑底播放页，真机「面板开着按返回跳黑屏」根因）。返回语义统一走
+        // 视图层 handleBack 三层（关面板 → 隐控件 → 退出）。
+        ctrlDlg.setCancelable(false)
         ctrlDlg.setOnDismissListener { close() }
-        ctrlDlg.setOnKeyListener { _, keyCode, event ->
-            if (keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
-                // 三层返回语义（关面板 → 隐控件 → 退出），对齐 Flutter；
-                // 旧实现直接 requestBack（按返回就退出播放页）。
-                controls.handleBack()
-                true
-            } else {
-                false
-            }
+        ctrlDlg.setOnKeyListener { _, _, event ->
+            // 694：把**所有按键**转发进视图 dispatchKeyEvent（含 BACK——由
+            // 视图层 handleBack 三层语义单路径处理：关面板 → 隐控件 → 退出）。
+            // 根因：焦点为 null 时 ViewGroup 分发不经过视图（真机「控件隐藏后
+            // 遥控方向/确认唤不出」——01:37 后 [key] 日志断流）。
+            controls.dispatchKeyEvent(event)
         }
         applyFullscreen(ctrlDlg)
         // 控件窗背景透明（顶/底栏自带半透明黑，中间区域透出 surface 窗）。
@@ -631,8 +671,39 @@ class AndroidNativePlayerHost(
         }
     }
 
+    /** 803：当前已应用的背光亮度（窗口属性 > 系统亮度 > 1.0）。 */
+    private fun appliedBrightness01(): Double {
+        val attr = controlsDialog?.window?.attributes?.screenBrightness ?: -1f
+        if (attr >= 0f) return attr.toDouble().coerceIn(0.0, 1.0)
+        return try {
+            (android.provider.Settings.System.getInt(
+                activity.contentResolver,
+                android.provider.Settings.System.SCREEN_BRIGHTNESS,
+            ) / 255.0).coerceIn(0.0, 1.0)
+        } catch (_: Throwable) {
+            1.0
+        }
+    }
+
+    /**
+     * 803：背光感知曲线（镜像 Dart `PlayerBrightness.curve`）——
+     * 低段放大暗部变化，端点 0/1 不动。
+     */
+    private fun brightnessCurve(t: Double): Double {
+        val v = t.coerceIn(0.0, 1.0)
+        return v * (0.55 + 0.45 * v)
+    }
+
+    /** 803：曲线反解（滑杆值 ← 已应用背光值；闭式解，与 Dart 同式）。 */
+    private fun brightnessSliderFromApplied(applied: Double): Double {
+        val a = applied.coerceIn(0.0, 1.0)
+        val v = (-0.55 + Math.sqrt(0.3025 + 1.8 * a)) / 0.9
+        return v.coerceIn(0.0, 1.0)
+    }
+
     /** 关闭双窗并释放 surface（幂等）。 */
     fun close() {
+        brightnessSlider01 = -1.0
         // 先关控件窗（z-order 高），再关 surface 窗；顺序反了会看到控件
         // 短暂悬空在黑底上。
         val ctrl = controlsDialog
@@ -659,7 +730,11 @@ class AndroidNativePlayerHost(
     /** 用 Dart 推送的 JSON 快照刷新视图；解析失败返回 false（不崩溃）。 */
     fun pushState(json: String): Boolean {
         val state = try {
-            AndroidNativePlayerState.fromJson(org.json.JSONObject(json))
+            val o = org.json.JSONObject(json)
+            // 700：图片鉴权 token（选集面板封面请求头注入；飞牛图片鉴权
+            // 在请求头，裸请求只回 JSON 信封 → 封面不显示）。
+            NativeLogoLoader.authToken = o.optString("imageToken", NativeLogoLoader.authToken)
+            AndroidNativePlayerState.fromJson(o)
         } catch (_: Throwable) {
             return false
         }

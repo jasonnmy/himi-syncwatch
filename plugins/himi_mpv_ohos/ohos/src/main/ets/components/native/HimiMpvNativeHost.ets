@@ -26,6 +26,22 @@ export interface NativePlayerViewListener {
  * Phase 2 二级面板类型（计划书 §5.2 面板清单）。
  * 每个面板一个模态，打开时遮住视频、点外/返回关闭。
  */
+/** 695：视频详细信息数据类（Dart 预格式化 JSON 的结构化镜像）。 */
+export class MediaInfoRowG {
+  label: string = '';
+  value: string = '';
+}
+
+export class MediaInfoGroupG {
+  title: string = '';
+  rows: MediaInfoRowG[] = [];
+}
+
+export class MediaInfoPayloadG {
+  badges: string[] = [];
+  groups: MediaInfoGroupG[] = [];
+}
+
 export class NativePlayerPanelType {
   static readonly speed: string = 'speed';
   static readonly audio: string = 'audio';
@@ -42,6 +58,8 @@ export class NativePlayerPanelType {
   static readonly decode: string = 'decode';
   /** 694 M3：弹幕弹窗（开关/绑定/搜索）。 */
   static readonly danmaku: string = 'danmaku';
+  /** 695：视频详细信息（分组玻璃卡片 + 每条一行）。 */
+  static readonly mediaInfo: string = 'mediaInfo';
   /** 片头片尾标记（居中玻璃卡）。 */
   static readonly segment: string = 'segment';
 }
@@ -458,6 +476,8 @@ export class NativePlayerUiState {
   logoUrl: string = '';
   /** 顶栏网速文本（如 `2.09 MB/s`）；设置关闭或未采样时为空串。 */
   networkSpeedText: string = '';
+  /** 695：媒体徽章 + 视频详细信息（Dart 预格式化 JSON，View 解析渲染，仅非房间）。 */
+  mediaInfoJson: string = '';
   /** TV 时钟格式：off / 12h / 24h。 */
   clockFormat: string = 'off';
   /** 液态玻璃开关（false 时面板/胶囊/滑杆降级纯色）。 */
@@ -505,6 +525,14 @@ export class NativePlayerUiState {
   danmakuSearchError: string = '';
   /** 搜索关键词预填（cleanTitle 产物；输入框用）。 */
   danmakuSearchKeyword: string = '';
+  /** 694：Anime4K 状态行与开关态（调试面板隐藏开关用）。 */
+  anime4kStatus: string = '';
+  anime4kEnabled: boolean = false;
+  /** 698/699：SDR→HDR 增强状态行（直出 / 动态亮度增强）。 */
+  sdrToHdrStatus: string = '';
+  dynamicBrightnessStatus: string = '';
+  /** 699：DV P7 FEL 增强层合成状态行（调试面板）。 */
+  dvFelStatus: string = '— 非 P7';
   /** 片头片尾功能开关与已存标记（毫秒；无标记为 null）。 */
   segmentEnabled: boolean = false;
   segmentIntroEndMs: number | null = null;
@@ -628,6 +656,7 @@ export class NativePlayerUiState {
     // ── Phase 2.5 控制层布局/样式 ──
     this.logoUrl = jsonStr(obj.logoUrl, this.logoUrl);
     this.networkSpeedText = jsonStr(obj.networkSpeedText, this.networkSpeedText);
+    this.mediaInfoJson = jsonStr(obj.mediaInfoJson, this.mediaInfoJson);
     this.clockFormat = jsonStr(obj.clockFormat, this.clockFormat);
     this.glassUi = jsonBool(obj.glassUi, this.glassUi);
     this.engineLabel = jsonStr(obj.engineLabel, this.engineLabel);
@@ -665,6 +694,11 @@ export class NativePlayerUiState {
     this.danmakuSearching = jsonBool(obj.danmakuSearching, this.danmakuSearching);
     this.danmakuSearchError = jsonStr(obj.danmakuSearchError, this.danmakuSearchError);
     this.danmakuSearchKeyword = jsonStr(obj.danmakuSearchKeyword, this.danmakuSearchKeyword);
+    this.anime4kStatus = jsonStr(obj.anime4kStatus, this.anime4kStatus);
+    this.anime4kEnabled = jsonBool(obj.anime4kEnabled, this.anime4kEnabled);
+    this.sdrToHdrStatus = jsonStr(obj.sdrToHdrStatus, this.sdrToHdrStatus);
+    this.dynamicBrightnessStatus = jsonStr(obj.dynamicBrightnessStatus, this.dynamicBrightnessStatus);
+    this.dvFelStatus = jsonStr(obj.dvFelStatus, this.dvFelStatus);
     this.segmentEnabled = jsonBool(obj.segmentEnabled, this.segmentEnabled);
     this.segmentIntroEndMs = jsonNullableInt(obj.segmentIntroEndMs);
     this.segmentOutroStartMs = jsonNullableInt(obj.segmentOutroStartMs);
@@ -1265,6 +1299,17 @@ export class HimiMpvNativeHost {
     this.notify();
   }
 
+  /** 694：A4K 开关（本地乐观翻转，与弹幕开关同模式——否则点击等回程、
+   *  真机表现「没反应」）。回程由 Dart `_applyAnime4K` 落 glsl-shaders +
+   *  推送权威状态。 */
+  optimisticToggleAnime4K(): void {
+    this.state.anime4kEnabled = !this.state.anime4kEnabled;
+    hilog.info(DOMAIN, TAG, 'A4K toggle clicked -> %{public}s',
+      this.state.anime4kEnabled ? 'on' : 'off');
+    this.sendCommand('toggleAnime4K', null);
+    this.notify();
+  }
+
   /** 694 M3：弹幕弹窗搜索（空关键词 = Dart 用预填标题，TV 无输入法可直搜）。 */
   searchDanmaku(keyword: string): void {
     this.state.danmakuSearching = true;
@@ -1296,6 +1341,14 @@ export class HimiMpvNativeHost {
     fields.set('mode', mode);
     this.sendCommand('setDecodeMode', fields);
     this.notify();
+  }
+
+  /** 694：解码模式循环（鸿蒙 MPV 三档 SW→HW→HW+→SW）。 */
+  cycleDecodeMode(): void {
+    const modes: string[] = ['sw', 'hw', 'hwplus'];
+    const idx: number = modes.indexOf(this.state.decodeMode);
+    const next: string = modes[(idx < 0 ? 0 : idx + 1) % modes.length];
+    this.optimisticSetDecodeMode(next);
   }
 
   /** 播放内核切换。 */

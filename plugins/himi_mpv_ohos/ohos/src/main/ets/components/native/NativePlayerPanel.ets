@@ -13,7 +13,11 @@
  * 面板数据来自宿主权威快照的 tracks/episodes/versions。
  */
 
+import { UaImage } from './UaImage';
 import {
+  MediaInfoGroupG,
+  MediaInfoPayloadG,
+  MediaInfoRowG,
   HimiMpvNativeHost,
   NativePlayerUiState,
   NativeTrackUi,
@@ -52,18 +56,18 @@ function formatPlayerTime(ms: number): string {
   return `${mm}:${ss}`;
 }
 
-/** 解码模式中文标签（与 Flutter `DecodeModePanel` / 安卓 `decodeModeLabel` 同值）。 */
+/** 解码模式标签（SW/HW/HW+，与 Flutter / 安卓 `decodeModeLabel` 同值）。 */
 function decodeModeLabel(mode: string): string {
-  if (mode === 'auto') {
-    return '智能';
+  if (mode === 'sw') {
+    return 'SW';
   }
   if (mode === 'hw') {
-    return '硬解';
+    return 'HW';
   }
-  if (mode === 'sw') {
-    return '软解';
+  if (mode === 'hwplus') {
+    return 'HW+';
   }
-  return mode;
+  return 'HW';
 }
 
 /**
@@ -350,6 +354,64 @@ export struct NativePlayerPanel {
     }
   }
 
+  /** 695：视频详细信息体——分组=矩形玻璃卡片；每条信息纵向独占一行。 */
+  @Builder
+  MediaInfoContent() {
+    // 695：可滚动（真机回归「面板不能滚动」）——对齐 EpisodeContent 的
+    // 滚动范式，分组卡片多时纵向滚。
+    Scroll() {
+      Column() {
+      ForEach(this.parseMediaGroups(), (g: MediaInfoGroupG): void => {
+        Column() {
+          Text(g.title)
+            .fontSize(13)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(PANEL_TEXT_DIM)
+            .margin({ bottom: 6 })
+          ForEach(g.rows, (r: MediaInfoRowG): void => {
+            Row() {
+              Text(r.label)
+                .fontSize(12)
+                .fontColor(PANEL_TEXT_DIM)
+                .width(96)
+              Text(r.value)
+                .fontSize(12)
+                .fontColor(PANEL_TEXT)
+                .layoutWeight(1)
+                .textAlign(TextAlign.End)
+            }
+            .width('100%')
+            .margin({ top: 3, bottom: 3 })
+          }, (r: MediaInfoRowG): string => r.label + '|' + r.value)
+        }
+        .padding(12)
+        .borderRadius(10)
+        .backgroundColor('#14FFFFFF')
+        .border({ width: 1, color: '#1FFFFFFF' })
+        .margin({ bottom: 10 })
+        .width('100%')
+        .alignItems(HorizontalAlign.Start)
+      }, (g: MediaInfoGroupG): string => g.title)
+    }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start)
+    }
+    .scrollable(ScrollDirection.Vertical)
+    .width('100%')
+  }
+
+  private parseMediaGroups(): MediaInfoGroupG[] {
+    try {
+      const raw = this.state().mediaInfoJson;
+      if (raw.length === 0) {
+        return [];
+      }
+      return (JSON.parse(raw) as MediaInfoPayloadG).groups;
+    } catch (e) {
+      return [];
+    }
+  }
+
   private state(): NativePlayerUiState {
     return this.host.state;
   }
@@ -412,7 +474,7 @@ export struct NativePlayerPanel {
           this.SidePanel();
         }
         // 694：弹幕弹窗加宽（搜索结果完整显示不省略）。
-        .width(this.panelType === 'danmaku' ? '52%' : '42%')
+        .width(this.panelType === 'danmaku' || this.panelType === 'mediaInfo' ? '52%' : '42%')
         .constraintSize({
           minWidth: 260,
           maxWidth: this.panelType === 'danmaku' ? 480 : 320,
@@ -469,6 +531,8 @@ export struct NativePlayerPanel {
         this.DecodeContent();
       } else if (this.panelType === 'danmaku') {
         DanmakuPanelContent({ revision: this.revision });
+      } else if (this.panelType === 'mediaInfo') {
+        this.MediaInfoContent();
       }
     }
     // 宽 42%（钳 260~320）与上下避让移到外层容器（见 build()）：面板容器
@@ -669,6 +733,8 @@ export struct NativePlayerPanel {
       return '线路';
     } else if (this.panelType === 'kernel') {
       return '播放内核';
+    } else if (this.panelType === 'mediaInfo') {
+      return '视频详细信息';
     } else if (this.panelType === 'display') {
       return '显示调节';
     } else if (this.panelType === 'decode') {
@@ -1037,11 +1103,10 @@ export struct NativePlayerPanel {
             //（对齐 Flutter EpisodeSelectPanel 卡片）。
             Stack({ alignContent: Alignment.TopEnd }) {
               if (e.poster.length > 0) {
-                Image(e.poster)
+                // 699：UA 白名单网关拦截 → UaImage（带 User-Agent 下载）。
+                UaImage({ url: e.poster, desiredWidth: 640, desiredHeight: 360, radius: 8 })
                   .width('100%')
                   .aspectRatio(16 / 9)
-                  .objectFit(ImageFit.Cover)
-                  .borderRadius(8)
               } else {
                 Column()
                   .width('100%')

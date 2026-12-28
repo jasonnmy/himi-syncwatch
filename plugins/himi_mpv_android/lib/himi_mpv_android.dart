@@ -579,9 +579,22 @@ class HimiMpvAndroidSession implements MpvSession {
                   ? 'mediacodec,mediacodec-copy,no'
                   : 'auto')),
       'hwdec-software-fallback': 'yes',
+      // 699：默认 User-Agent（中转网关 UA 白名单拦截 Lavf 默认）。
+      // 与主工程 kEmbyUserAgent 同值（test/services/emby_user_agent_test 固化）。
+      'user-agent': 'HIMI/1.0 (mpv)',
+      // 699：EL dependent 轨显形（DV P7 FEL 判定/开关下发要扫它）。
+      'show-dependent-tracks': 'yes',
       'cache': 'yes',
-      'demuxer-max-bytes': '${256 * 1024 * 1024}',
-      'demuxer-max-back-bytes': '${128 * 1024 * 1024}',
+      // 699：HTTP(S) 流掉线自动重连（不再直接暴露成 EOF → 画面定格）。
+      // 不开 reconnect_at_eof（真 EOF 会无限重连）；服务器侧彻底断流
+      // 由 Dart 侧 EofRecoveryPolicy 兜底整流重载。
+      'stream-lavf-o': 'reconnect=1,reconnect_streamed=1,reconnect_delay_max=5',
+      // 698 N12-D：创建期默认 200MB/100MB/30s（三端统一；旧 500MB 是
+      // TV 低内存「遥控闪退」LMK 风险项）；Dart 在 load 前按设置
+      //（缓冲双滑杆 + TV 保护上限）覆盖写入，此为窗口期兜底。
+      'demuxer-max-bytes': '${200 * 1024 * 1024}',
+      'demuxer-max-back-bytes': '${100 * 1024 * 1024}',
+      'cache-secs': '30',
       'sub-ass': 'yes',
       'sub-visibility': 'yes',
       'osd-level': '0',

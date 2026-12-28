@@ -19,6 +19,15 @@ Rectangle {
     id: root
 
     property bool showControls: true
+    // 695：媒体徽章（Dart 预格式化 JSON 解析；仅非房间显示）。
+    readonly property var mediaBadges: {
+        var out = []
+        try {
+            var o = JSON.parse(playerState.mediaInfoJson || '{}')
+            out = o.badges || []
+        } catch (e) { out = [] }
+        out
+    }
     property real seekRatio: playerState.durationMs > 0
                               ? playerState.positionMs / playerState.durationMs
                               : 0
@@ -33,6 +42,8 @@ Rectangle {
     signal episodeClicked()
     signal speedClicked()
     signal fullscreenClicked()
+    // 695：视频详细信息（仅非房间；底栏最右按钮）
+    signal mediaInfoClicked()
     signal volumeChanged(real v)
     signal brightnessChanged(real v)
     // 672：滑杆选中态（点击胶囊选中；选中后窗口滚轮调节该滑杆）
@@ -87,6 +98,37 @@ Rectangle {
         var s = total % 60
         function pad(n) { return n < 10 ? "0" + n : "" + n }
         return h > 0 ? h + ":" + pad(m) + ":" + pad(s) : pad(m) + ":" + pad(s)
+    }
+
+    // 695：媒体徽章行——**绝对定位**悬于底栏上方（进度条上方）且靠右对齐：
+    // 不进 ColumnLayout（root height: 96 是固定预算，塞进去会把按钮行挤出
+    // 窗口下缘——真机截图回归），叠在视频上零布局影响；仅非房间。
+    Row {
+        anchors.bottom: parent.top
+        anchors.right: parent.right
+        anchors.bottomMargin: 4
+        spacing: 6
+        visible: !playerState.isRoom && mediaBadges.length > 0
+        Repeater {
+            model: mediaBadges
+            delegate: Rectangle {
+                // 圆角矩形（radius 6，非药丸/椭圆——695 真机回归）
+                radius: 6
+                color: Qt.rgba(1, 1, 1, 0.08)
+                border.color: Qt.rgba(1, 1, 1, 0.14)
+                border.width: 1
+                width: badgeText.implicitWidth + 16
+                height: badgeText.implicitHeight + 6
+                Text {
+                    id: badgeText
+                    anchors.centerIn: parent
+                    text: modelData
+                    color: "white"
+                    font.pixelSize: 11
+                    font.bold: true
+                }
+            }
+        }
     }
 
     /// 时间列宽（≥1 小时用宽列，与 Flutter `SeekTimeLabels.cellWidth` 一致）
@@ -255,7 +297,8 @@ Rectangle {
                 }
             }
 
-            // 【671 B1】亮度玻璃胶囊（同音量；数值不带 %）
+            // 【803 还原 671 B1】亮度玻璃胶囊（同音量；数值不带 %）
+            // 机制：mpv 视频亮度（Qt 进程内直写，不碰系统亮度）。
             Rectangle {
                 id: briCapsule
                 Layout.preferredHeight: 32
@@ -425,6 +468,14 @@ Rectangle {
                           ? Icons.closeFullscreen : Icons.fullscreen
                     tooltip: mpvWindow.hostFullscreen ? "退出全屏" : "全屏"
                     onClicked: root.fullscreenClicked()
+                }
+
+                // 695：视频详细信息（底栏最右；仅非房间，产品拍板）
+                ControlButton {
+                    visible: !playerState.isRoom
+                    icon: Icons.info
+                    tooltip: "视频详细信息"
+                    onClicked: root.mediaInfoClicked()
                 }
             }
         }

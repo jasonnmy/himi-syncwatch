@@ -1,18 +1,27 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:himi_syncwatch/core/himi_text.dart';
+import 'package:himi_syncwatch/utils/motion.dart';
 import 'package:himi_syncwatch/widgets/skeleton.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import 'package:himi_syncwatch/models/emby_server_config.dart';
 import 'package:himi_syncwatch/providers/emby_provider.dart';
+import 'package:himi_syncwatch/providers/favorites_provider.dart';
 import 'package:himi_syncwatch/providers/settings_provider.dart';
 import 'package:himi_syncwatch/services/global_search_service.dart';
-import 'package:himi_syncwatch/services/poster_palette.dart';
+import 'package:himi_syncwatch/services/window_controls.dart';
+import 'package:himi_syncwatch/services/search_history_store.dart';
 import 'package:himi_syncwatch/widgets/poster_card.dart';
+import 'package:himi_syncwatch/widgets/poster_hero.dart';
+import 'package:himi_syncwatch/widgets/tintable_icon.dart';
 import 'package:himi_syncwatch/widgets/tv/tv_exclude_editable.dart';
 import 'package:himi_syncwatch/widgets/tv/tv_focusable.dart';
+import 'package:himi_syncwatch/core/himi_colors.dart';
+import '../../core/ui_tokens.dart';
+import 'package:himi_syncwatch/widgets/stagger_reveal.dart';
 
 /// 全局聚合搜索页：左栏服务器筛选 + 右栏资源卡片。
 ///
@@ -23,11 +32,24 @@ import 'package:himi_syncwatch/widgets/tv/tv_focusable.dart';
 /// - 输入防抖 280ms：非空打字期间零网络、主区零重建；清空立即回落提示态
 /// - 换词保留上一批结果 + 顶部细进度条；结果增量到达（先到先出）
 class GlobalSearchScreen extends ConsumerStatefulWidget {
-  const GlobalSearchScreen({super.key, this.roomCode});
+  const GlobalSearchScreen({
+    super.key,
+    this.roomCode,
+    this.favoritesMode = false,
+    this.initialQuery = '',
+  });
 
   /// 非空 = 房间模式：选片打开 roomMode 详情挑资源，
   /// 资源数据经本页 pop 带回（资源面板 await 本页 push 的结果）。
   final String? roomCode;
+
+  /// 723 A：**收藏模式**——页面与全局搜索完全一致（左栏/网格/历史/详情），
+  /// 只是数据源换成收藏（favoriteItemsProvider），结果只显示收藏里的。
+  /// 由收藏页票券搜索条入口传入。
+  final bool favoritesMode;
+
+  /// 预填关键词（收藏模式由搜索条带入，直接进入结果）。
+  final String initialQuery;
 
   @override
   ConsumerState<GlobalSearchScreen> createState() => _GlobalSearchScreenState();
@@ -49,12 +71,45 @@ class _GlobalSearchScreenState extends ConsumerState<GlobalSearchScreen> {
   Timer? _debounceTimer;
   StreamSubscription<List<GlobalSearchResult>>? _subscription;
 
+  /// 707：本地搜索历史（防抖后实际搜索的词才记）。
+  final SearchHistoryStore _history = SearchHistoryStore();
+
   /// 最近一批结果（null = 尚无）；换词期间保留旧果不闪空。
   List<GlobalSearchResult>? _results;
   bool _loading = false;
 
   /// 左栏选中服务器（null = 全部）。
   String? _selectedServerId;
+
+  /// 723 A：收藏模式首搜是否已启动（等 favoriteItemsProvider 就绪）。
+  bool _favoriteSearchStarted = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _history.load().then((_) {
+      if (mounted) setState(() {});
+    });
+    // 785：预填关键词不再限收藏模式——顶栏搜索回车 / 底栏「查看全部」带词
+    // 进结果页时同样要**带入并立即搜索**（截图现象：词在框里但结果空）。
+    if (widget.initialQuery.trim().isNotEmpty) {
+      _controller.text = widget.initialQuery;
+      _liveQuery.value = widget.initialQuery;
+      _hasInput = true;
+      _debouncedQuery = widget.initialQuery.trim();
+      if (!widget.favoritesMode) {
+        // 收藏模式在 build 中等 favoriteItemsProvider 就绪再搜（723 A）；
+        // 普通模式首帧后直接启动搜索，结果直接列出。
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          _history.add(_debouncedQuery).then((_) {
+            if (mounted) setState(() {});
+          });
+          _startSearch(_debouncedQuery);
+        });
+      }
+    }
+  }
 
   @override
   void dispose() {
@@ -63,6 +118,35 @@ class _GlobalSearchScreenState extends ConsumerState<GlobalSearchScreen> {
     _controller.dispose();
     _liveQuery.dispose();
     super.dispose();
+  }
+
+  /// 723 A：收藏模式——从**原始收藏聚合（不去重）**本地过滤，组装与全局
+  /// 搜索同款 [GlobalSearchResult]，下游渲染/服务器栏/详情跳转完全复用。
+  /// 729：搜索**不去重**（同一片在多台服务器各显示一条），与收藏页列表
+  /// （去重展示）区分开。
+  Stream<List<GlobalSearchResult>> _favoriteStream(String q) {
+    final lower = q.toLowerCase();
+    final agg = ref.read(rawFavoriteAggregateProvider).valueOrNull;
+    if (agg == null) return Stream.value(const []);
+    final matched = <GlobalSearchResult>[
+      for (final e in agg.entries)
+        if (e.item.name.toLowerCase().contains(lower) ||
+            (e.item.seriesName?.toLowerCase().contains(lower) ?? false))
+          GlobalSearchResult(
+            server: e.server ??
+                EmbyServerConfig(
+                  id: 'local',
+                  serverUrl: '',
+                  serverName: '收藏',
+                  serverId: 'local',
+                  username: '',
+                  accessToken: '',
+                  userId: '',
+                ),
+            item: e.item,
+          ),
+    ];
+    return Stream.value(matched);
   }
 
   /// 启动（或清空）搜索订阅：保留旧 [_results]，首批快照到达后替换。
@@ -75,10 +159,12 @@ class _GlobalSearchScreenState extends ConsumerState<GlobalSearchScreen> {
       return;
     }
     _loading = true;
-    _subscription = ref
-        .read(globalSearchProvider)
-        .searchStream(q, ref.read(embyServerListProvider))
-        .listen(
+    final stream = widget.favoritesMode
+        ? _favoriteStream(q)
+        : ref
+            .read(globalSearchProvider)
+            .searchStream(q, ref.read(embyServerListProvider));
+    _subscription = stream.listen(
       (snap) {
         if (mounted) setState(() => _results = snap);
       },
@@ -121,6 +207,10 @@ class _GlobalSearchScreenState extends ConsumerState<GlobalSearchScreen> {
         _debouncedQuery = q;
         _startSearch(q);
       });
+      // 707：只记录真正发起搜索的词（去重置顶，上限 10）。
+      _history.add(q).then((_) {
+        if (mounted) setState(() {});
+      });
     });
   }
 
@@ -157,20 +247,37 @@ class _GlobalSearchScreenState extends ConsumerState<GlobalSearchScreen> {
   @override
   Widget build(BuildContext context) {
     // 主题色三段渐变底（与首页/分类页一致）
-    final themeColorValue =
-        ref.watch(settingsProvider.select((s) => s.themeColor));
     final tvMode = ref.watch(settingsProvider.select((s) => s.tvMode));
-    final accent = themeColorValue == null
-        ? null
-        : PosterPalette.darkenForPage(Color(themeColorValue));
-    final base = Theme.of(context).scaffoldBackgroundColor;
 
+    // 723 A：收藏模式——收藏 provider 就绪后启动预填词的搜索（首帧
+    // initState 时数据未到，valueOrNull 为 null → 必须等 ready）。
+    if (widget.favoritesMode && _debouncedQuery.isNotEmpty) {
+      final favAsync = ref.watch(rawFavoriteAggregateProvider);
+      final wasReady = _favoriteSearchStarted;
+      if (favAsync.hasValue && !wasReady) {
+        _favoriteSearchStarted = true;
+        _startSearch(_debouncedQuery);
+      } else if (favAsync.isLoading && wasReady) {
+        _favoriteSearchStarted = false;
+      }
+    }
+
+    // 786：桌面 frameless 下顶部让出标题行（44）——系统三钮在上，本页
+    // 搜索栏落在其下方，不再压在三钮上（此前标题栏等于 0）。
+    final chromeInset = WindowControls.isSupported &&
+            WindowControls.frameless.value
+        ? 44.0
+        : 0.0;
     return Scaffold(
       backgroundColor: Colors.transparent,
-      body: Container(
+      body: Padding(
+        padding: EdgeInsets.only(top: chromeInset),
+        child: Container(
         key: const Key('searchBackground'),
         decoration:
-            BoxDecoration(gradient: PosterPalette.pageGradient(accent, base)),
+            BoxDecoration(
+              // 698 N44：非首页同款全屏海报氛围洗（main_shell PosterBackdrop 透出）。
+                  color: Colors.transparent,),
         child: SafeArea(
           child: Column(
             children: [
@@ -180,7 +287,12 @@ class _GlobalSearchScreenState extends ConsumerState<GlobalSearchScreen> {
                   children: [
                     IconButton(
                       key: const ValueKey('globalSearchBack'),
-                      icon: const Icon(Icons.arrow_back, color: Colors.white),
+                      // 705：换自绘 back PNG（Material 箭头兜底）。
+                      icon: TintableIcon(
+                        ComponentIcons.back,
+                        color: HimiText.primary(context),
+                        fallback: Icons.arrow_back,
+                      ),
                       onPressed: () => Navigator.of(context).pop(),
                     ),
                     const SizedBox(width: 4),
@@ -194,17 +306,38 @@ class _GlobalSearchScreenState extends ConsumerState<GlobalSearchScreen> {
                           key: const ValueKey('globalSearchField'),
                           controller: _controller,
                           autofocus: !tvMode,
-                          style: const TextStyle(color: Colors.white),
+                          style: TextStyle(color: HimiText.primary(context)),
                           decoration: InputDecoration(
                             hintText: '输入关键词搜索全部服务器',
-                            hintStyle: const TextStyle(color: Colors.white54),
+                            hintStyle: TextStyle(color: HimiText.t54(context)),
                             filled: true,
-                            fillColor: Colors.white.withValues(alpha: 0.10),
+                            // 799：亮色系搜索框用高不透明浅白底 + 清晰描边
+                            //（原先 fill 近白且无边框，在亮色氛围底上看不清）。
+                            fillColor: HimiColors.of(context).isDark
+                                ? HimiColors.of(context).inputFill
+                                : const Color(0xE6FFFFFF),
                             contentPadding: const EdgeInsets.symmetric(
                                 horizontal: 14, vertical: 10),
                             border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(12),
-                              borderSide: BorderSide.none,
+                              borderRadius: BorderRadius.circular(UiTokens.radiusMd),
+                              borderSide: HimiColors.of(context).isDark
+                                  ? BorderSide.none
+                                  : BorderSide(
+                                      color: HimiColors.of(context).border),
+                            ),
+                            enabledBorder: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(UiTokens.radiusMd),
+                              borderSide: HimiColors.of(context).isDark
+                                  ? BorderSide.none
+                                  : BorderSide(
+                                      color: HimiColors.of(context).border),
+                            ),
+                            focusedBorder: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(UiTokens.radiusMd),
+                              borderSide: BorderSide(
+                                color: Theme.of(context).colorScheme.primary,
+                                width: 1.5,
+                              ),
                             ),
                             suffixIcon: ValueListenableBuilder<String>(
                               valueListenable: _liveQuery,
@@ -212,8 +345,8 @@ class _GlobalSearchScreenState extends ConsumerState<GlobalSearchScreen> {
                                   ? const SizedBox.shrink()
                                   : IconButton(
                                       key: const ValueKey('globalSearchClear'),
-                                      icon: const Icon(Icons.clear,
-                                          color: Colors.white70),
+                                      icon: Icon(Icons.clear,
+                                          color: HimiText.secondary(context)),
                                       onPressed: _clear,
                                     ),
                             ),
@@ -230,25 +363,117 @@ class _GlobalSearchScreenState extends ConsumerState<GlobalSearchScreen> {
           ),
         ),
       ),
+      ),
+    );
+  }
+
+  /// 707：历史芯片——主体填入并搜索，× 单条删除（不触发搜索）。
+  Widget _historyChip(String term) {
+    return Container(
+      key: ValueKey('searchHistory_$term'),
+      decoration: BoxDecoration(
+        color: HimiColors.of(context).inputFill,
+        borderRadius: BorderRadius.circular(UiTokens.radiusMd),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          InkWell(
+            onTap: () {
+              _controller.text = term;
+              _liveQuery.value = term;
+              setState(() {
+                _hasInput = true;
+                _debouncedQuery = term;
+                _startSearch(term);
+              });
+            },
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(12, 8, 4, 8),
+              child: Text(
+                term,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: HimiText.primary(context),
+                  fontSize: 12,
+                ),
+              ),
+            ),
+          ),
+          InkWell(
+            key: ValueKey('searchHistoryRemove_$term'),
+            onTap: () async {
+              await _history.remove(term);
+              if (mounted) setState(() {});
+            },
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(4, 8, 10, 8),
+              child: Icon(Icons.close, size: 14, color: HimiText.t62(context)),
+            ),
+          ),
+        ],
+      ),
     );
   }
 
   Widget _buildBody() {
     if (!_hasInput) {
-      return const Center(
-        child: Text('输入关键词，搜索所有服务器', style: TextStyle(color: Colors.white70)),
+      // 707：空态 = 搜索历史芯片网格（无历史时保留原提示）。
+      final history = _history.entries;
+      if (history.isEmpty) {
+        return Center(
+          child: Text('输入关键词，搜索所有服务器',
+              style: TextStyle(color: HimiText.secondary(context))),
+        );
+      }
+      return ListView(
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
+        children: [
+          Row(
+            children: [
+              Text(
+                '搜索历史',
+                style: TextStyle(
+                  color: HimiText.primary(context),
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const Spacer(),
+              TextButton(
+                key: const ValueKey('searchHistoryClearAll'),
+                onPressed: () async {
+                  await _history.clear();
+                  if (mounted) setState(() {});
+                },
+                child: Text('全部清空',
+                    style: TextStyle(color: HimiText.t62(context), fontSize: 12)),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final term in history)
+                _historyChip(term),
+            ],
+          ),
+        ],
       );
     }
     final results = _results;
     if (results == null) {
       // 687：骨架屏
-      return const SkeletonPosterGrid(columns: 3, rows: 3);
+      return const SkeletonPosterGrid(rows: 3);
     }
     if (results.isEmpty) {
       return _loading
-          ? const SkeletonPosterGrid(columns: 3, rows: 3)
-          : const Center(
-              child: Text('未找到结果', style: TextStyle(color: Colors.white70)),
+          ? const SkeletonPosterGrid(rows: 3)
+          : Center(
+              child: Text('未找到结果', style: TextStyle(color: HimiText.secondary(context))),
             );
     }
 
@@ -279,7 +504,29 @@ class _GlobalSearchScreenState extends ConsumerState<GlobalSearchScreen> {
             children: [
               SizedBox(
                   width: 116, child: _buildServerRail(servers, selectedId)),
-              Expanded(child: _buildGrid(shown)),
+              // 700（补充 #4）：筛选/结果切换微动效——淡入 + 轻微上移，
+              // 消除「闪变」（按当前结果集 key 触发过渡）。
+              Expanded(
+                child: AnimatedSwitcher(
+                  duration: Motion.of(context, const Duration(milliseconds: 220)),
+                  switchInCurve: MotionCurve.soft,
+                  switchOutCurve: MotionCurve.soft,
+                  transitionBuilder: (child, anim) => FadeTransition(
+                    opacity: anim,
+                    child: SlideTransition(
+                      position: Tween<Offset>(
+                        begin: const Offset(0, 0.04),
+                        end: Offset.zero,
+                      ).animate(anim),
+                      child: child,
+                    ),
+                  ),
+                  child: KeyedSubtree(
+                    key: ValueKey('${selectedId}_${shown.length}'),
+                    child: _buildGrid(shown),
+                  ),
+                ),
+              ),
             ],
           ),
         ),
@@ -332,14 +579,24 @@ class _GlobalSearchScreenState extends ConsumerState<GlobalSearchScreen> {
           itemCount: results.length,
           itemBuilder: (context, index) {
             final r = results[index];
-            return PosterCard(
+            // 820：搜索结果也走错峰入场（此前瞬间铺满、与分类页节奏不一致）。
+            return StaggerReveal(
+              index: index,
+              itemKey: '${r.item.id}_${r.server.id}',
+              child: PosterCard(
               key: ValueKey('posterCard_${r.item.id}_${r.server.id}'),
-              // 687：Hero 共享元素（聚合搜索按来源区分 tag，防同页冲突）
-              heroTag: 'poster_${r.item.id}_${r.server.id}',
+              // 773（A）：Hero 标签统一 [posterHeroTag]（详情落点配对）。
+              // 旧「来源后缀防同页冲突」退役——同帧重复由 PosterHero 去重
+              // 兜底（后者降级不参与飞行，不崩）。
+              heroTag: posterHeroTag(r.item.id),
               item: r.item,
               width: cellWidth,
               serverBadge: r.server.serverName,
+              // 721：跨服务器图片必须用**来源服务器**鉴权。
+              accessToken: r.server.accessToken,
+              userAgent: r.server.userAgent,
               onTap: () => _openDetail(r),
+              ),
             );
           },
         );
@@ -364,6 +621,7 @@ class _ServerChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     const accent = Color(0xFF6366F1);
+    final hc = HimiColors.of(context);
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
       child: TvFocusable(
@@ -373,10 +631,10 @@ class _ServerChip extends StatelessWidget {
           width: double.infinity,
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 11),
           decoration: BoxDecoration(
-            color: selected ? accent : Colors.white.withValues(alpha: 0.10),
-            borderRadius: BorderRadius.circular(12),
+            color: selected ? accent : hc.inputFill,
+            borderRadius: BorderRadius.circular(UiTokens.radiusMd),
             border: Border.all(
-              color: selected ? accent : Colors.white.withValues(alpha: 0.20),
+              color: selected ? accent : hc.border,
             ),
           ),
           child: Text(
@@ -385,7 +643,9 @@ class _ServerChip extends StatelessWidget {
             overflow: TextOverflow.ellipsis,
             textAlign: TextAlign.center,
             style: TextStyle(
-              color: Colors.white,
+              color: selected
+                  ? Theme.of(context).colorScheme.onPrimary
+                  : HimiText.primary(context),
               fontSize: 13,
               fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
             ),

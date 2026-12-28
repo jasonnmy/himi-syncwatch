@@ -1,7 +1,28 @@
 import 'server_route.dart';
 
+/// 服务器类型常量（[EmbyServerConfig.serverType]）。
+class ServerTypes {
+  ServerTypes._();
+
+  /// Emby 媒体服务器（默认；旧数据无字段按此回落）。
+  static const String emby = 'emby';
+
+  /// 飞牛影视（飞牛 NAS fnOS 自带影视管理，FnNas）。
+  static const String fnos = 'fnos';
+
+  static const List<String> values = [emby, fnos];
+
+  static bool isValid(String? v) => v == emby || v == fnos;
+}
+
 class EmbyServerConfig {
   final String id;
+
+  /// 服务器类型（[ServerTypes]）；旧数据无此字段 → [ServerTypes.emby]。
+  final String serverType;
+
+  /// 登录密码（飞牛影视自动重登用，存 secure storage；Emby 不存）。
+  final String? password;
   final String serverUrl;
   final String serverName;
   final String serverId;
@@ -22,8 +43,27 @@ class EmbyServerConfig {
   /// .strm 内容 URL）作为播放地址，服务器不兼容时回退代理取流。
   final bool strmDirectPlay;
 
+  /// 824：多线程加速（本地多段代理）——**仅对该服务器生效，默认关**。
+  ///
+  /// 针对限速的网盘服（天翼/青海 CDN 等）：播放器仍读同一个 URL，但由本机
+  /// 代理在后台开 2 条 256MB 长 Range + 1 条备用热连接，避开单连接限速。
+  /// 关闭时**完全走原直连路径**（零影响、零额外连接）。
+  final bool multiConnEnabled;
+
+  /// 824：块大小（MB）——256 为默认（大 Range 有利于 CDN 逐步爬速），
+  /// 128 更保守（风控风险更低）。
+  final int multiConnBlockMb;
+
+  /// 699：自定义 User-Agent（可选；空 = 默认 kEmbyUserAgent）。
+  ///
+  /// 媒体中转/CDN 网关可能按 UA 关键词白名单拦截热链（各家中转规则
+  /// 不同），被拦时可在服务器设置里填该网关放行的 UA 自救。
+  final String? userAgent;
+
   EmbyServerConfig({
     required this.id,
+    this.serverType = ServerTypes.emby,
+    this.password,
     required this.serverUrl,
     required this.serverName,
     required this.serverId,
@@ -34,9 +74,15 @@ class EmbyServerConfig {
     this.activeRouteUrl,
     this.autoFailover = true,
     this.strmDirectPlay = false,
+    this.multiConnEnabled = false,
+    this.multiConnBlockMb = 256,
+    this.userAgent,
   });
 
   EmbyServerConfig copyWith({
+    String? serverType,
+    String? password,
+    bool clearPassword = false,
     String? serverUrl,
     String? serverName,
     String? serverId,
@@ -48,9 +94,15 @@ class EmbyServerConfig {
     bool clearActiveRoute = false,
     bool? autoFailover,
     bool? strmDirectPlay,
+    bool? multiConnEnabled,
+    int? multiConnBlockMb,
+    String? userAgent,
+    bool clearUserAgent = false,
   }) {
     return EmbyServerConfig(
       id: id,
+      serverType: serverType ?? this.serverType,
+      password: clearPassword ? null : (password ?? this.password),
       serverUrl: serverUrl ?? this.serverUrl,
       serverName: serverName ?? this.serverName,
       serverId: serverId ?? this.serverId,
@@ -62,11 +114,16 @@ class EmbyServerConfig {
           clearActiveRoute ? null : (activeRouteUrl ?? this.activeRouteUrl),
       autoFailover: autoFailover ?? this.autoFailover,
       strmDirectPlay: strmDirectPlay ?? this.strmDirectPlay,
+      multiConnEnabled: multiConnEnabled ?? this.multiConnEnabled,
+      multiConnBlockMb: multiConnBlockMb ?? this.multiConnBlockMb,
+      userAgent: clearUserAgent ? null : (userAgent ?? this.userAgent),
     );
   }
 
   Map<String, dynamic> toJson() => {
         'id': id,
+        'serverType': serverType,
+        'password': password,
         'serverUrl': serverUrl,
         'serverName': serverName,
         'serverId': serverId,
@@ -77,11 +134,18 @@ class EmbyServerConfig {
         'activeRouteUrl': activeRouteUrl,
         'autoFailover': autoFailover,
         'strmDirectPlay': strmDirectPlay,
+        'multiConnEnabled': multiConnEnabled,
+        'multiConnBlockMb': multiConnBlockMb,
+        'userAgent': userAgent,
       };
 
   factory EmbyServerConfig.fromJson(Map<String, dynamic> json) {
     return EmbyServerConfig(
       id: json['id'] ?? '',
+      serverType: ServerTypes.isValid(json['serverType'] as String?)
+          ? json['serverType'] as String
+          : ServerTypes.emby,
+      password: json['password'] as String?,
       serverUrl: json['serverUrl'] ?? '',
       serverName: json['serverName'] ?? '',
       serverId: json['serverId'] ?? '',
@@ -96,6 +160,10 @@ class EmbyServerConfig {
       activeRouteUrl: json['activeRouteUrl'] as String?,
       autoFailover: json['autoFailover'] as bool? ?? true,
       strmDirectPlay: json['strmDirectPlay'] as bool? ?? false,
+      // 824：旧存档无这两项 → 默认关闭（零影响）。
+      multiConnEnabled: json['multiConnEnabled'] as bool? ?? false,
+      multiConnBlockMb: (json['multiConnBlockMb'] as num?)?.toInt() ?? 256,
+      userAgent: json['userAgent'] as String?,
     );
   }
 

@@ -77,6 +77,8 @@ sealed class NativePlayerCommand {
         );
       case 'unbindDanmaku':
         return const UnbindDanmaku();
+      case 'toggleAnime4K':
+        return const ToggleAnime4K();
       case 'updateDanmakuSettings':
         final values = map['values'];
         return UpdateDanmakuSettings(
@@ -128,6 +130,9 @@ sealed class NativePlayerCommand {
         return const RequestBack();
       case 'requestExit':
         return const RequestExit();
+      case 'log':
+        // 694：原生 UI 诊断日志（焦点/按键取证），进 himi_logs。
+        return LogLine(map['message'] as String? ?? '');
       default:
         return null;
     }
@@ -136,7 +141,6 @@ sealed class NativePlayerCommand {
 
 class TogglePlay extends NativePlayerCommand {
   const TogglePlay();
-
   @override
   bool get requiresImmediatePush => true;
 
@@ -371,6 +375,18 @@ class BindDanmaku extends NativePlayerCommand {
 }
 
 /// 694 M3：弹幕弹窗「解除绑定」（回自动匹配）。
+/// 694：调试面板「A4K」隐藏开关（真机验证入口）。
+class ToggleAnime4K extends NativePlayerCommand {
+  const ToggleAnime4K();
+
+  @override
+  bool get requiresImmediatePush => true;
+
+  @override
+  Map<String, Object?> toMap() =>
+      const <String, Object?>{'type': 'toggleAnime4K'};
+}
+
 class UnbindDanmaku extends NativePlayerCommand {
   const UnbindDanmaku();
 
@@ -532,6 +548,17 @@ class SetSegmentMark extends NativePlayerCommand {
         'kind': kind,
         'positionMs': positionMs,
       };
+}
+
+/// 694：原生 UI 诊断日志行（焦点/按键取证），Dart 侧转发进 himi_logs。
+class LogLine extends NativePlayerCommand {
+  const LogLine(this.message);
+
+  final String message;
+
+  @override
+  Map<String, Object?> toMap() =>
+      <String, Object?>{'type': 'log', 'message': message};
 }
 
 class RequestBack extends NativePlayerCommand {

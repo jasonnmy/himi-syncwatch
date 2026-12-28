@@ -7,6 +7,7 @@ import 'package:himi_syncwatch/models/app_settings.dart';
 import 'package:himi_syncwatch/providers/settings_provider.dart';
 import 'package:himi_syncwatch/screens/settings/appearance_settings_screen.dart';
 import 'package:himi_syncwatch/services/app_icon_service.dart';
+import 'package:himi_syncwatch/widgets/glass/glass_controls.dart';
 
 import '../helpers/test_fakes.dart';
 
@@ -16,6 +17,8 @@ Future<ProviderContainer> _pump(
   bool tvMode = false,
 }) async {
   debugDefaultTargetPlatformOverride = platform;
+  // N36：测试末自动复位（原测试手动复位，双保险兼容）。
+  addTearDown(() => debugDefaultTargetPlatformOverride = null);
   // 高视口：让外观页所有分节都被布局（ListView 懒构建，矮视口下方分节不 attach）。
   tester.view.physicalSize = const Size(1000, 4000);
   tester.view.devicePixelRatio = 1.0;
@@ -38,6 +41,38 @@ Future<ProviderContainer> _pump(
 }
 
 void main() {
+  testWidgets('导航栏样式行（N36）：手机布局显示且紧随首页轮播下方',
+      (tester) async {
+    await _pump(tester, platform: TargetPlatform.android);
+    expect(find.byKey(const ValueKey('navBarStyleEntry')), findsOneWidget,
+        reason: '手机布局（底部导航生效处）显示');
+    // 795：外观模式三档行恢复（暗色系/亮色系/跟随系统）。
+    final carouselY = tester.getTopLeft(find.text('首页轮播')).dy;
+    final navY = tester.getTopLeft(find.text('导航栏样式')).dy;
+    expect(navY, greaterThan(carouselY), reason: '导航栏样式紧随轮播区下方');
+    expect(find.byKey(const ValueKey('appearanceModeEntry')), findsOneWidget,
+        reason: '795 外观模式三档行恢复显示');
+    expect(find.text('外观模式'), findsOneWidget);
+    debugDefaultTargetPlatformOverride = null;
+  });
+
+  testWidgets('导航栏样式行（N36）：TV 模式隐藏（TV 走顶栏无底部导航）',
+      (tester) async {
+    await _pump(tester, platform: TargetPlatform.android, tvMode: true);
+    expect(find.byKey(const ValueKey('navBarStyleEntry')), findsNothing,
+        reason: 'TV 模式无底部导航 → 隐藏');
+    debugDefaultTargetPlatformOverride = null;
+  });
+
+  testWidgets('导航栏样式行（N36）：桌面布局隐藏（侧边栏无底部导航）',
+      (tester) async {
+    // 视口宽 1000 = 断点值 → 桌面侧边栏布局。
+    await _pump(tester, platform: TargetPlatform.windows);
+    expect(find.byKey(const ValueKey('navBarStyleEntry')), findsNothing,
+        reason: '桌面侧边栏布局 → 隐藏');
+    debugDefaultTargetPlatformOverride = null;
+  });
+
   testWidgets('Android 非 TV：显示应用图标分组与 4 个选项', (tester) async {
     await _pump(tester, platform: TargetPlatform.android);
 
@@ -178,8 +213,8 @@ void main() {
 
     // 应用图标 在 主题色 之上
     expect(y('应用图标'), lessThan(y('主题色')));
-    // 分类页每行海报数 在 玻璃参数 之下
-    expect(y('分类页每行海报数'), greaterThan(y('玻璃参数')));
+    // 分类页每行海报数 在 液态玻璃（总开关）之下（703e B2 调参滑杆已移除）
+    expect(y('分类页每行海报数'), greaterThan(y('液态玻璃')));
     debugDefaultTargetPlatformOverride = null;
   });
 
@@ -188,8 +223,15 @@ void main() {
 
     expect(find.text('首页轮播'), findsOneWidget);
     final toggle = find.byKey(const ValueKey('homeCarouselToggle'));
-    expect(tester.widget<SwitchListTile>(toggle).value, isTrue,
-        reason: '首页轮播默认开');
+    // 701 控件玻璃化：开关是 GlassSwitch（内部保留语义 Switch）。
+    expect(
+      tester
+          .widget<GlassSwitch>(
+              find.descendant(of: toggle, matching: find.byType(GlassSwitch)))
+          .value,
+      isTrue,
+      reason: '首页轮播默认开',
+    );
 
     await tester.tap(toggle);
     await tester.pump();
@@ -197,11 +239,17 @@ void main() {
     debugDefaultTargetPlatformOverride = null;
   });
 
-  testWidgets('TV 模式隐藏「首页轮播」开关', (tester) async {
-    await _pump(tester, platform: TargetPlatform.android, tvMode: true);
+  testWidgets('729：TV 模式也显示「首页轮播」开关并可切换', (tester) async {
+    final container =
+        await _pump(tester, platform: TargetPlatform.android, tvMode: true);
 
-    expect(find.byKey(const ValueKey('homeCarouselToggle')), findsNothing);
-    expect(find.text('首页轮播'), findsNothing);
+    expect(find.byKey(const ValueKey('homeCarouselToggle')), findsOneWidget);
+    expect(find.text('首页轮播'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('homeCarouselToggle')));
+    await tester.pump();
+    expect(container.read(settingsProvider).homeCarousel, isFalse,
+        reason: '729：TV 端也可切换首页轮播');
     debugDefaultTargetPlatformOverride = null;
   });
 

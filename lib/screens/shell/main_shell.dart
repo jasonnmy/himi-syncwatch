@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart'
     show TargetPlatform, defaultTargetPlatform;
 import 'package:flutter/material.dart';
@@ -7,13 +9,16 @@ import 'package:go_router/go_router.dart';
 import 'package:himi_syncwatch/core/himi_platform.dart';
 import 'package:himi_syncwatch/providers/settings_provider.dart';
 import 'package:himi_syncwatch/screens/shell/shell_back_intercept_provider.dart';
-import 'package:himi_syncwatch/screens/shell/shell_nav_bar.dart';
+import 'package:himi_syncwatch/screens/shell/nav_bar_registry.dart';
+import 'package:himi_syncwatch/widgets/room_menu_button.dart';
 import 'package:himi_syncwatch/screens/shell/shell_nav_visibility.dart';
 import 'package:himi_syncwatch/screens/shell/shell_side_drawer.dart';
+import 'package:himi_syncwatch/screens/shell/desktop_shell.dart';
 import 'package:himi_syncwatch/screens/shell/tv_top_nav_bar.dart';
-import 'package:himi_syncwatch/services/poster_palette.dart';
-import 'package:liquid_glass_widgets/liquid_glass_widgets.dart' as lg;
 import 'package:himi_syncwatch/widgets/app_toast.dart';
+import 'package:himi_syncwatch/widgets/glass/scroll_glass_scope.dart';
+import 'package:himi_syncwatch/widgets/slide_hide.dart';
+import 'package:liquid_glass_widgets/liquid_glass_widgets.dart' as lg;
 
 /// 697：是否**真桌面平台**（Windows / macOS / Linux）。
 ///
@@ -30,6 +35,12 @@ bool get _isDesktopPlatform {
       defaultTargetPlatform == TargetPlatform.macOS ||
       defaultTargetPlatform == TargetPlatform.linux;
 }
+
+/// 当前是否走桌面侧边栏布局（698 N36 公开助手：设置页「导航栏样式」
+/// 可见性与底部导航生效条件同源——桌面/TV 无底部导航，隐藏该设置）。
+bool isDesktopLayout(BuildContext context) =>
+    _isDesktopPlatform &&
+    MediaQuery.sizeOf(context).width >= kShellDesktopBreakpoint;
 
 /// 四标签壳：首页 / Emby服务器 / 声网配置 / 设置。
 ///
@@ -70,6 +81,15 @@ class _MainShellState extends ConsumerState<MainShell> {
   /// 上次在首页拦截返回的时刻（null = 当前没有待确认的返回）。
   DateTime? _backAt;
 
+  /// 703d：滚动停止后延时恢复导航的计时器（惯性尾巴补帧防闪）。
+  Timer? _navRestoreTimer;
+
+  @override
+  void dispose() {
+    _navRestoreTimer?.cancel();
+    super.dispose();
+  }
+
   bool _handleScroll(ScrollNotification notification) {
     // 仅竖向滚动响应显隐（横向海报栏滚到末端不应误隐藏导航）
     if (notification.metrics.axis != Axis.vertical) return false;
@@ -85,19 +105,32 @@ class _MainShellState extends ConsumerState<MainShell> {
     if (metrics.maxScrollExtent <= 0) return false;
 
     final nav = ref.read(shellNavVisibilityProvider.notifier);
-    if (metrics.pixels >= metrics.maxScrollExtent - 8) {
+    if (notification is ScrollUpdateNotification ||
+        notification is OverscrollNotification) {
+      // 703d：滚动期导航全隐藏（任意方向）——瞬时收起不做淡化动画，
+      // 滚动帧零导航绘制/采样（酷安「玻璃只在需要时出现」）。
+      _navRestoreTimer?.cancel();
       nav.hideFor(kShellNavHideScroll);
-    } else if ((notification is ScrollUpdateNotification &&
-            (notification.scrollDelta ?? 0) < 0) ||
-        metrics.pixels < metrics.maxScrollExtent - 32) {
-      nav.showFor(kShellNavHideScroll);
+    } else if (notification is ScrollEndNotification) {
+      // 停止（含惯性滑停）→ 120ms 后瞬时恢复（惯性尾巴补帧防闪）。
+      _navRestoreTimer?.cancel();
+      _navRestoreTimer = Timer(const Duration(milliseconds: 120), () {
+        if (!mounted) return;
+        ref
+            .read(shellNavVisibilityProvider.notifier)
+            .showFor(kShellNavHideScroll);
+      });
     }
     return false;
   }
 
-  void _goBranch(int index) {
+  void _goBranch(int index) async {
     // 切到其他 tab 时：源分支退回其首页（分支根路由），
     // 丢弃子页/弹层/未保存表单，保证下次切回落在该 tab 首页。
+    //
+    // 698 N72：popUntil 后微任务让位——popUntil 的 route complete 是
+    // 异步排队，与 goBranch 内部退栈同帧竞争会「同一路由 complete 两次」
+    // → Bad state（Windows 偶发设置项无反应/闪退根因）。
     if (index != widget.shell.currentIndex) {
       final source = widget.shell.route.branches[widget.shell.currentIndex];
       final nav = source.navigatorKey.currentState;
@@ -117,11 +150,17 @@ class _MainShellState extends ConsumerState<MainShell> {
       if (nav != null && nav.canPop()) {
         nav.popUntil((r) => r.isFirst);
       }
+      // 698 N72：微任务让位——pending complete 先走完再继续。
+      await Future<void>.delayed(Duration.zero);
+      if (!mounted) return;
       ref.read(shellBranchEpochProvider.notifier).bump(widget.shell.currentIndex);
     }
+    // 698 N74：**切回任意分支必回其首页**——initialLocation 恒 true
+    //（重载分支根路由），根治「子页残留 → 跳错/没反应」（设置子页切出
+    // 再切回，重置回设置主页重新开始）。
     widget.shell.goBranch(
       index,
-      initialLocation: index == widget.shell.currentIndex,
+      initialLocation: true,
     );
     _backAt = null;
     ref.read(shellNavVisibilityProvider.notifier).reset();
@@ -195,22 +234,18 @@ class _MainShellState extends ConsumerState<MainShell> {
     // 三键贴其上沿 +12；手势条/无安全区统一 20（原 6/4，太贴屏底）
     final bottomGap = MainShell.navBottomGap(bottomInset);
 
-    // 主题色三段渐变（null 时保持应用底色）
-    final themeColorValue =
-        ref.watch(settingsProvider.select((s) => s.themeColor));
-    final accent = themeColorValue == null
-        ? null
-        : PosterPalette.darkenForPage(Color(themeColorValue));
-    final base = Theme.of(context).scaffoldBackgroundColor;
-
-    final gradientBg = AnimatedContainer(
-      key: const ValueKey('shellBackground'),
-      duration: const Duration(milliseconds: 500),
-      curve: Curves.easeOut,
-      decoration: BoxDecoration(
-        gradient: PosterPalette.pageGradient(accent, base),
-      ),
+    // 702：①款照搬 example 几何——bar 自带 21/20 悬浮留白（水滴的表演
+    // 空间，_jellyClipExpansion 15/20px 预算靠它），壳层整宽、只垫安全区；
+    // ②③款维持 18 边距 + bottomGap（观感不动）。
+    final navStyle = NavBarStyle.parse(
+      ref.watch(settingsProvider.select((s) => s.navBarStyle)),
     );
+    final navSlotPadding = navStyle == NavBarStyle.glassCapsule
+        ? EdgeInsets.fromLTRB(0, 0, 0, bottomInset)
+        : EdgeInsets.fromLTRB(18, 0, 18, bottomGap);
+
+    //（698 N47：背景四合一提升 app builder 全局层——shell 内不再渲染，
+    // 防双重叠加；页面 Scaffold 透明透出。）
 
     final scrollable = NotificationListener<ScrollNotification>(
       onNotification: _handleScroll,
@@ -244,10 +279,11 @@ class _MainShellState extends ConsumerState<MainShell> {
       }
       return Scaffold(
         extendBody: true,
+        // 698 N47：透明透出全局背景层。
+        backgroundColor: Colors.transparent,
         body: Stack(
           clipBehavior: Clip.none,
           children: [
-            Positioned.fill(child: gradientBg),
             Column(
               children: [
                 TvTopNavBar(
@@ -267,11 +303,12 @@ class _MainShellState extends ConsumerState<MainShell> {
       // 渐变铺在最底层全宽，抽屉区与内容区共用同一张连续背景
       return Scaffold(
         extendBody: true,
+        // 698 N47：透明透出全局背景层。
+        backgroundColor: Colors.transparent,
         body: Stack(
           clipBehavior: Clip.none,
           children: [
-            Positioned.fill(child: gradientBg),
-            ShellDesktopLayout(
+            DesktopShellLayout(
               content: scrollable,
               currentIndex: widget.shell.currentIndex,
               onSelect: _goBranch,
@@ -281,38 +318,57 @@ class _MainShellState extends ConsumerState<MainShell> {
       );
     }
 
-    final content = AnimatedContainer(
-      key: const ValueKey('shellBackground'),
-      duration: const Duration(milliseconds: 500),
-      curve: Curves.easeOut,
-      decoration: BoxDecoration(
-        gradient: PosterPalette.pageGradient(accent, base),
-      ),
-      child: scrollable,
-    );
+    // 703e T5：全页 ScrollGlassScope——横向滚动（任意深度）也广播滚动态，
+    // 横栏玻璃降级 + 进场动画直出（纵向子 Scope 可就近覆盖，语义一致）。
+    final content = ScrollGlassScope(child: scrollable);
 
-    return Scaffold(
-      extendBody: true,
-      // 标记页面内容为玻璃采样面（LiquidGlassScope 兜底，包内 GlassEffect
-      // 在 Skia/Web 上采样此 RepaintBoundary；Impeller 不需要）。
-      body: lg.GlassBackgroundSource(child: content),
-      bottomNavigationBar: AnimatedSlide(
-        duration: const Duration(milliseconds: 300),
-        curve: Curves.easeInCubic,
-        offset: navVisible ? Offset.zero : const Offset(0, 1.5),
-        child: AnimatedOpacity(
-          duration: const Duration(milliseconds: 300),
-          opacity: navVisible ? 1 : 0,
-          child: IgnorePointer(
-            ignoring: !navVisible,
-            child: Padding(
-              key: const ValueKey('shellNavBarPadding'),
-              padding: EdgeInsets.fromLTRB(12, 0, 12, bottomGap),
-              child: ShellNavBar(
-                currentIndex: widget.shell.currentIndex,
-                onSelect: _goBranch,
+    // 703d O1：GlassBackdropGroup 共享采样（官方 120Hz 配方）——本屏的
+    // 浮层玻璃（导航/顶栏玻璃条/页内小玻璃件）共享一次背景读取，
+    // N+1 次全屏拷贝 → 2 次。按包文档「包一屏的 bars，勿包 Navigator」：
+    // 弹层/菜单走 Overlay 路由、在本子树之外，自动不入组。
+    // 703e C4：①款导航整体缩小 0.85（含水滴）——FittedBox 等比缩，
+    // example 调校配方比例不动（规避 703b 单改几何教训）；②③款不动。
+    final navHost = NavBarStyleHost(
+      currentIndex: widget.shell.currentIndex,
+      onSelect: _goBranch,
+      // ②款「开房/加入」子滴直调房间流程面板（698 N28）。
+      onCreateRoom: () => RoomMenuButton.showCreateRoom(context, ref),
+      onJoinRoom: () => RoomMenuButton.showJoinRoomDialog(context, ref),
+    );
+    final navBody = navStyle == NavBarStyle.glassCapsule
+        ? SizedBox(
+            height: 102 * 0.85,
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.bottomCenter,
+              child: SizedBox(
+                width: MediaQuery.sizeOf(context).width,
+                height: 102,
+                child: navHost,
               ),
             ),
+          )
+        : navHost;
+
+    return lg.GlassBackdropGroup(
+      child: Scaffold(
+      extendBody: true,
+      // 698 N47：透明透出全局背景层。
+      backgroundColor: Colors.transparent,
+      //（698 N74b：玻璃采样面由 app builder 全局 GlassBackgroundSource
+      // 提供[PosterBackdrop 背景层]，此处不再重复挂[GlobalKey 冲突]。）
+      body: content,
+      // 703e A3：滑入滑出显隐（隐藏 180ms 干脆滑出 / 出现 220ms Q 弹滑入，
+      // 纯 transform 零淡化、维持占位防布局跳）。
+      bottomNavigationBar: SlideHide(
+        key: const ValueKey('shellNavVisibility'),
+        visible: navVisible,
+        child: Padding(
+              key: const ValueKey('shellNavBarPadding'),
+              // 698 N42：边距 12→18（条体 92%→90% 屏宽，贴酷安边距比）。
+              // 702：①款改整宽（bar 自带 21 水平留白），②③款保持 18。
+              padding: navSlotPadding,
+              child: navBody,
           ),
         ),
       ),

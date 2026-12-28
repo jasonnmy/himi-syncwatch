@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:himi_syncwatch/core/himi_text.dart';
 import 'package:himi_syncwatch/models/emby_server_config.dart';
 import 'package:himi_syncwatch/models/tv_device.dart';
 import 'package:himi_syncwatch/providers/emby_provider.dart';
@@ -11,12 +12,15 @@ import 'package:himi_syncwatch/widgets/glass/glass_config.dart';
 import 'package:himi_syncwatch/widgets/glass/glass_container.dart';
 import 'package:himi_syncwatch/widgets/sheet_bottom_safe_area.dart';
 import 'package:himi_syncwatch/widgets/swipe_reveal_action.dart';
+import '../core/ui_tokens.dart';
 
 /// 打开「TV 设备」发现/配对底部面板。
 Future<void> showTvDeviceSheet(BuildContext context) {
   return showModalBottomSheet<void>(
     context: context,
-    backgroundColor: Colors.transparent,
+    shape: const RoundedRectangleBorder(
+      borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+    ),
     isScrollControlled: true,
     builder: (_) => const TvDeviceSheet(),
   );
@@ -127,7 +131,7 @@ class _TvDeviceSheetState extends ConsumerState<TvDeviceSheet> {
           children: [
             Row(
               children: [
-                const Icon(Icons.tv, size: 20, color: Colors.white70),
+                Icon(Icons.tv, size: 20, color: HimiText.secondary(context)),
                 const SizedBox(width: 8),
                 const Expanded(
                   child: Text(
@@ -152,7 +156,7 @@ class _TvDeviceSheetState extends ConsumerState<TvDeviceSheet> {
             const SizedBox(height: 4),
             Text(
               '确保 TV 版 HIMI 与本机在同一局域网',
-              style: TextStyle(fontSize: 12, color: Colors.white.withValues(alpha: 0.5)),
+              style: TextStyle(fontSize: 12, color: HimiText.t62(context)),
             ),
             const SizedBox(height: 12),
             if (devices.isEmpty)
@@ -162,7 +166,7 @@ class _TvDeviceSheetState extends ConsumerState<TvDeviceSheet> {
                   child: Text(
                     '未发现 TV 设备，搜索中…',
                     style: TextStyle(
-                        fontSize: 13, color: Colors.white.withValues(alpha: 0.5)),
+                        fontSize: 13, color: HimiText.t62(context)),
                   ),
                 ),
               )
@@ -179,7 +183,7 @@ class _TvDeviceSheetState extends ConsumerState<TvDeviceSheet> {
                     final device = devices[index];
                     final isPaired = paired?.deviceId == device.deviceId;
                     final row = GlassContainer(
-                      borderRadius: BorderRadius.circular(14),
+                      borderRadius: BorderRadius.circular(UiTokens.radiusMd),
                       tint: GlassConfig.panelTintOf(),
                       child: Padding(
                         padding: const EdgeInsets.symmetric(
@@ -191,7 +195,7 @@ class _TvDeviceSheetState extends ConsumerState<TvDeviceSheet> {
                               size: 22,
                               color: isPaired
                                   ? Colors.greenAccent
-                                  : Colors.white54,
+                                  : HimiText.t54(context),
                             ),
                             const SizedBox(width: 10),
                             Expanded(
@@ -214,7 +218,7 @@ class _TvDeviceSheetState extends ConsumerState<TvDeviceSheet> {
                                       color: isPaired
                                           ? Colors.greenAccent
                                               .withValues(alpha: 0.8)
-                                          : Colors.white38,
+                                          : HimiText.t38(context),
                                     ),
                                   ),
                                 ],

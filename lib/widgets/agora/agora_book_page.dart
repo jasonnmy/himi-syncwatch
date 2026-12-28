@@ -1,9 +1,9 @@
-import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
 import 'package:himi_syncwatch/utils/asset_image.dart';
 import 'package:himi_syncwatch/widgets/agora/agora_book_palette.dart';
+import '../../core/ui_tokens.dart';
 
 class AgoraGuideStep {
   const AgoraGuideStep({
@@ -68,9 +68,13 @@ class AgoraBookPaperPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
+    // 698 N67：中间纸张比玻璃封面/底面小一圈（缩进 8px——夹心层次）。
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+      child: Container(
       key: ValueKey('agoraBookPage_$index'),
-      decoration: BoxDecoration(gradient: palette.paperGradient),
+      // 698 N68：白纸（参考图 1:1——横线格由 painter 画）。
+      decoration: const BoxDecoration(color: Color(0xFFFFFFFF)),
       child: Stack(
         children: [
           Positioned.fill(
@@ -80,16 +84,8 @@ class AgoraBookPaperPage extends StatelessWidget {
               ),
             ),
           ),
-          Positioned(
-            top: 0,
-            right: 26,
-            child: IgnorePointer(
-              child: _PageBookmark(
-                key: ValueKey('agoraBookBookmark_$index'),
-                palette: palette,
-              ),
-            ),
-          ),
+          //（698 N65：书签飘带删除。）
+
           Padding(
             padding: const EdgeInsets.fromLTRB(17, 14, 17, 11),
             child: Column(
@@ -132,7 +128,7 @@ class AgoraBookPaperPage extends StatelessWidget {
                         kicker,
                         style: TextStyle(
                           color: palette.mutedInk,
-                          fontSize: 10.5,
+                          fontSize: 11,
                           fontWeight: FontWeight.w700,
                           letterSpacing: 1.25,
                         ),
@@ -147,7 +143,7 @@ class AgoraBookPaperPage extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     color: palette.ink,
-                    fontSize: 17.5,
+                    fontSize: 18,
                     fontWeight: FontWeight.w800,
                     height: 1.2,
                     letterSpacing: 0.2,
@@ -185,6 +181,7 @@ class AgoraBookPaperPage extends StatelessWidget {
           ),
         ],
       ),
+    ),
     );
   }
 }
@@ -229,7 +226,7 @@ class AgoraBookGuidePage extends StatelessWidget {
                     Colors.white,
                     0.55,
                   ),
-                  borderRadius: BorderRadius.circular(4),
+                  borderRadius: BorderRadius.circular(UiTokens.radiusXs),
                   border: Border.all(
                     color: palette.paperEdge.withValues(alpha: 0.75),
                   ),
@@ -242,7 +239,7 @@ class AgoraBookGuidePage extends StatelessWidget {
                   ],
                 ),
                 child: ClipRRect(
-                  borderRadius: BorderRadius.circular(2),
+                  borderRadius: BorderRadius.circular(UiTokens.radiusXs),
                   child: SizedBox.expand(
                     // 681：按**显示宽度**解码（原图分辨率同步解码会阻塞
                     // 首帧 → 切声网标签明显掉帧）。
@@ -278,8 +275,8 @@ class AgoraBookGuidePage extends StatelessWidget {
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
               color: palette.ink,
-              fontSize: 12.3,
-              height: 1.48,
+              fontSize: 12,
+              height: 1.58,
             ),
           ),
           const SizedBox(height: 5),
@@ -289,7 +286,7 @@ class AgoraBookGuidePage extends StatelessWidget {
                 '点击截图可放大',
                 style: TextStyle(
                   color: palette.mutedInk.withValues(alpha: 0.8),
-                  fontSize: 9.5,
+                  fontSize: 10,
                 ),
               ),
               const Spacer(),
@@ -298,7 +295,7 @@ class AgoraBookGuidePage extends StatelessWidget {
                 '${total.toString().padLeft(2, '0')}',
                 style: TextStyle(
                   color: palette.mutedInk,
-                  fontSize: 9.5,
+                  fontSize: 10,
                   fontWeight: FontWeight.w600,
                   letterSpacing: 0.8,
                 ),
@@ -311,75 +308,7 @@ class AgoraBookGuidePage extends StatelessWidget {
   }
 }
 
-class _PageBookmark extends StatelessWidget {
-  const _PageBookmark({
-    super.key,
-    required this.palette,
-  });
-
-  final AgoraBookPalette palette;
-
-  @override
-  Widget build(BuildContext context) {
-    return CustomPaint(
-      size: const Size(15, 54),
-      painter: _PageBookmarkPainter(palette),
-    );
-  }
-}
-
-class _PageBookmarkPainter extends CustomPainter {
-  const _PageBookmarkPainter(this.palette);
-
-  final AgoraBookPalette palette;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final path = Path()
-      ..moveTo(0, 0)
-      ..lineTo(size.width, 0)
-      ..lineTo(size.width, size.height)
-      ..lineTo(size.width / 2, size.height - 8)
-      ..lineTo(0, size.height)
-      ..close();
-    canvas.drawPath(
-      path.shift(const Offset(1, 1.4)),
-      Paint()
-        ..color = palette.ink.withValues(alpha: 0.22)
-        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 1.4),
-    );
-    canvas.drawPath(
-      path,
-      Paint()
-        ..shader = LinearGradient(
-          colors: [
-            palette.ribbon.withValues(alpha: 0.78),
-            palette.ribbon,
-            palette.ribbon.withValues(alpha: 0.66),
-          ],
-        ).createShader(Offset.zero & size),
-    );
-    canvas.drawLine(
-      const Offset(1, 1),
-      Offset(size.width - 1, 1),
-      Paint()
-        ..color = palette.paperLight.withValues(alpha: 0.25)
-        ..strokeWidth = 0.8,
-    );
-    canvas.drawLine(
-      Offset(size.width / 2, 4),
-      Offset(size.width / 2, size.height - 10),
-      Paint()
-        ..color = palette.ink.withValues(alpha: 0.14)
-        ..strokeWidth = 0.7,
-    );
-  }
-
-  @override
-  bool shouldRepaint(covariant _PageBookmarkPainter oldDelegate) =>
-      oldDelegate.palette != palette;
-}
-
+/// 698 N69：纯白纸页 painter。
 class _AgedPaperPainter extends CustomPainter {
   const _AgedPaperPainter(this.palette, {required this.seed});
 
@@ -388,62 +317,12 @@ class _AgedPaperPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    final random = math.Random(0x9E37 + seed * 7919);
-
-    final fiber = Paint()
-      ..strokeWidth = 0.5
-      ..color = palette.ink.withValues(alpha: 0.035);
-    for (var y = 10.0; y < size.height; y += 8.5) {
-      final x2 = size.width * (0.55 + random.nextDouble() * 0.45);
-      canvas.drawLine(Offset(0, y), Offset(x2, y), fiber);
-    }
-
-    for (var i = 0; i < 7; i++) {
-      final center = Offset(
-        10 + random.nextDouble() * (size.width - 20),
-        12 + random.nextDouble() * (size.height - 24),
-      );
-      canvas.drawCircle(
-        center,
-        0.6 + random.nextDouble() * 2.1,
-        Paint()
-          ..color = palette.mutedInk
-              .withValues(alpha: 0.025 + random.nextDouble() * 0.035),
-      );
-    }
-
-    final stain = Paint()
-      ..color = palette.paperEdge.withValues(alpha: 0.10)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.2;
-    final stainCenter = Offset(
-      size.width * (0.62 + random.nextDouble() * 0.22),
-      size.height * (0.16 + random.nextDouble() * 0.24),
-    );
-    canvas.drawOval(
-      Rect.fromCenter(
-        center: stainCenter,
-        width: 18 + random.nextDouble() * 26,
-        height: 8 + random.nextDouble() * 14,
-      ),
-      stain,
-    );
-
-    final edge = Paint()
-      ..shader = LinearGradient(
-        begin: Alignment.centerLeft,
-        end: Alignment.centerRight,
-        colors: [
-          palette.paperDark.withValues(alpha: 0.22),
-          Colors.transparent,
-          palette.paperDark.withValues(alpha: 0.14),
-        ],
-        stops: const [0, 0.18, 1],
-      ).createShader(Offset.zero & size);
-    canvas.drawRect(Offset.zero & size, edge);
+    // 698 N69：纯白纸页（干净白纸）。
+    canvas.drawRect(Offset.zero & size, Paint()..color = const Color(0xFFFFFFFF));
   }
 
   @override
   bool shouldRepaint(covariant _AgedPaperPainter oldDelegate) =>
-      oldDelegate.palette != palette || oldDelegate.seed != seed;
+      oldDelegate.seed != seed;
 }
+

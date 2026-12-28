@@ -10,6 +10,7 @@ import 'package:himi_syncwatch/screens/shell/shell_nav_visibility.dart';
 import 'package:himi_syncwatch/widgets/agora/agora_book_palette.dart';
 
 import '../helpers/test_fakes.dart';
+import 'package:himi_syncwatch/core/ui_tokens.dart';
 
 Future<ProviderContainer> _pumpScreen(
   WidgetTester tester, {
@@ -244,7 +245,7 @@ void main() {
     await _settleSnackbars(tester);
   });
 
-  testWidgets('页面内嵌声网指南书，首次显示做旧封面', (tester) async {
+  testWidgets('页面内嵌声网指南书，首次显示塑料磨砂书皮', (tester) async {
     await _pumpScreen(tester);
 
     expect(find.byKey(const ValueKey('agoraGuideBook')), findsOneWidget);
@@ -257,8 +258,8 @@ void main() {
     expect(find.byType(AlertDialog), findsNothing);
   });
 
-  testWidgets('指南书封面跟随设置主题色', (tester) async {
-    const accent = Color(0xFFEC4899);
+  testWidgets('指南书封面 = 塑料磨砂书皮（恒定，不跟色源）', (tester) async {
+    // N63：磨砂玻璃封面恒定中性。
     await _pumpScreen(
       tester,
       settings: const AppSettings(themeColor: 0xFFEC4899),
@@ -267,13 +268,10 @@ void main() {
     final container = tester.widget<Container>(
       find.byKey(const ValueKey('agoraBookCoverSurface')),
     );
-    final gradient =
-        (container.decoration! as BoxDecoration).gradient! as LinearGradient;
-
-    expect(
-      gradient.colors,
-      contains(AgoraBookPalette.fromAccent(accent).leather),
-    );
+    final box = container.decoration! as BoxDecoration;
+    // N69 塑料磨砂书皮：亮描边（无皮革渐变）；819 圆角收敛到 radiusLg。
+    expect(box.gradient, isNull, reason: '皮革渐变删除（塑料磨砂）');
+    expect(box.borderRadius, BorderRadius.circular(UiTokens.radiusLg));
   });
 
   testWidgets('指南书可通过箭头翻页，第五页为配置页', (tester) async {
@@ -293,7 +291,7 @@ void main() {
 
     expect(find.text('步骤 2 / 5'), findsOneWidget);
     expect(find.text('开通体验版套餐包'), findsOneWidget);
-    expect(find.byKey(const ValueKey('agoraBookBookmark_1')), findsOneWidget);
+    expect(find.byKey(const ValueKey('agoraBookBookmark_1')), findsNothing); // N65 书签删
     prev = tester.widget<IconButton>(
       find.byKey(const ValueKey('agoraBookPrev')),
     );
@@ -308,7 +306,7 @@ void main() {
       await tester.pumpAndSettle();
     }
     expect(find.text('配置 / 5'), findsOneWidget);
-    expect(find.byKey(const ValueKey('agoraBookBookmark_4')), findsOneWidget);
+    expect(find.byKey(const ValueKey('agoraBookBookmark_4')), findsNothing); // N65 书签删
     final next = tester.widget<IconButton>(
       find.byKey(const ValueKey('agoraBookNext')),
     );

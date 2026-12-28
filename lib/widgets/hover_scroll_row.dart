@@ -186,6 +186,9 @@ class _HoverScrollRowState extends State<HoverScrollRow> {
 
   @override
   Widget build(BuildContext context) {
+    // 709：滚轮横滚已移除（用户拍板「滚轮横滚我不要」）——708 加的手动
+    // 横滚与框架默认滚动双份叠加，再触发 688 互斥回正 → 真机「滚轮一滚
+    // 海报右移」。恢复 1.6.52 行为：横排只拖动/箭头/焦点滚动。
     return MouseRegion(
       onEnter: (_) => _onHover(true),
       onExit: (_) => _onHover(false),

@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
+import 'package:himi_syncwatch/widgets/artwork_ambient_background.dart';
 import 'package:himi_syncwatch/core/router.dart';
 import 'package:himi_syncwatch/models/app_settings.dart';
 import 'package:himi_syncwatch/providers/emby_provider.dart';
@@ -11,13 +12,18 @@ import 'package:himi_syncwatch/providers/tv_sync_provider.dart';
 import 'package:himi_syncwatch/screens/agora/agora_config_screen.dart';
 import 'package:himi_syncwatch/screens/home/home_screen.dart';
 import 'package:himi_syncwatch/screens/shell/main_shell.dart';
+import 'package:himi_syncwatch/widgets/slide_hide.dart';
 import 'package:himi_syncwatch/screens/servers/server_manager_screen.dart';
 import 'package:himi_syncwatch/screens/shell/shell_nav_bar.dart';
 import 'package:himi_syncwatch/screens/shell/shell_side_drawer.dart';
+import 'package:himi_syncwatch/screens/shell/desktop_shell.dart';
+import 'package:himi_syncwatch/services/window_controls.dart';
 import 'package:himi_syncwatch/screens/shell/tv_top_nav_bar.dart';
+import 'package:himi_syncwatch/widgets/tv/tv_app_bar_icon_button.dart';
 import 'package:liquid_glass_widgets/liquid_glass_widgets.dart' as lg;
 
 import '../helpers/test_fakes.dart';
+import '../helpers/tintable_finder.dart';
 
 /// 捕获 SystemChannels.platform 调用（断言 SystemNavigator.pop 是否触发）。
 List<MethodCall> _mockPlatform(WidgetTester tester) {
@@ -59,7 +65,22 @@ Future<void> pumpApp(
           router = ref.watch(appRouterProvider);
           // 与生产（core/app.dart）一致：提供 GlassBackgroundSource 所需的采样键
           return lg.LiquidGlassScope(
-            child: MaterialApp.router(routerConfig: router),
+            child: MaterialApp.router(
+              routerConfig: router,
+              // 698 N47：全局背景四合一层（同生产 app builder）。
+              builder: (context, child) => Stack(
+                fit: StackFit.passthrough,
+                children: [
+                  Positioned.fill(
+                    child: KeyedSubtree(
+                      key: const ValueKey('shellBackground'),
+                      child: const ArtworkAmbientBackground(),
+                    ),
+                  ),
+                  child ?? const SizedBox.shrink(),
+                ],
+              ),
+            ),
           );
         },
       ),
@@ -79,84 +100,69 @@ double contentWidth(WidgetTester tester) {
 
 /// 底部胶囊导航当前不透明度（1=显示，0=滑到底隐藏）。
 double navOpacity(WidgetTester tester) {
-  final opacity = tester.widget<AnimatedOpacity>(find.ancestor(
-    of: find.byKey(const ValueKey('shellNavBarPadding')),
-    matching: find.byType(AnimatedOpacity),
-  ));
-  return opacity.opacity;
+  // 703e A3：滑入滑出显隐（SlideHide）——1 = 显示，0 = 隐藏。
+  final slide = tester.widget<SlideHide>(
+    find.byKey(const ValueKey('shellNavVisibility')),
+  );
+  return slide.visible ? 1.0 : 0.0;
 }
 
 void main() {
-  testWidgets('桌面 Dock：收起只剩图标轨，展开显示文字，把手切换', (tester) async {
+  testWidgets('桌面沉浸式壳：三组悬浮胶囊 + 双轨安全带（v8）', (tester) async {
     MainShell.debugIsDesktopPlatformOverride = true;
     addTearDown(() => MainShell.debugIsDesktopPlatformOverride = null);
+    WindowControls.supportedOverride = () => true;
+    WindowControls.frameless.value = true;
+    addTearDown(() {
+      WindowControls.supportedOverride = null;
+      WindowControls.frameless.value = false;
+    });
     await pumpApp(tester, const Size(1280, 720));
 
-    // 桌面：无底部胶囊导航，有 Dock 把手；收起态图标轨 72 宽
+    // 无底部胶囊导航、无侧边栏把手（旧左栏整体退场）
     expect(find.byKey(const ValueKey('shellNavBarPadding')), findsNothing);
-    expect(find.byKey(const ValueKey('drawerToggle')), findsOneWidget);
-    // 686：收起态只显示图标，不显示文字
-    expect(find.text('Emby'), findsNothing);
-    expect(contentWidth(tester), 1280 - 72);
+    expect(find.byKey(const ValueKey('drawerToggle')), findsNothing);
 
-    // 687：把手常态是 32×4 圆角短横线（悬停/展开才变 36×36 圆钮）
-    final handle = tester.renderObject<RenderBox>(
-      find.byKey(const ValueKey('drawerToggle')),
-    );
-    expect(handle.size.width, 32);
-    expect(handle.size.height, 4);
+    // 三组悬浮胶囊在位
+    expect(find.byKey(const ValueKey('desktopContentDock')), findsOneWidget);
+    expect(find.byKey(const ValueKey('desktopRoomDock')), findsOneWidget);
+    expect(find.byKey(const ValueKey('desktopToolsDock')), findsOneWidget);
+    for (final l in ['首页', '收藏', '资源', '声网', '设置', '房间']) {
+      expect(find.byKey(ValueKey('desktopCapsule_$l')), findsOneWidget,
+          reason: '缺「$l」胶囊项');
+    }
 
-    // 底层渐变全宽（Dock 区与内容区同一张背景）
+    // 786/787：首页 hero 全宽出血（首页各行自加安全带）。
+    expect(contentWidth(tester), 1280, reason: '首页内容列全宽');
+
+    // 底层背景仍全宽
     final bg = tester.renderObject<RenderBox>(
       find.byKey(const ValueKey('shellBackground')),
     );
     expect(bg.size.width, 1280);
-
-    // 点把手 → 展开到 200，主内容区右移（1280-200=1080，零遮挡）
-    await tester.tap(find.byKey(const ValueKey('drawerToggle')));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 300));
-    expect(find.text('首页'), findsWidgets);
-    expect(find.text('Emby'), findsOneWidget);
-    expect(find.text('声网'), findsOneWidget);
-    expect(find.text('设置'), findsOneWidget);
-    expect(contentWidth(tester), 1080);
-
-    // 展开后渐变仍全宽连续
-    expect(bg.size.width, 1280);
-
-    // 再点把手 → 收回图标轨，文字消失
-    await tester.tap(find.byKey(const ValueKey('drawerToggle')));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 300));
-    expect(find.text('Emby'), findsNothing);
-    expect(contentWidth(tester), 1280 - 72);
   });
 
-  testWidgets('点导航项切分支且Dock保持展开，手动点把手才收回', (tester) async {
+  testWidgets('点工具胶囊切分支，三组胶囊常驻（v8）', (tester) async {
     MainShell.debugIsDesktopPlatformOverride = true;
     addTearDown(() => MainShell.debugIsDesktopPlatformOverride = null);
+    WindowControls.supportedOverride = () => true;
+    WindowControls.frameless.value = true;
+    addTearDown(() {
+      WindowControls.supportedOverride = null;
+      WindowControls.frameless.value = false;
+    });
     await pumpApp(tester, const Size(1280, 720));
 
-    await tester.tap(find.byKey(const ValueKey('drawerToggle')));
+    await tester.tap(find.byKey(const ValueKey('desktopCapsule_设置')));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
 
-    await tester.tap(find.text('设置'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 300));
-
-    // 已切到设置分支，抽屉仍展开（手动收回）
+    // 已切到设置分支，胶囊仍在（无需展开/收起概念）
     expect(find.byKey(const ValueKey('settingsPage')), findsOneWidget);
-    expect(find.text('Emby'), findsOneWidget);
-    expect(contentWidth(tester), 1080);
-
-    // 手动点把手收回
-    await tester.tap(find.byKey(const ValueKey('drawerToggle')));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 300));
-    expect(find.text('Emby'), findsNothing);
-    expect(find.byKey(const ValueKey('settingsPage')), findsOneWidget);
+    expect(find.byKey(const ValueKey('desktopContentDock')), findsOneWidget);
+    expect(find.byKey(const ValueKey('desktopToolsDock')), findsOneWidget);
+    // 788：壳层内容列全宽（安全区只包页面 body）。
+    expect(contentWidth(tester), 1280, reason: '壳层内容全宽');
   });
 
   testWidgets('手机宽度保持底部胶囊导航且无汉堡无抽屉', (tester) async {
@@ -165,10 +171,30 @@ void main() {
     expect(find.byKey(const ValueKey('shellNavBarPadding')), findsOneWidget);
     expect(find.byKey(const ValueKey('drawerToggle')), findsNothing);
     expect(find.byKey(const ValueKey('shellContentArea')), findsNothing);
-    // 胶囊底距上移（v1.1.84）：测试环境无安全区 → 20（原 4）
+    // 702：①款照搬 example——壳层整宽、只垫安全区；bar 自带 21/20 悬浮
+    // 留白（水滴的表演空间），platter 仍距屏底约 20，不贴屏底。
     final padding = tester
         .widget<Padding>(find.byKey(const ValueKey('shellNavBarPadding')));
-    expect((padding.padding as EdgeInsets).bottom, 20, reason: '胶囊继续上移，不贴屏底');
+    expect(padding.padding, EdgeInsets.zero, reason: '①款整宽，留白由 bar 自带');
+    final barHeight = tester
+        .getSize(find.descendant(
+          of: find.byType(ShellNavBar),
+          matching: find.byType(lg.GlassTabBar),
+        ))
+        .height;
+    expect(barHeight, moreOrLessEquals(102, epsilon: 1),
+        reason: 'bar 自带 62+2×20 悬浮留白（example 默认几何）');
+  });
+
+  testWidgets('手机：②③款壳层边距保持 18+bottomGap（702 只迁就①款）',
+      (tester) async {
+    await pumpApp(tester, const Size(390, 844),
+        settings: const AppSettings(navBarStyle: 'squircle'));
+
+    final padding = tester
+        .widget<Padding>(find.byKey(const ValueKey('shellNavBarPadding')));
+    expect(padding.padding, const EdgeInsets.fromLTRB(18, 0, 18, 20),
+        reason: '③款观感不动：18 边距 + 胶囊上移 20');
   });
 
   testWidgets('手机：进入子页导航自动隐藏，返回设置首页恢复（v1.1.243）',
@@ -203,18 +229,19 @@ void main() {
 
   testWidgets('桌面：切 tab 时源分支退回其首页，回来时在首页（v1.1.243）',
       (tester) async {
-    // 桌面宽度：抽屉导航在子页/表单态仍可点（手机底部导航此时已隐藏）
+    // 桌面宽度：胶囊导航在子页/表单态仍可点（手机底部导航此时已隐藏）
     MainShell.debugIsDesktopPlatformOverride = true;
     addTearDown(() => MainShell.debugIsDesktopPlatformOverride = null);
+    WindowControls.supportedOverride = () => true;
+    WindowControls.frameless.value = true;
+    addTearDown(() {
+      WindowControls.supportedOverride = null;
+      WindowControls.frameless.value = false;
+    });
     await pumpApp(tester, const Size(1280, 720));
 
-    // 展开抽屉（桌面导航入口）
-    await tester.tap(find.byKey(const ValueKey('drawerToggle')));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 300));
-
     // 设置 → 外观子页
-    await tester.tap(find.text('设置'));
+    await tester.tap(find.byKey(const ValueKey('desktopCapsule_设置')));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.byKey(const ValueKey('settingsPage')), findsOneWidget);
@@ -223,16 +250,25 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.byKey(const ValueKey('settingsSubPageList')), findsOneWidget);
 
-    // 抽屉里切到 Emby（源分支设置的子页应被弹回首页）
-    await tester.tap(find.text('Emby'));
+    // 787：设置子页上胶囊按用户要求收起（与手机端子页隐藏底部导航同语义）——
+    // 先返回设置首页（胶囊恢复），再切 tab。
+    expect(find.byType(TvBackButton), findsOneWidget);
+    await tester.tap(find.byType(TvBackButton));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('settingsPage')), findsOneWidget);
+
+    // 胶囊切到资源（源分支设置的子页应被弹回首页）
+    await tester.tap(find.byKey(const ValueKey('desktopCapsule_资源')));
     await tester.pump();
-    await tester.pump(const Duration(milliseconds: 300));
+    // 773：设置子页并入主题转场（默认 builder 450ms 量级）——pop 出树
+    // 用 pumpAndSettle 等真实完成（语义断言与转场时长解耦）。
+    await tester.pumpAndSettle();
     expect(find.byType(ServerManagerScreen), findsOneWidget);
 
     // 切回设置 → 应落在设置首页（子页已丢弃）
-    await tester.tap(find.text('设置'));
+    await tester.tap(find.byKey(const ValueKey('desktopCapsule_设置')));
     await tester.pump();
-    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('settingsPage')), findsOneWidget,
         reason: '下次切到设置应在其首页');
     expect(find.byKey(const ValueKey('settingsSubPageList')), findsNothing);
@@ -303,7 +339,7 @@ void main() {
     );
 
     // 点顶部导航切分支（纯图标导航项按图标定位）
-    await tester.tap(find.byIcon(kShellNavIcons[4]));
+    await tester.tap(findTintableIcon(kShellNavIcons[4]).last);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.byKey(const ValueKey('settingsPage')), findsOneWidget);
@@ -332,7 +368,7 @@ void main() {
     );
     await tester.pump();
 
-    await tester.tap(find.byIcon(kShellNavIcons[4]));
+    await tester.tap(findTintableIcon(kShellNavIcons[4]).last);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.byType(HomeScreen), findsNothing);
@@ -393,7 +429,7 @@ void main() {
     // 底部胶囊 5 个图标，收藏是第 2 个
     final navIcons = find.descendant(
       of: find.byKey(const ValueKey('shellNavBarPadding')),
-      matching: find.byIcon(kShellNavIcons[1]),
+      matching: findTintableIcon(kShellNavIcons[1]).last,
     );
     await tester.tap(navIcons);
     await tester.pump();
@@ -416,7 +452,7 @@ void main() {
     // 切到设置 tab
     final navIcons = find.descendant(
       of: find.byKey(const ValueKey('shellNavBarPadding')),
-      matching: find.byIcon(kShellNavIcons[4]),
+      matching: findTintableIcon(kShellNavIcons[4]).last,
     );
     await tester.tap(navIcons);
     await tester.pump();
@@ -440,7 +476,7 @@ void main() {
     // 切到设置 tab
     final navIcons = find.descendant(
       of: find.byKey(const ValueKey('shellNavBarPadding')),
-      matching: find.byIcon(kShellNavIcons[4]),
+      matching: findTintableIcon(kShellNavIcons[4]).last,
     );
     await tester.tap(navIcons);
     await tester.pump();
@@ -454,7 +490,7 @@ void main() {
     // 系统返回 → 弹子页，回到设置 tab 根页
     await tester.binding.handlePopRoute();
     await tester.pump();
-    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pumpAndSettle();
 
     expect(find.byKey(const ValueKey('settingsPage')), findsOneWidget,
         reason: '回设置 tab 根页');

@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:himi_syncwatch/screens/player/player_screen.dart';
 import 'package:himi_syncwatch/screens/player/widgets/seek_time_labels.dart';
 import 'package:himi_syncwatch/services/player/native/native_player_theme.dart';
+import 'package:himi_syncwatch/services/player/player_adapter.dart';
 
 /// 原生控制层**布局语义**一致性。
 ///
@@ -54,6 +55,29 @@ void main() {
       // 底栏 trailing 与顶栏尾簇都要走它。
       expect(kotlinScreen, contains('trailingBox'));
       expect(kotlinScreen, contains('topTailBox'));
+    });
+
+    test('缩放态触摸坐标换算到 target 局部空间（真机「点了没反应」根因）', () {
+      // 698 真机：房间分栏收窄 → scale<1 → ScaleDownBox 自制分发。旧实现把
+      // child 自然坐标直接派给深层 target，ACTION_MOVE 时 View.pointInView
+      // 用错坐标系判「移出控件」→ 取消点击（手指有位移必现，adb tap 零位移
+      // 不现）。修复 = 再减 target 在 child 里的累计偏移。
+      expect(kotlinScaleBox, contains('offsetInChild(target)'),
+          reason: '必须把 child 坐标再换算到 target 自身局部空间');
+      expect(kotlinScaleBox, contains('mapped.setLocation(cx - off[0], cy - off[1])'),
+          reason: '派发坐标必须减去 target 在 child 里的累计偏移');
+      expect(
+        kotlinScaleBox,
+        isNot(matches(RegExp(r'mapped\.setLocation\(px, py\)'))),
+        reason: '不得再用 child 局部坐标直接派给深层 target（旧 bug）',
+      );
+    });
+
+    test('视频详细信息按钮仅单人显示，房间隐藏', () {
+      // 房间/单人切换不重建底栏，需在 applyLayoutMode 按 isRoom 统一显隐；
+      // 旧实现只在构建期判一次 isRoom，会残留到房间模式。
+      expect(kotlinScreen, contains('mediaInfoButtonView?.visibility = if (state.isRoom) GONE else VISIBLE'),
+          reason: '房间模式隐藏、单人显示');
     });
 
     test('Android 底栏结构等价 Flutter PlayerBottomRow(centered)', () {
@@ -154,11 +178,22 @@ void main() {
   });
 
   group('显隐谓词（与 Flutter PlayerScreen 静态谓词同语义）', () {
-    test('解码按钮：TV 隐藏', () {
-      expect(PlayerScreen.showDecodeButton(tvMode: false), isTrue);
-      expect(PlayerScreen.showDecodeButton(tvMode: true), isFalse);
-      // 双端原生都按 `!tv` 实现。
-      expect(kotlinScreen, contains('decodeChip.visibility = if (!tv'));
+    test('解码按钮：仅 MPV 且非 TV（MDK 硬编码硬解无档）', () {
+      expect(
+          PlayerScreen.showDecodeButton(
+              tvMode: false, engine: PlayerEngine.mpv),
+          isTrue);
+      expect(
+          PlayerScreen.showDecodeButton(
+              tvMode: true, engine: PlayerEngine.mpv),
+          isFalse);
+      expect(
+          PlayerScreen.showDecodeButton(
+              tvMode: false, engine: PlayerEngine.mdk),
+          isFalse,
+          reason: '694：MDK 硬编码硬解，无解码档');
+      // 694：仅 MPV 显示（原生同判据）。
+      expect(kotlinScreen, contains('state.engineLabel == "MPV"'));
       expect(ohosView, contains('if (!this.state().tvMode)'));
     });
 
@@ -275,9 +310,9 @@ void main() {
       expect(kotlinScreen, isNot(contains('PANEL_DECODE -> buildDecodeContent()')));
     });
 
-    test('档位标签与 Flutter 播放页同值（auto=智能）', () {
-      expect(kotlinScreen, contains('"auto" -> "智能"'));
-      expect(ohosPanel, contains("mode === 'auto'"));
+    test('档位标签与 Flutter 播放页同值（SW/HW/HW+）', () {
+      expect(kotlinScreen, contains('"sw" -> "SW"'));
+      expect(ohosPanel, contains("mode === 'sw'"));
     });
   });
 
@@ -430,7 +465,9 @@ void main() {
       expect(kotlinRouter, contains('class TvKeyRouter'));
       expect(kotlinRouter, contains('KEYCODE_VOLUME_UP'));
       expect(kotlinRouter, contains('KEYCODE_MEDIA_PLAY_PAUSE'));
-      expect(kotlinScreen, contains('override fun onKeyDown'));
+      // 694：按键入口是 dispatchKeyEvent（onKeyDown 只在根自身持焦时被调，
+      // 子控件持焦时路由器不运行——见下方「按键入口」守卫）。
+      expect(kotlinScreen, contains('override fun dispatchKeyEvent'));
       expect(kotlinScreen, contains('tvKeyRouter.handleKey'));
     });
 
@@ -624,9 +661,12 @@ void main() {
       expect(kotlinSession, contains('trackList: await getTracks()'));
     });
 
-    test('选集封面带 api_key（修原生加载器无认证）', () {
+    test('选集封面走本机代理（700：URL 自带通行，不拼 api_key）', () {
       final screen = File('lib/screens/player/player_screen.dart').readAsStringSync();
-      expect(screen, contains("api_key=\$_currentToken"));
+      // 旧「方案 A」拼 api_key 对飞牛 Authx（含 query 签名）有害且服务器不认；
+      // 现走 LocalMediaProxy（原生加载器零鉴权，官方 fnproxy 同款）。
+      expect(screen, contains('LocalMediaProxy.instance.image('));
+      expect(screen, isNot(contains(r'api_key=$_currentToken')));
     });
 
     test('587 弹层改深色渐变磨砂（不再采样 → 零跳帧零黑屏风险）', () {
@@ -737,7 +777,9 @@ void main() {
       // 694：宽度按面板类型分档（弹幕 52%，其余 42%），仍是分栏宽
       expect(
         ohosPanel,
-        contains(".width(this.panelType === 'danmaku' ? '52%' : '42%')"),
+        contains(
+            ".width(this.panelType === 'danmaku' || this.panelType === 'mediaInfo' ? '52%' : '42%')"),
+        reason: '弹幕 52%（694 加宽不变量）；695 视频详细信息同 52%',
       );
       expect(
         ohosPanel,
@@ -1004,7 +1046,9 @@ void main() {
     });
 
     test('logo 不随控件重建（防闪烁）', () {
-      expect(ohosView, contains('Image(this.logoUrl)'));
+      // 699：图片出口换 UaImage（UA 白名单网关拦截）；意图不变——logo
+      // 必须在重建块外渲染。
+      expect(ohosView, contains('UaImage({ url: this.logoUrl'));
       final bottom = RegExp(
         r'BottomBar\(\$\$: ControlsRef\) \{[\s\S]*?\n  \}',
       ).firstMatch(ohosView);
@@ -1474,7 +1518,11 @@ void main() {
 
     test('返回键三层语义（关面板 → 隐控件 → 退出，禁直发 requestBack）', () {
       expect(kotlinScreen, contains('fun handleBack(): Boolean'));
-      expect(kotlinHost, contains('controls.handleBack()'));
+      // 694：Host 不再直调 handleBack——所有按键转发进视图 dispatchKeyEvent
+      //（焦点为 null 时 ViewGroup 分发不经过视图），BACK 由视图层三层语义
+      // 单路径处理，避免双触发。
+      expect(kotlinHost, contains('controls.dispatchKeyEvent(event)'));
+      expect(kotlinScreen, contains('handleBack()'));
       // 三层顺序：先面板/片尾卡、再控件、最后退出。
       final fn = RegExp(r'fun handleBack\(\): Boolean \{[\s\S]*?\n    \}')
           .firstMatch(kotlinScreen);
@@ -1488,7 +1536,10 @@ void main() {
       expect(kotlinRouter, contains('leftTailProvider'));
       expect(kotlinRouter, contains('rightHeadProvider'));
       expect(kotlinRouter, contains('requestFocus()'));
-      expect(kotlinScreen, contains('leftTailProvider = { nextButton }'));
+      // 694：跳过片头/片尾归位到播放组右侧（Flutter leading 表语义）→
+      // 左组尾 = 跳过（可见时），右组头 = 弹幕。
+      expect(kotlinScreen, contains('leftTailProvider = {'));
+      expect(kotlinScreen, contains('else nextButton'));
       expect(kotlinScreen, contains('rightHeadProvider = { danmakuButton }'));
     });
 
@@ -1570,8 +1621,11 @@ void main() {
       expect(screen, contains('if (id > 0) _selectEmbyAudio(id - 1);'));
     });
 
-    test('锁定态点屏不再闪现顶栏（tap 抑制 + 顶栏 GONE）', () {
-      expect(kotlinScreen, contains('if (lastState.locked) return@setOnClickListener'));
+    test('锁定态点屏浮现锁钮、顶栏仍 GONE（698 N80 对齐 Flutter）', () {
+      // 锁定态点屏从「直接 return」改为「setControlsVisible(true)」浮现锁钮 + 自动隐藏；
+      // 顶栏依旧 GONE（锁定态只出底栏锁钮，不出顶栏）。
+      expect(kotlinScreen, contains('if (lastState.locked) {'));
+      expect(kotlinScreen, contains('setControlsVisible(true)'));
       final locked = RegExp(r'if \(!tv && state\.locked\) \{[\s\S]{0,120}topBar\.visibility = GONE')
           .firstMatch(kotlinScreen);
       expect(locked, isNotNull);
@@ -1985,10 +2039,11 @@ void main() {
       expect(kotlinScreen586, isNot(contains('isIndeterminate = true')));
     });
 
-    test('587 鸿蒙解码面板完全对齐 Flutter（智能/硬解/软解 + 说明）', () {
-      // 档位文案：auto = 智能（旧实现写「自动」）。
-      expect(ohosPanelFile, contains("return '智能';"));
+    test('587 鸿蒙解码面板标签 SW/HW/HW+（说明与安卓同值）', () {
+      // 档位文案：SW/HW/HW+（不中文）。
+      expect(ohosPanelFile, contains("return 'SW';"));
       expect(ohosPanelFile, isNot(contains("return '自动';")));
+      expect(ohosPanelFile, isNot(contains("return '智能';")));
       // 三句说明逐字对齐 Flutter / 安卓。
       expect(ohosPanelFile, contains("return '优先硬解，失败回退软解';"));
       expect(ohosPanelFile, contains("return '纯硬解，失败不回退';"));
@@ -2233,6 +2288,372 @@ void main() {
       ).readAsStringSync();
       expect(settings, contains('片头结束点不能超过总时长的 10%'));
       expect(settings, contains('片尾开始点不能低于总时长的 70%'));
+    });
+  });
+
+  group('真机回归 694（TV 黑屏根因：configureTopBar 二次挂载）', () {
+    final kotlinScreen694 = File(
+      'android/app/src/main/kotlin/com/himi/syncwatch/nativeplayer/'
+      'NativePlayerScreenView.kt',
+    ).readAsStringSync();
+
+    String extractFun(String src, String signature) {
+      final start = src.indexOf(signature);
+      expect(start, greaterThanOrEqualTo(0), reason: '未找到 $signature');
+      // 跳过参数表（签名可能以 `({` 结尾，参数表 `{}` 会被误当函数体）。
+      var i = src.indexOf('(', start);
+      var paren = 0;
+      for (; i < src.length; i++) {
+        if (src[i] == '(') paren++;
+        if (src[i] == ')') {
+          paren--;
+          if (paren == 0) break;
+        }
+      }
+      var depth = 0;
+      var started = false;
+      for (; i < src.length; i++) {
+        if (src[i] == '{') {
+          depth++;
+          started = true;
+        } else if (src[i] == '}') {
+          depth--;
+          if (started && depth == 0) {
+            // 剥整行注释：注释里会引用 addView/removeAllViews 等字样（说明
+            // 为什么改），直接 indexOf 会误中注释。
+            return src
+                .substring(start, i + 1)
+                .split('\n')
+                .where((l) => !l.trimLeft().startsWith('//'))
+                .join('\n');
+          }
+        }
+      }
+      return src.substring(start);
+    }
+
+    test('configureTopBar 幂等：topTail/speedChip 二次进入前必须清空', () {
+      // 崩溃链：lastTvMode 初值 false + 构造期已跑过一次 configureTopBar →
+      // TV 首次 applyState 触发 rebuildBars 二次进入 → topTail.addView(
+      // networkText)（原 1338 行）抛 "The specified child already has a
+      // parent" → 原生 UI 打开失败回退 Flutter → TV 有声无画。
+      final body = extractFun(kotlinScreen694, 'private fun configureTopBar()');
+      for (final container in ['topTail', 'speedChip']) {
+        final clearIdx = body.indexOf('$container.removeAllViews()');
+        final addIdx = body.indexOf('$container.addView(');
+        expect(clearIdx, greaterThanOrEqualTo(0),
+            reason: '$container 必须先 removeAllViews（否则二次进入 addView 崩）');
+        if (addIdx >= 0) {
+          expect(clearIdx, lessThan(addIdx),
+              reason: '$container 的清理必须在 addView 之前');
+        }
+      }
+    });
+
+    test('configureBottomBar 幂等：仍走 clearBarContainers 全清', () {
+      final body =
+          extractFun(kotlinScreen694, 'private fun configureBottomBar()');
+      expect(body, contains('clearBarContainers()'),
+          reason: '底栏重排同走幂等清理（防同款二次挂载）');
+    });
+  });
+
+  group('真机回归 694（TV 布局/遥控对齐 Flutter TV）', () {
+    final kotlin694 = File(
+      'android/app/src/main/kotlin/com/himi/syncwatch/nativeplayer/'
+      'NativePlayerScreenView.kt',
+    ).readAsStringSync();
+
+    String extractFun(String src, String signature) {
+      final start = src.indexOf(signature);
+      expect(start, greaterThanOrEqualTo(0), reason: '未找到 $signature');
+      var i = src.indexOf('(', start);
+      var paren = 0;
+      for (; i < src.length; i++) {
+        if (src[i] == '(') paren++;
+        if (src[i] == ')') {
+          paren--;
+          if (paren == 0) break;
+        }
+      }
+      var depth = 0;
+      var started = false;
+      for (; i < src.length; i++) {
+        if (src[i] == '{') {
+          depth++;
+          started = true;
+        } else if (src[i] == '}') {
+          depth--;
+          if (started && depth == 0) {
+            return src
+                .substring(start, i + 1)
+                .split('\n')
+                .where((l) => !l.trimLeft().startsWith('//'))
+                .join('\n');
+          }
+        }
+      }
+      return src.substring(start);
+    }
+
+    test('底栏 TV 行序：跳过紧挨播放组、trailing 弹幕→解码→内核→画质', () {
+      final body = extractFun(kotlin694, 'private fun configureBottomBar()');
+      // TV 行组装序：传输组 → 跳过 → Spacer → trailingBox（有界距离=相邻，
+      // 对齐 Flutter leading 表语义：[transport][leading]…[trailing]）。
+      final tvRow = RegExp(
+        r'buttonRow\.addView\(transportGroup\)[\s\S]{0,600}?skipPromptChip,'
+        r'[\s\S]{0,600}?LinearLayout\.LayoutParams\(0, 1, 1f\)'
+        r'[\s\S]{0,300}?buttonRow\.addView\(trailingBox\)',
+      );
+      expect(tvRow.hasMatch(body), isTrue,
+          reason: 'TV 行组装序须为 传输组→跳过→Spacer→trailingBox');
+      // trailingGroup 构建序：弹幕 → 解码 → 内核 → 画质。
+      final trailing = RegExp(
+        r'trailingGroup\.addView\(danmakuButton[\s\S]{0,600}?decodeChip,'
+        r'[\s\S]{0,600}?kernelChip,'
+        r'[\s\S]{0,900}?trailingGroup\.addView\(versionButton',
+      );
+      expect(trailing.hasMatch(body), isTrue,
+          reason: 'trailing 构建序须为 弹幕→解码→内核→画质');
+    });
+
+    test('TV 行结构：传输组置左 + trailing 贴右（centered:false 语义）', () {
+      final body = extractFun(kotlin694, 'private fun configureBottomBar()');
+      expect(body, contains('if (lastState.tvMode)'),
+          reason: 'TV/手机行结构必须分支');
+      expect(body, contains('LinearLayout.LayoutParams(0, 1, 1f)'),
+          reason: 'TV 中间 Spacer 权重槽（传输组置左）');
+    });
+
+    test('顶栏不再挂 TV 的解码/内核胶囊（手机才进 topTail）', () {
+      final body = extractFun(kotlin694, 'private fun configureTopBar()');
+      for (final chip in ['decodeChip', 'kernelChip']) {
+        final addIdx = body.indexOf('topTail.addView($chip');
+        expect(addIdx, greaterThanOrEqualTo(0), reason: '手机仍挂 topTail');
+        // 最近的前置条件必须是 !tvMode 门控。
+        final before = body.substring(0, addIdx);
+        expect(before, contains('if (!lastState.tvMode)'),
+            reason: '$chip 的 topTail 挂载必须有 !tvMode 门控');
+      }
+    });
+
+    test('可见性对齐：解码仅 MPV / 内核 engineOptions 单引擎隐', () {
+      // 694：MDK 硬编码硬解无档、Erika 无直写档 → 解码胶囊仅 MPV。
+      expect(kotlin694,
+          contains('if (state.engineLabel == "MPV") VISIBLE else GONE'));
+      expect(kotlin694, contains('kernelChip.visibility = if (state.engineOptions.size > 1) VISIBLE else GONE'));
+    });
+
+    test('遥控可达：skipPromptChip 入焦点链 + 面板行可聚焦', () {
+      final focusBody = extractFun(kotlin694, 'private fun applyFocusability()');
+      expect(focusBody, contains('skipPromptChip'),
+          reason: '跳过胶囊必须 D-pad 可达（Flutter _skipPromptFocusNode 对齐）');
+      // 面板行（optionRow/decodeOptionRow/segmentRow/danmakuResultRow）可聚焦。
+      final makeFocusableCount = 'makeFocusable(this)'.allMatches(kotlin694).length;
+      expect(makeFocusableCount, greaterThanOrEqualTo(5),
+          reason: '面板可选行 + 滑杆行都要 makeFocusable');
+    });
+
+    test('面板焦点交接：开面板焦点入首项、关闭归还原控件', () {
+      expect(kotlin694, contains('private var focusBeforePanel: View?'));
+      // 694「打开面板有时有焦点有时没有」根因：renderOverlays 每次
+      // removeAllViews 重建拆掉刚聚焦的行；旧 post 异步聚焦与重建竞态。
+      // 现改为：重建前 rememberPanelFocus 记行索引，尾部 restorePanelFocus
+      // 同步恢复（索引优先、首项兜底）。
+      expect(kotlin694, contains('private fun restorePanelFocus()'));
+      expect(kotlin694, contains('private fun rememberPanelFocus('));
+      expect(kotlin694, contains('panelFocusRowIndex = 0'));
+      final render = extractFun(kotlin694, 'private fun renderOverlays()');
+      expect(render, contains('rememberPanelFocus(panelContainer)'));
+      expect(render, contains('restorePanelFocus()'));
+      final open = extractFun(kotlin694, 'private fun openPanel(panel: String)');
+      expect(open, contains('panelFocusRowIndex = 0'));
+      // 694 真机回归（遥控看不到任何焦点）：焦点种子三处接线——
+      // 控件重新显示 / 面板归还失败 / 窗口重新获焦（遥控唤醒）。
+      // 窗口 show 早于首推，框架初始焦点在任何控件可聚焦前就已错过。
+      expect(kotlin694, contains('private fun seedTvFocusIfEmpty()'));
+      final focus = extractFun(kotlin694, 'private fun applyFocusability()');
+      expect(focus, contains('forcePlayPauseFocus()'),
+          reason: '重建 bars 后强制聚焦播放键');
+      final show =
+          extractFun(kotlin694, 'private fun setControlsVisible(visible: Boolean)');
+      expect(show, contains('seedTvFocusIfEmpty()'));
+      final restore = extractFun(kotlin694, 'private fun restoreFocusAfterPanel()');
+      expect(restore, contains('seedTvFocusIfEmpty()'));
+    });
+
+    test('按键入口：dispatchKeyEvent 而非 onKeyDown + 取证日志桥', () {
+      // 694：onKeyDown 只在「根自身持焦」时被调——子控件持焦时按键直达
+      // 子视图链、tvKeyRouter 根本不运行（遥控按了没反应的结构根因）。
+      expect(kotlin694, contains('override fun dispatchKeyEvent(event: KeyEvent)'),
+          reason: '必须在 dispatchKeyEvent 拦按键');
+      expect(kotlin694, isNot(contains('override fun onKeyDown')),
+          reason: 'onKeyDown 覆写在 ViewGroup 分发模型下不生效');
+      expect(kotlin694, contains('override fun onWindowFocusChanged'),
+          reason: '遥控唤醒窗口时补种焦点');
+      // 取证桥：Kotlin logSink → command 'log' → Dart LogService → himi_logs。
+      expect(kotlin694, contains('logSink'));
+      final host = File(
+        'android/app/src/main/kotlin/com/himi/syncwatch/nativeplayer/'
+        'AndroidNativePlayerHost.kt',
+      ).readAsStringSync();
+      expect(host, contains('"log"'));
+      final commands =
+          File('lib/services/player/native/native_player_command.dart')
+              .readAsStringSync();
+      expect(commands, contains("case 'log':"));
+      expect(commands, contains('class LogLine'));
+    });
+
+    test('解码/内核胶囊文案：SW/HW/HW+ 纯字母 + engineLabel 联动', () {
+      expect(kotlin694, contains('"sw" -> "SW"'));
+      expect(kotlin694, contains('"hwplus" -> "HW+"'));
+      expect(kotlin694, contains('kernelChip.text = state.engineLabel'),
+          reason: '切引擎后面板推送联动文案');
+    });
+
+    test('跨界 hop 两端：左组尾=跳过（可见时）、右组头=弹幕', () {
+      // 694：跳过片头/片尾归位到播放组右侧（Flutter leading 表语义）→
+      // 左组尾随之变为跳过；右组头回到弹幕。
+      expect(
+          kotlin694,
+          contains(
+              'if (lastState.tvMode && skipPromptChip.visibility == VISIBLE) skipPromptChip'));
+      expect(kotlin694, contains('rightHeadProvider = { danmakuButton }'));
+    });
+
+    test('显式焦点链 wireFocusChain：seekBar 入链 + 环无类型门槛', () {
+      // 694：几何搜索在 ScaleDownBox/权重空槽间不可靠（字幕/音轨/选集/倍速
+      // 到不了根因）→ 显式 nextFocus 链（对齐 Flutter hopLeft/hopRight）。
+      expect(kotlin694, contains('private fun wireFocusChain()'));
+      final applyState = extractFun(kotlin694, 'private fun applyState()');
+      expect(applyState, contains('wireFocusChain()'),
+          reason: '可见性更新后重接链（GONE 动态跳过）');
+      final focus = extractFun(kotlin694, 'private fun applyFocusability()');
+      expect(focus, contains('seekBar'),
+          reason: '进度条必须可聚焦（此前完全不在链上）');
+      final mk = extractFun(kotlin694, 'private fun makeFocusable(view: View, radiusDp: Int = 8)');
+      expect(mk, isNot(contains('view is TextView || view is LinearLayout')),
+          reason: '环的类型门槛让 GlassSeekBarView 入链也不画环');
+    });
+
+    test('695：遥控焦点 TV 专属——手机模式 makeFocusable 不建焦点/焦点环', () {
+      // 真机回归：安卓手机模式点按控件即持焦画环（isFocusableInTouchMode
+      // + 焦点环），看起来像 TV 遥控焦点。手机模式一律不建。
+      final mk = extractFun(kotlin694, 'private fun makeFocusable(view: View, radiusDp: Int = 8)');
+      expect(mk, contains('if (!lastState.tvMode) return'),
+          reason: '单点收口：全部 6 处 makeFocusable 调用共享此门');
+    });
+
+    test('焦点自愈：焦点标记判据 + 兜底链 + applyState 全路径恢复', () {
+      // 694 真机实证（himi_logs focus=View）：焦点被无标记裸 View 持走 →
+      // 旧判据误判「已持焦」永不补种。有效焦点 = 带 focusMarker + 可见。
+      expect(kotlin694, contains('private val focusMarker = Any()'));
+      final mk = extractFun(kotlin694, 'private fun makeFocusable(view: View, radiusDp: Int = 8)');
+      expect(mk, contains('view.tag = focusMarker'));
+      expect(kotlin694, contains('private fun hasValidControlFocus()'));
+      final seed = extractFun(kotlin694, 'private fun seedTvFocusIfEmpty()');
+      expect(seed, contains('hasValidControlFocus()'));
+      expect(kotlin694, contains('private fun requestFocusAny('),
+          reason: 'playPause 失败逐级兜底（真机 ok=false 连环根因）');
+      final heal = extractFun(kotlin694, 'private fun healTvFocus()');
+      expect(heal, contains('rootIsAncestor(cur, root)'),
+          reason: '面板内正常移动不干预（只在丢焦/出面板时恢复）');
+      final applyState = extractFun(kotlin694, 'private fun applyState()');
+      expect(applyState, contains('healTvFocus()'),
+          reason: '每个状态推送自愈（点跳过/设标记/隐藏再现/切引擎全覆盖）');
+    });
+
+    test('面板方向键无焦时落到首行 + 裸 View 防御不可聚焦', () {
+      final dispatch = extractFun(kotlin694, 'override fun dispatchKeyEvent(event: KeyEvent)');
+      expect(dispatch, contains('rows.firstOrNull()'),
+          reason: '焦点被裸 View 持走时方向键落到首行（上下移不动另一半）');
+      expect(kotlin694, contains('isFocusable = false'),
+          reason: '手势层/遮罩/留白槽显式不可聚焦，根治裸 View 抢焦');
+      final tap = extractFun(kotlin694, 'private val tapLayer = View(context).apply');
+      expect(tap, contains('isFocusable = false'));
+    });
+
+    test('touch-mode 闸门 + Dialog 按键转发 + 行按标记收集', () {
+      // 694 真机实证（fallback ok=false rows=7）：触摸后 touch mode 下
+      // focusableInTouchMode=false 的视图 requestFocus 一律 false。
+      final mk = extractFun(kotlin694, 'private fun makeFocusable(view: View, radiusDp: Int = 8)');
+      expect(mk, contains('isFocusableInTouchMode = true'),
+          reason: '解除 touch-mode 聚焦闸门（Flutter TvFocusable 点击聚焦同语义）');
+      // 焦点为 null 时 ViewGroup 分发不经过视图 → Dialog 层转发所有按键。
+      final hostSrc = File(
+        'android/app/src/main/kotlin/com/himi/syncwatch/nativeplayer/'
+        'AndroidNativePlayerHost.kt',
+      ).readAsStringSync();
+      expect(hostSrc, contains('controls.dispatchKeyEvent(event)'),
+          reason: 'Dialog 监听转发全部按键（隐藏态唤出控件根因）');
+      // 行收集按焦点标记（ScrollView 不再冒充行）。
+      final rows = extractFun(kotlin694, 'private fun focusableRowsOf(');
+      expect(rows, contains('v.tag === focusMarker'));
+      expect(kotlin694, contains('isFocusableInTouchMode = false\n            isFillViewport'),
+          reason: '面板滚动容器显式不可聚焦');
+    });
+
+    test('badgeButton host 点击转发（字幕/音轨/选集 OK 点不开面板根因）', () {
+      final badge = extractFun(kotlin694, 'private fun badgeButton(');
+      expect(badge, contains('setOnClickListener { onClick() }'),
+          reason: 'host 必须热——D-pad OK 落在可聚焦 host 上');
+    });
+
+    test('返回键双保险：Dialog 禁默认取消 + 视图层吞 BACK/ESC', () {
+      final hostSrc = File(
+        'android/app/src/main/kotlin/com/himi/syncwatch/nativeplayer/'
+        'AndroidNativePlayerHost.kt',
+      ).readAsStringSync();
+      expect(hostSrc, contains('ctrlDlg.setCancelable(false)'),
+          reason: '默认取消会 dismiss→close 整个原生 UI（黑屏根因）');
+      final dispatch = extractFun(kotlin694, 'override fun dispatchKeyEvent(event: KeyEvent)');
+      expect(dispatch, contains('KEYCODE_BACK'));
+      expect(dispatch, contains('handleBack()'),
+          reason: 'UP 走三层语义：关面板→隐控件→退出');
+    });
+
+    test('面板模态焦点约束（对齐 Flutter FocusScope）', () {
+      final dispatch = extractFun(kotlin694, 'override fun dispatchKeyEvent(event: KeyEvent)');
+      expect(dispatch, contains('focusableRowsOf(modalRoot)'),
+          reason: '面板开着方向键只在面板内遍历，不外逃');
+    });
+
+    test('Flutter 切内核后焦点回内核按钮（TV）', () {
+      final screenSrc = File('lib/screens/player/player_screen.dart')
+          .readAsStringSync();
+      expect(screenSrc, contains('_kernelButtonFocusNode.requestFocus()'));
+    });
+
+    test('播放页背景不透明黑（进→详情→回 闪烁根因）', () {
+      // 694：旧 transparent（Windows 649 语义）在安卓原生接管瞬间/边距处
+      // 透出下层详情页。Windows 走整页 shrink，背景无关。
+      final screenSrc = File('lib/screens/player/player_screen.dart')
+          .readAsStringSync();
+      expect(screenSrc, contains('backgroundColor: Colors.black'));
+      expect(screenSrc,
+          isNot(contains('_usesMpvNativeSurface ? Colors.transparent')));
+    });
+    test('选集面板焦点=当前集 + 焦点环全对齐 Flutter', () {
+      final open = extractFun(kotlin694, 'private fun openPanel(panel: String)');
+      expect(open, contains('currentEpisodeIndex'),
+          reason: '打开选集面板焦点自动锁定当前集（对齐 Flutter autofocus）');
+      expect(open, contains('panelFocusRowIndex = cur'));
+      final mk = extractFun(
+          kotlin694, 'private fun makeFocusable(view: View, radiusDp: Int = 8)');
+      expect(mk, contains('1.06f'),
+          reason: '聚焦缩放对齐 Flutter PressableScale');
+      expect(mk, contains('NPTheme.FOCUS_GLOW'),
+          reason: '55% 主色发光（Flutter BoxShadow 同款）');
+      expect(mk, contains('radiusDp'),
+          reason: '环圆角 Flutter 规范（胶囊 10/常规 8）');
+      final theme = File(
+        'android/app/src/main/kotlin/com/himi/syncwatch/nativeplayer/'
+        'NativePlayerUi.kt',
+      ).readAsStringSync();
+      expect(theme, contains('FOCUS_RING = 0xFFC0C1FF'),
+          reason: 'primary 实测值（ColorScheme.fromSeed(dark,#6366F1)）');
+      expect(theme, contains('FOCUS_GLOW = 0x8CC0C1FF'));
     });
   });
 }
